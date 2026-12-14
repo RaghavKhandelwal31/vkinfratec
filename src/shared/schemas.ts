@@ -1,0 +1,98 @@
+import { z } from 'zod';
+
+export const USER_ROLES = ['owner', 'supervisor'] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const TXN_TYPES = ['received', 'paid'] as const;
+export type TxnType = (typeof TXN_TYPES)[number];
+
+export const PAYMENT_MODES = ['cash', 'upi', 'bank'] as const;
+export type PaymentMode = (typeof PAYMENT_MODES)[number];
+
+export const PhoneSchema = z
+  .string()
+  .trim()
+  .transform((v) => v.replace(/[\s-]/g, '').replace(/^\+91/, ''))
+  .pipe(z.string().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit mobile number'));
+
+export const PinSchema = z
+  .string()
+  .trim()
+  .regex(/^\d{4}$/, 'PIN must be exactly 4 digits');
+
+export const DateYmdSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD');
+
+export const LoginSchema = z.object({
+  phone: PhoneSchema,
+  pin: PinSchema,
+});
+
+export const CreateTransactionSchema = z.object({
+  clientMutationId: z.string().uuid('Invalid mutation id'),
+  siteId: z.string().min(1, 'Site is required'),
+  type: z.enum(TXN_TYPES),
+  amountPaise: z.number().int().positive('Amount must be greater than 0').max(1_000_000_000),
+  mode: z.enum(PAYMENT_MODES),
+  txnDate: DateYmdSchema,
+  categoryId: z.string().min(1, 'Category is required'),
+  headId: z.string().min(1, 'Head is required'),
+  details: z.string().trim().max(200, 'Details max 200 characters').default(''),
+});
+
+export const UpdateTransactionSchema = z.object({
+  siteId: z.string().min(1),
+  type: z.enum(TXN_TYPES),
+  amountPaise: z.number().int().positive().max(1_000_000_000),
+  mode: z.enum(PAYMENT_MODES),
+  txnDate: DateYmdSchema,
+  categoryId: z.string().min(1),
+  headId: z.string().min(1),
+  details: z.string().trim().max(200).default(''),
+});
+
+export const CreateUserSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  phone: PhoneSchema,
+  pin: PinSchema,
+  role: z.enum(USER_ROLES).default('supervisor'),
+  siteIds: z.array(z.string().min(1)).default([]),
+});
+
+export const UpdateUserSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  isActive: z.boolean().optional(),
+  siteIds: z.array(z.string().min(1)).optional(),
+  unlock: z.boolean().optional(),
+});
+
+export const ResetPinSchema = z.object({
+  pin: PinSchema,
+});
+
+export const CreateSiteSchema = z.object({
+  name: z.string().trim().min(2).max(100),
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(20)
+    .transform((v) => v.toUpperCase()),
+});
+
+export const CreateCategorySchema = z.object({
+  nameEn: z.string().trim().min(1).max(60),
+  nameHi: z.string().trim().min(1).max(60),
+  sortOrder: z.number().int().min(0).max(999).default(100),
+});
+
+export const CreateHeadSchema = z.object({
+  categoryId: z.string().min(1),
+  nameEn: z.string().trim().min(1).max(60),
+  nameHi: z.string().trim().min(1).max(60),
+  sortOrder: z.number().int().min(0).max(999).default(100),
+});
+
+export type CreateTransactionInput = z.infer<typeof CreateTransactionSchema>;
+export type UpdateTransactionInput = z.infer<typeof UpdateTransactionSchema>;

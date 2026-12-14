@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Build & Wrangler
+dist/
+.wrangler/
+.dev.vars
+*.local
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Graphify cache/temp
+graphify-out/.graphify_*

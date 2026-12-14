@@ -1,0 +1,154 @@
+import { DatabaseSync } from 'node:sqlite';
+
+/**
+ * Minimal D1-compatible adapter backed by Node's built-in node:sqlite DatabaseSync
+ * for fast local API integration testing without network or Wrangler daemon.
+ */
+export function createMemoryD1(): D1Database {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec('PRAGMA foreign_keys = ON;');
+
+  const wrapPrepared = (sql: string, bindings: unknown[] = []) => {
+    const stmt = sqlite.prepare(sql);
+    const bindValues = bindings.map((v) => (v === undefined ? null : v)) as Array<string | number | Uint8Array | null>;
+
+    return {
+      bind(...nextBindings: unknown[]) {
+        return wrapPrepared(sql, nextBindings);
+      },
+      async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+        const row = stmt.get(...bindValues) as Record<string, unknown> | undefined;
+        if (!row) return null;
+        if (colName) return (row[colName] ?? null) as T;
+        return row as T;
+      },
+      async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
+        const results = stmt.all(...bindValues) as T[];
+        return {
+          results,
+          success: true,
+          meta: {
+            duration: 0,
+            size_after: 0,
+            rows_read: results.length,
+            rows_written: 0,
+            last_row_id: 0,
+            changed_db: false,
+            changes: 0,
+          },
+        };
+      },
+      async raw<T = unknown[]>(): Promise<T[]> {
+        const rows = stmt.all(...bindValues) as Array<Record<string, unknown>>;
+        return rows.map((r) => Object.values(r)) as T[];
+      },
+      async run(): Promise<D1Result> {
+        const info = stmt.run(...bindValues);
+        return {
+          results: [],
+          success: true,
+          meta: {
+            duration: 0,
+            size_after: 0,
+            rows_read: 0,
+            rows_written: Number(info.changes),
+            last_row_id: Number(info.lastInsertRowid),
+            changed_db: Number(info.changes) > 0,
+            changes: Number(info.changes),
+          },
+        };
+      },
+    };
+  };
+
+  return {
+    prepare(query: string) {
+      return wrapPrepared(query) as unknown as D1PreparedStatement;
+    },
+    async exec(query: string) {
+      sqlite.exec(query);
+      return { count: 1, duration: 0 };
+    },
+    async batch(statements: D1PreparedStatement[]) {
+      const out: D1Result[] = [];
+      for (const s of statements) {
+        out.push(await s.run());
+      }
+      return out;
+    },
+    async dump() {
+      return new ArrayBuffer(0);
+    },
+    withSession() {
+      return this as unknown as D1DatabaseSession;
+    },
+  } as unknown as D1Database;
+}
+
+export const INITIAL_SCHEMA_SQL = `
+CREATE TABLE users (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL UNIQUE,
+  pin_hash TEXT NOT NULL,
+  pin_salt TEXT NOT NULL,
+  role TEXT NOT NULL,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until INTEGER,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE sites (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  code TEXT NOT NULL UNIQUE,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE supervisor_sites (
+  supervisor_id TEXT NOT NULL REFERENCES users(id),
+  site_id TEXT NOT NULL REFERENCES sites(id),
+  PRIMARY KEY (supervisor_id, site_id)
+);
+CREATE TABLE categories (
+  id TEXT PRIMARY KEY,
+  name_en TEXT NOT NULL,
+  name_hi TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 100,
+  is_active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE heads (
+  id TEXT PRIMARY KEY,
+  category_id TEXT NOT NULL REFERENCES categories(id),
+  name_en TEXT NOT NULL,
+  name_hi TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 100,
+  is_active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE transactions (
+  id TEXT PRIMARY KEY,
+  client_mutation_id TEXT NOT NULL UNIQUE,
+  supervisor_id TEXT NOT NULL REFERENCES users(id),
+  site_id TEXT NOT NULL REFERENCES sites(id),
+  type TEXT NOT NULL,
+  amount_paise INTEGER NOT NULL,
+  mode TEXT NOT NULL,
+  txn_date TEXT NOT NULL,
+  category_id TEXT NOT NULL REFERENCES categories(id),
+  head_id TEXT NOT NULL REFERENCES heads(id),
+  details TEXT NOT NULL DEFAULT '',
+  receipt_key TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE audit_logs (
+  id TEXT PRIMARY KEY,
+  entity_type TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  actor_id TEXT NOT NULL REFERENCES users(id),
+  action TEXT NOT NULL,
+  before_json TEXT,
+  after_json TEXT,
+  created_at INTEGER NOT NULL
+);
+`;

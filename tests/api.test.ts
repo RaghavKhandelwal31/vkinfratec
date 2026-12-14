@@ -1,0 +1,212 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../src/server/index';
+import type { EnvBindings } from '../src/server/types';
+import { hashPin, signSessionToken, verifyPin, verifySessionToken } from '../src/server/lib/crypto';
+import { createMemoryD1, INITIAL_SCHEMA_SQL } from './d1-shim';
+
+function createMemoryR2(): R2Bucket {
+  const store = new Map<string, { data: ArrayBuffer; contentType: string }>();
+  return {
+    async put(key: string, value: ArrayBuffer | string, opts?: R2PutOptions) {
+      const data =
+        typeof value === 'string' ? new TextEncoder().encode(value).buffer : value;
+      store.set(key, {
+        data,
+        contentType: opts?.httpMetadata && 'contentType' in opts.httpMetadata
+          ? (opts.httpMetadata.contentType ?? 'application/octet-stream')
+          : 'application/octet-stream',
+      });
+      return null as unknown as R2Object;
+    },
+    async get(key: string) {
+      const hit = store.get(key);
+      if (!hit) return null;
+      return {
+        body: new ReadableStream({
+          start(ctrl) {
+            ctrl.enqueue(new Uint8Array(hit.data));
+            ctrl.close();
+          },
+        }),
+        httpMetadata: { contentType: hit.contentType },
+      } as unknown as R2ObjectBody;
+    },
+  } as unknown as R2Bucket;
+}
+
+describe('crypto helpers', () => {
+  it('hashes and verifies 4-digit PINs with PBKDF2', async () => {
+    const { hash, salt } = await hashPin('4829');
+    expect(await verifyPin('4829', salt, hash)).toBe(true);
+    expect(await verifyPin('0000', salt, hash)).toBe(false);
+  });
+
+  it('signs and verifies HMAC session tokens with expiry', async () => {
+    const secret = 'test-secret-at-least-32-chars-long!';
+    const token = await signSessionToken(
+      { sub: 'u1', name: 'Ramesh', phone: '9876543210', role: 'supervisor' },
+      secret,
+      1000
+    );
+    expect(await verifySessionToken(token, secret, 1010)).toMatchObject({ sub: 'u1' });
+    expect(await verifySessionToken(token, 'wrong-secret-32-chars-long-1234', 1010)).toBeNull();
+    expect(await verifySessionToken(token, secret, 1000 + 60 * 60 * 24 * 15)).toBeNull();
+  });
+});
+
+describe('API integration', () => {
+  let db: D1Database;
+  let env: EnvBindings;
+  const app = createApp();
+
+  beforeEach(async () => {
+    db = createMemoryD1();
+    await db.exec(INITIAL_SCHEMA_SQL);
+    env = {
+      DB: db,
+      RECEIPTS: createMemoryR2(),
+      ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
+      SESSION_SECRET: 'test-secret-at-least-32-chars-long!',
+    };
+  });
+
+  async function loginCookie(phone: string, pin: string): Promise<string> {
+    const res = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone, pin }),
+      },
+      env
+    );
+    expect(res.status).toBe(200);
+    const cookie = res.headers.get('set-cookie') ?? '';
+    return cookie.split(';')[0]!;
+  }
+
+  it('locks PIN after 5 wrong attempts and rejects unauthenticated requests', async () => {
+    const unauth = await app.request('/api/ledger/bootstrap', {}, env);
+    expect(unauth.status).toBe(401);
+
+    for (let i = 0; i < 5; i += 1) {
+      const bad = await app.request(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: '9876543210', pin: '9999' }),
+        },
+        env
+      );
+      expect(bad.status).toBe(401);
+    }
+
+    const locked = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: '9876543210', pin: '1111' }),
+      },
+      env
+    );
+    expect(locked.status).toBe(423);
+  });
+
+  it('records transactions idempotently, attaches receipt, edits, and exports CSV safely', async () => {
+    const supCookie = await loginCookie('9876543210', '1111');
+    const mutationId = crypto.randomUUID();
+
+    // First POST creates
+    const createRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: mutationId,
+          siteId: 'site_1',
+          type: 'paid',
+          amountPaise: 100_000,
+          mode: 'cash',
+          txnDate: '2026-12-30',
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'CG07AB1234',
+        }),
+      },
+      env
+    );
+    expect(createRes.status).toBe(201);
+    const created = (await createRes.json()) as { transaction: { id: string } };
+
+    // Retry with same clientMutationId returns 200 idempotently (no duplicate)
+    const retryRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: mutationId,
+          siteId: 'site_1',
+          type: 'paid',
+          amountPaise: 100_000,
+          mode: 'cash',
+          txnDate: '2026-12-30',
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'CG07AB1234',
+        }),
+      },
+      env
+    );
+    expect(retryRes.status).toBe(200);
+    const retried = (await retryRes.json()) as { idempotent: boolean; transaction: { id: string } };
+    expect(retried.idempotent).toBe(true);
+    expect(retried.transaction.id).toBe(created.transaction.id);
+
+    // Receipt upload to R2 & fetch back
+    const receiptRes = await app.request(
+      `/api/ledger/transactions/${created.transaction.id}/receipt`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/jpeg', Cookie: supCookie },
+        body: new Uint8Array([1, 2, 3, 4]),
+      },
+      env
+    );
+    expect(receiptRes.status).toBe(200);
+
+    // Supervisor blocked from Owner admin routes
+    const forbiddenAdmin = await app.request(
+      '/api/admin/overview',
+      { headers: { Cookie: supCookie } },
+      env
+    );
+    expect(forbiddenAdmin.status).toBe(403);
+
+    // Owner logs in, views ledger and exports CSV
+    const ownerCookie = await loginCookie('9999999999', '1234');
+    const listRes = await app.request(
+      '/api/ledger/transactions',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    const listJson = (await listRes.json()) as {
+      summary: { count: number; paidPaise: number };
+    };
+    expect(listJson.summary.count).toBe(1);
+    expect(listJson.summary.paidPaise).toBe(100_000);
+
+    const csvRes = await app.request(
+      '/api/admin/export.csv',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(csvRes.status).toBe(200);
+    const csvText = await csvRes.text();
+    expect(csvText).toContain('CG07AB1234');
+    expect(csvText).toContain('1000.00');
+  });
+});

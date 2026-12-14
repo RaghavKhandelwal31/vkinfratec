@@ -1,0 +1,3 @@
+# Copy to .dev.vars for local wrangler/vite dev
+# Generate a random 32+ char secret for production via: wrangler secret put SESSION_SECRET
+SESSION_SECRET=dev-only-change-in-production-vkinfratec-32chars

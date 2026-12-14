@@ -1,0 +1,347 @@
+import { useState } from 'react';
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Download,
+  FileImage,
+  Filter,
+  Search,
+  UserCheck,
+  Building2,
+} from 'lucide-react';
+import type { Dict, Lang } from '@shared/i18n';
+import { formatINR } from '@shared/money';
+import type { SiteItem, TransactionsResponse } from '../lib/api';
+
+export interface FilterState {
+  siteId: string;
+  supervisorId: string;
+  type: string;
+  from: string;
+  to: string;
+  q: string;
+}
+
+interface OwnerDashboardProps {
+  lang: Lang;
+  t: Dict;
+  data: TransactionsResponse | null;
+  sites: SiteItem[];
+  supervisors: Array<{ id: string; name: string }>;
+  filters: FilterState;
+  onFiltersChange: (next: FilterState) => void;
+  onPreviewReceipt: (id: string) => void;
+}
+
+export function OwnerDashboard({
+  lang,
+  t,
+  data,
+  sites,
+  supervisors,
+  filters,
+  onFiltersChange,
+  onPreviewReceipt,
+}: OwnerDashboardProps) {
+  const [showFilters, setShowFilters] = useState(true);
+  const summary = data?.summary ?? { receivedPaise: 0, paidPaise: 0, balancePaise: 0, count: 0 };
+
+  const exportParams = new URLSearchParams();
+  if (filters.siteId) exportParams.set('siteId', filters.siteId);
+  if (filters.supervisorId) exportParams.set('supervisorId', filters.supervisorId);
+  if (filters.type) exportParams.set('type', filters.type);
+  if (filters.from) exportParams.set('from', filters.from);
+  if (filters.to) exportParams.set('to', filters.to);
+  const exportHref = `/api/admin/export.csv${exportParams.toString() ? `?${exportParams.toString()}` : ''}`;
+
+  return (
+    <div className="space-y-5 pb-12">
+      {/* Top KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="bg-[#1E293B] text-white rounded-2xl p-4">
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+            {t.balanceLabel}
+          </div>
+          <div className="text-2xl sm:text-3xl font-extrabold font-mono-num mt-1">
+            {formatINR(summary.balancePaise)}
+          </div>
+          <div className="text-xs text-slate-300 mt-1">{summary.count} entries</div>
+        </div>
+
+        <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4">
+          <div className="text-xs font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1.5">
+            <ArrowDownLeft className="w-4 h-4" />
+            {t.receivedTotal}
+          </div>
+          <div className="text-2xl font-extrabold font-mono-num text-[#047857] mt-1">
+            {formatINR(summary.receivedPaise)}
+          </div>
+        </div>
+
+        <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4">
+          <div className="text-xs font-bold uppercase tracking-wider text-red-700 flex items-center gap-1.5">
+            <ArrowUpRight className="w-4 h-4" />
+            {t.paidTotal}
+          </div>
+          <div className="text-2xl font-extrabold font-mono-num text-[#B91C1C] mt-1">
+            {formatINR(summary.paidPaise)}
+          </div>
+        </div>
+      </div>
+
+      {/* Supervisor & Site Breakdown */}
+      {data && (data.bySupervisor.length > 0 || data.bySite.length > 0) ? (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
+            <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+              <UserCheck className="w-4 h-4 text-amber-600" />
+              Supervisor Balances
+            </h2>
+            <div className="divide-y divide-slate-100">
+              {data.bySupervisor.map((s) => {
+                const net = s.receivedPaise - s.paidPaise;
+                return (
+                  <div key={s.supervisorId} className="py-2 flex items-center justify-between gap-2 text-sm">
+                    <div>
+                      <div className="font-bold text-slate-900">{s.supervisorName}</div>
+                      <div className="text-xs text-slate-500">
+                        In {formatINR(s.receivedPaise)} • Out {formatINR(s.paidPaise)}
+                      </div>
+                    </div>
+                    <div
+                      className={`font-mono-num font-extrabold ${
+                        net >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
+                      }`}
+                    >
+                      {formatINR(net)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
+            <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+              <Building2 className="w-4 h-4 text-amber-600" />
+              Site Summary
+            </h2>
+            <div className="divide-y divide-slate-100">
+              {data.bySite.map((site) => {
+                const net = site.receivedPaise - site.paidPaise;
+                return (
+                  <div key={site.siteId} className="py-2 flex items-center justify-between gap-2 text-sm">
+                    <div>
+                      <div className="font-bold text-slate-900">{site.siteName}</div>
+                      <div className="text-xs text-slate-500">
+                        In {formatINR(site.receivedPaise)} • Out {formatINR(site.paidPaise)} ({site.count})
+                      </div>
+                    </div>
+                    <div
+                      className={`font-mono-num font-extrabold ${
+                        net >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
+                      }`}
+                    >
+                      {formatINR(net)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      {/* Filter Bar & CSV Export */}
+      <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowFilters((v) => !v)}
+            className="min-h-11 px-3 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-sm font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer"
+          >
+            <Filter className="w-4 h-4" />
+            <span>Filters</span>
+          </button>
+
+          <a
+            href={exportHref}
+            download="vkinfratec-ledger.csv"
+            className="min-h-11 px-4 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-sm font-bold flex items-center gap-2 cursor-pointer transition-colors"
+          >
+            <Download className="w-4 h-4" />
+            <span>{t.exportCsv}</span>
+          </a>
+        </div>
+
+        {showFilters ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 pt-1">
+            <div className="lg:col-span-2 relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={filters.q}
+                onChange={(e) => onFiltersChange({ ...filters, q: e.target.value })}
+                placeholder={t.searchPlaceholder}
+                className="w-full min-h-11 pl-9 pr-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm"
+              />
+            </div>
+
+            <select
+              value={filters.siteId}
+              onChange={(e) => onFiltersChange({ ...filters, siteId: e.target.value })}
+              className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm font-medium"
+            >
+              <option value="">{t.filterAllSites}</option>
+              {sites.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={filters.supervisorId}
+              onChange={(e) => onFiltersChange({ ...filters, supervisorId: e.target.value })}
+              className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm font-medium"
+            >
+              <option value="">{t.filterAllSupervisors}</option>
+              {supervisors.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="date"
+              aria-label="From date"
+              value={filters.from}
+              onChange={(e) => onFiltersChange({ ...filters, from: e.target.value })}
+              className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm"
+            />
+
+            <input
+              type="date"
+              aria-label="To date"
+              value={filters.to}
+              onChange={(e) => onFiltersChange({ ...filters, to: e.target.value })}
+              className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm"
+            />
+          </div>
+        ) : null}
+      </section>
+
+      {/* Audit Ledger Table (Desktop) / Cards (Mobile) */}
+      <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
+        <div className="hidden md:block overflow-x-auto">
+          <table className="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr className="bg-[#F7F5F0] border-b-2 border-[#E2DFD7] text-xs uppercase tracking-wider text-slate-600">
+                <th className="py-3 px-4 font-bold">Date</th>
+                <th className="py-3 px-4 font-bold">Supervisor</th>
+                <th className="py-3 px-4 font-bold">Site</th>
+                <th className="py-3 px-4 font-bold">Head</th>
+                <th className="py-3 px-4 font-bold">Details</th>
+                <th className="py-3 px-4 font-bold">Mode</th>
+                <th className="py-3 px-4 font-bold text-right">Amount</th>
+                <th className="py-3 px-4 font-bold text-center">Bill</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {data?.transactions.map((tx) => {
+                const isRec = tx.type === 'received';
+                return (
+                  <tr key={tx.id} className="hover:bg-[#F7F5F0]/60">
+                    <td className="py-3 px-4 font-mono-num text-xs text-slate-700 whitespace-nowrap">
+                      {tx.txnDate}
+                    </td>
+                    <td className="py-3 px-4 font-semibold text-slate-900">{tx.supervisorName}</td>
+                    <td className="py-3 px-4 text-slate-700">{tx.siteName}</td>
+                    <td className="py-3 px-4 font-medium text-slate-900">
+                      {lang === 'hi' ? tx.headNameHi : tx.headNameEn}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 max-w-xs truncate">{tx.details || '—'}</td>
+                    <td className="py-3 px-4 uppercase text-xs font-bold text-slate-600">{tx.mode}</td>
+                    <td
+                      className={`py-3 px-4 text-right font-mono-num font-extrabold whitespace-nowrap ${
+                        isRec ? 'text-[#047857]' : 'text-[#B91C1C]'
+                      }`}
+                    >
+                      {isRec ? '+' : '-'}
+                      {formatINR(tx.amountPaise)}
+                    </td>
+                    <td className="py-3 px-4 text-center">
+                      {tx.receiptKey ? (
+                        <button
+                          type="button"
+                          onClick={() => onPreviewReceipt(tx.id)}
+                          className="min-h-9 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <FileImage className="w-3.5 h-3.5" />
+                          View
+                        </button>
+                      ) : (
+                        <span className="text-slate-300">—</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+              {!data || data.transactions.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="py-8 text-center text-slate-500">
+                    {t.noEntries}
+                  </td>
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Mobile card list */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {data?.transactions.map((tx) => {
+            const isRec = tx.type === 'received';
+            return (
+              <div key={tx.id} className="p-3.5 space-y-1.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-slate-900">
+                      {lang === 'hi' ? tx.headNameHi : tx.headNameEn}
+                    </div>
+                    <div className="text-xs text-slate-600">
+                      {tx.supervisorName} • {tx.siteName} • {tx.txnDate}
+                    </div>
+                  </div>
+                  <div
+                    className={`font-mono-num font-extrabold ${
+                      isRec ? 'text-[#047857]' : 'text-[#B91C1C]'
+                    }`}
+                  >
+                    {isRec ? '+' : '-'}
+                    {formatINR(tx.amountPaise)}
+                  </div>
+                </div>
+                {tx.details ? <div className="text-xs text-slate-700">{tx.details}</div> : null}
+                {tx.receiptKey ? (
+                  <button
+                    type="button"
+                    onClick={() => onPreviewReceipt(tx.id)}
+                    className="min-h-9 px-3 rounded-lg bg-slate-100 text-xs font-bold text-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <FileImage className="w-3.5 h-3.5" />
+                    {t.viewBill}
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
+          {!data || data.transactions.length === 0 ? (
+            <div className="p-6 text-center text-slate-500">{t.noEntries}</div>
+          ) : null}
+        </div>
+      </section>
+    </div>
+  );
+}

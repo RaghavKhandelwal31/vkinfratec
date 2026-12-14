@@ -1,0 +1,108 @@
+import { integer, primaryKey, sqliteTable, text, index } from 'drizzle-orm/sqlite-core';
+
+export const users = sqliteTable('users', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  phone: text('phone').notNull().unique(),
+  pinHash: text('pin_hash').notNull(),
+  pinSalt: text('pin_salt').notNull(),
+  role: text('role', { enum: ['owner', 'supervisor'] }).notNull(),
+  failedAttempts: integer('failed_attempts').notNull().default(0),
+  lockedUntil: integer('locked_until'),
+  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const sites = sqliteTable('sites', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  code: text('code').notNull().unique(),
+  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  createdAt: integer('created_at').notNull(),
+});
+
+export const supervisorSites = sqliteTable(
+  'supervisor_sites',
+  {
+    supervisorId: text('supervisor_id')
+      .notNull()
+      .references(() => users.id),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+  },
+  (table) => [primaryKey({ columns: [table.supervisorId, table.siteId] })]
+);
+
+export const categories = sqliteTable('categories', {
+  id: text('id').primaryKey(),
+  nameEn: text('name_en').notNull(),
+  nameHi: text('name_hi').notNull(),
+  sortOrder: integer('sort_order').notNull().default(100),
+  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+});
+
+export const heads = sqliteTable(
+  'heads',
+  {
+    id: text('id').primaryKey(),
+    categoryId: text('category_id')
+      .notNull()
+      .references(() => categories.id),
+    nameEn: text('name_en').notNull(),
+    nameHi: text('name_hi').notNull(),
+    sortOrder: integer('sort_order').notNull().default(100),
+    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  },
+  (table) => [index('idx_heads_category').on(table.categoryId)]
+);
+
+export const transactions = sqliteTable(
+  'transactions',
+  {
+    id: text('id').primaryKey(),
+    clientMutationId: text('client_mutation_id').notNull().unique(),
+    supervisorId: text('supervisor_id')
+      .notNull()
+      .references(() => users.id),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+    type: text('type', { enum: ['received', 'paid'] }).notNull(),
+    amountPaise: integer('amount_paise').notNull(),
+    mode: text('mode', { enum: ['cash', 'upi', 'bank'] }).notNull(),
+    txnDate: text('txn_date').notNull(),
+    categoryId: text('category_id')
+      .notNull()
+      .references(() => categories.id),
+    headId: text('head_id')
+      .notNull()
+      .references(() => heads.id),
+    details: text('details').notNull().default(''),
+    receiptKey: text('receipt_key'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_txn_sup_date').on(table.supervisorId, table.txnDate),
+    index('idx_txn_site_date').on(table.siteId, table.txnDate),
+    index('idx_txn_date_type').on(table.txnDate, table.type),
+  ]
+);
+
+export const auditLogs = sqliteTable(
+  'audit_logs',
+  {
+    id: text('id').primaryKey(),
+    entityType: text('entity_type').notNull(),
+    entityId: text('entity_id').notNull(),
+    actorId: text('actor_id')
+      .notNull()
+      .references(() => users.id),
+    action: text('action').notNull(),
+    beforeJson: text('before_json'),
+    afterJson: text('after_json'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [index('idx_audit_created').on(table.createdAt)]
+);

@@ -1,0 +1,71 @@
+import type { Context, Next } from 'hono';
+import { getCookie } from 'hono/cookie';
+import { eq } from 'drizzle-orm';
+import type { AppEnv, EnvBindings } from '../types';
+import { users } from '../db/schema';
+import { verifySessionToken } from '../lib/crypto';
+
+export const SESSION_COOKIE_NAME = 'vk_session';
+
+export function getSessionSecret(env: EnvBindings): string {
+  const secret = env.SESSION_SECRET?.trim();
+  if (!secret || secret.length < 16) {
+    throw new Error('SESSION_SECRET binding is missing or too short (min 16 chars)');
+  }
+  return secret;
+}
+
+export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Response | void> {
+  c.set('user', null);
+  const token = getCookie(c, SESSION_COOKIE_NAME);
+  if (token) {
+    try {
+      const secret = getSessionSecret(c.env);
+      const payload = await verifySessionToken(token, secret);
+      if (payload) {
+        const db = c.get('db');
+        const rows = await db
+          .select({
+            id: users.id,
+            name: users.name,
+            phone: users.phone,
+            role: users.role,
+            isActive: users.isActive,
+          })
+          .from(users)
+          .where(eq(users.id, payload.sub))
+          .limit(1);
+        const found = rows[0];
+        if (found && found.isActive) {
+          c.set('user', {
+            id: found.id,
+            name: found.name,
+            phone: found.phone,
+            role: found.role,
+          });
+        }
+      }
+    } catch {
+      // Invalid token or missing secret leaves user null
+    }
+  }
+  await next();
+}
+
+export async function requireAuth(c: Context<AppEnv>, next: Next): Promise<Response | void> {
+  if (!c.get('user')) {
+    return c.json({ error: 'Authentication required' }, 401);
+  }
+  await next();
+}
+
+export async function requireOwner(c: Context<AppEnv>, next: Next): Promise<Response | void> {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ error: 'Authentication required' }, 401);
+  }
+  if (user.role !== 'owner') {
+    return c.json({ error: 'Owner access required' }, 403);
+  }
+  await next();
+}
