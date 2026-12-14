@@ -367,42 +367,29 @@ export function SupervisorHistory({
               </select>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">{t.categoryLabel}</label>
-                <select
-                  value={editCategoryId}
-                  onChange={(e) => {
-                    const nextCat = e.target.value;
-                    setEditCategoryId(nextCat);
-                    const firstHead = heads.find((h) => h.categoryId === nextCat);
-                    if (firstHead) setEditHeadId(firstHead.id);
-                  }}
-                  className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {lang === 'hi' ? c.nameHi : c.nameEn}
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">{t.headLabel}</label>
+              <select
+                value={editHeadId}
+                onChange={(e) => {
+                  const nextHeadId = e.target.value;
+                  setEditHeadId(nextHeadId);
+                  const found = heads.find((h) => h.id === nextHeadId);
+                  if (found) setEditCategoryId(found.categoryId);
+                }}
+                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm font-medium"
+              >
+                {heads.map((h) => {
+                  const cat = categories.find((c) => c.id === h.categoryId);
+                  const headLabel = lang === 'hi' ? h.nameHi : h.nameEn;
+                  const catLabel = cat ? (lang === 'hi' ? cat.nameHi : cat.nameEn) : '';
+                  return (
+                    <option key={h.id} value={h.id}>
+                      {headLabel} {catLabel ? `(${catLabel})` : ''}
                     </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">{t.headLabel}</label>
-                <select
-                  value={editHeadId}
-                  onChange={(e) => setEditHeadId(e.target.value)}
-                  className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                >
-                  {heads
-                    .filter((h) => h.categoryId === editCategoryId)
-                    .map((h) => (
-                      <option key={h.id} value={h.id}>
-                        {lang === 'hi' ? h.nameHi : h.nameEn}
-                      </option>
-                    ))}
-                </select>
-              </div>
+                  );
+                })}
+              </select>
             </div>
 
             <div>

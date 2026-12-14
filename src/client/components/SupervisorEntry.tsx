@@ -1,15 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowUpRight,
   Banknote,
+  Briefcase,
   Building2,
   Camera,
   Check,
+  Cog,
+  Fuel,
+  HandCoins,
+  HardHat,
+  Home,
   IndianRupee,
   Landmark,
+  MoreHorizontal,
+  ShoppingBasket,
   Smartphone,
   Trash2,
+  Truck,
+  Users,
+  Utensils,
+  Wallet,
+  Wrench,
+  Zap,
+  type LucideIcon,
 } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
 import { formatINR, rupeesToPaise, todayIST } from '@shared/money';
@@ -33,6 +49,24 @@ const MODE_OPTIONS: Array<{ value: PaymentMode; Icon: typeof Banknote }> = [
   { value: 'bank', Icon: Landmark },
 ];
 
+const HEAD_ICON_MAP = new Map<string, LucideIcon>([
+  ['hd_maintenance', Wrench],
+  ['hd_petrol', Fuel],
+  ['hd_diesel', Truck],
+  ['hd_machine_rent', Cog],
+  ['hd_peti_contractor', HardHat],
+  ['hd_labour', Users],
+  ['hd_salary', Wallet],
+  ['hd_food', Utensils],
+  ['hd_ration', ShoppingBasket],
+  ['hd_rent', Home],
+  ['hd_electricity', Zap],
+  ['hd_transfer', ArrowLeftRight],
+  ['hd_party_payment', HandCoins],
+  ['hd_office', Briefcase],
+  ['hd_others', MoreHorizontal],
+]);
+
 export function SupervisorEntry({
   lang,
   t,
@@ -44,8 +78,8 @@ export function SupervisorEntry({
   const [txnDate, setTxnDate] = useState(() => todayIST());
   const [siteId, setSiteId] = useState(() => sites[0]?.id ?? '');
   const [amountInput, setAmountInput] = useState('');
-  const [categoryId, setCategoryId] = useState(() => categories[0]?.id ?? '');
-  const [headId, setHeadId] = useState('');
+  const [filterCatId, setFilterCatId] = useState<string>('all');
+  const [headId, setHeadId] = useState(() => heads[0]?.id ?? '');
   const [mode, setMode] = useState<PaymentMode>('cash');
   const [details, setDetails] = useState('');
   const [photoFile, setPhotoFile] = useState<{ blob: Blob; contentType: string; previewUrl: string } | null>(
@@ -61,14 +95,10 @@ export function SupervisorEntry({
     if (!siteId && sites[0]) setSiteId(sites[0].id);
   }, [sites, siteId]);
 
-  useEffect(() => {
-    if (!categoryId && categories[0]) setCategoryId(categories[0].id);
-  }, [categories, categoryId]);
-
-  const visibleHeads = useMemo(
-    () => heads.filter((h) => h.categoryId === categoryId),
-    [heads, categoryId]
-  );
+  const visibleHeads = useMemo(() => {
+    if (filterCatId === 'all') return heads;
+    return heads.filter((h) => h.categoryId === filterCatId);
+  }, [heads, filterCatId]);
 
   useEffect(() => {
     if (visibleHeads.length > 0 && !visibleHeads.some((h) => h.id === headId)) {
@@ -83,8 +113,8 @@ export function SupervisorEntry({
   }, [photoFile]);
 
   const selectedSite = sites.find((s) => s.id === siteId);
-  const selectedCategory = categories.find((c) => c.id === categoryId);
-  const selectedHead = visibleHeads.find((h) => h.id === headId);
+  const selectedHead = heads.find((h) => h.id === headId);
+  const selectedCategory = categories.find((c) => c.id === selectedHead?.categoryId);
   const parsedPaise = rupeesToPaise(amountInput);
 
   const handlePhotoPick = async (file: File | undefined) => {
@@ -113,15 +143,15 @@ export function SupervisorEntry({
       setFormError(lang === 'hi' ? 'साइट चुनें' : 'Please select a site');
       return;
     }
-    if (!categoryId || !headId) {
-      setFormError(lang === 'hi' ? 'श्रेणी और मद चुनें' : 'Please select a category and head');
+    if (!selectedHead) {
+      setFormError(lang === 'hi' ? 'मद चुनें' : 'Please select a head');
       return;
     }
     setConfirmType(type);
   };
 
   const handleConfirmSave = async () => {
-    if (!confirmType || !parsedPaise || saving) return;
+    if (!confirmType || !parsedPaise || !selectedHead || saving) return;
     setSaving(true);
     setFormError('');
 
@@ -132,8 +162,8 @@ export function SupervisorEntry({
       amountPaise: parsedPaise,
       mode,
       txnDate,
-      categoryId,
-      headId,
+      categoryId: selectedHead.categoryId,
+      headId: selectedHead.id,
       details: details.trim(),
     };
 
@@ -155,7 +185,6 @@ export function SupervisorEntry({
         await removeOutbox(outboxEntry.clientMutationId);
         savedMode = 'online';
       } catch {
-        // Keep in outbox for auto-sync when connectivity stabilizes
         savedMode = 'offline';
       }
     }
@@ -275,52 +304,72 @@ export function SupervisorEntry({
         </div>
       </section>
 
-      {/* Category & Head Card */}
-      <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-4 shadow-xs">
-        <div>
-          <span className="block text-sm font-bold text-slate-700 mb-2">{t.categoryLabel}</span>
-          <div className="flex flex-wrap gap-2">
-            {categories.map((cat) => {
-              const active = cat.id === categoryId;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setCategoryId(cat.id)}
-                  className={`min-h-12 px-3.5 py-2 rounded-xl border-2 text-sm font-bold cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-[#1E293B] border-[#1E293B] text-white'
-                      : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-800 hover:bg-slate-200/70'
-                  }`}
-                >
-                  {lang === 'hi' ? cat.nameHi : cat.nameEn}
-                </button>
-              );
-            })}
-          </div>
+      {/* Head Picker: 1-tap clickable buttons + optional category filter */}
+      <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3 shadow-xs">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-bold text-slate-700">{t.headLabel}</span>
+          {selectedHead ? (
+            <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-amber-100 text-amber-950">
+              {lang === 'hi' ? selectedHead.nameHi : selectedHead.nameEn}
+            </span>
+          ) : null}
         </div>
 
-        <div>
-          <span className="block text-sm font-bold text-slate-700 mb-2">{t.headLabel}</span>
-          <div className="flex flex-wrap gap-2">
-            {visibleHeads.map((head) => {
-              const active = head.id === headId;
-              return (
-                <button
-                  key={head.id}
-                  type="button"
-                  onClick={() => setHeadId(head.id)}
-                  className={`min-h-12 px-4 py-2 rounded-xl border-2 text-sm font-bold cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-amber-500 border-amber-600 text-slate-950'
-                      : 'bg-white border-[#E2DFD7] text-slate-800 hover:bg-[#F7F5F0]'
-                  }`}
-                >
+        {/* Category Filter Pills (All selected by default so all 15 Heads show in 1 tap) */}
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          <button
+            type="button"
+            onClick={() => setFilterCatId('all')}
+            className={`min-h-9 px-3 rounded-lg border text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+              filterCatId === 'all'
+                ? 'bg-[#1E293B] border-[#1E293B] text-white'
+                : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700 hover:bg-slate-200/70'
+            }`}
+          >
+            {lang === 'hi' ? `सभी (${heads.length})` : `All (${heads.length})`}
+          </button>
+          {categories.map((cat) => {
+            const active = filterCatId === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setFilterCatId(cat.id)}
+                className={`min-h-9 px-3 rounded-lg border text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[#1E293B] border-[#1E293B] text-white'
+                    : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700 hover:bg-slate-200/70'
+                }`}
+              >
+                {lang === 'hi' ? cat.nameHi : cat.nameEn}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Clickable 1-Tap Head Buttons */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          {visibleHeads.map((head) => {
+            const active = head.id === headId;
+            const Icon = HEAD_ICON_MAP.get(head.id) ?? MoreHorizontal;
+            return (
+              <button
+                key={head.id}
+                type="button"
+                onClick={() => setHeadId(head.id)}
+                className={`min-h-13 px-3 py-2.5 rounded-xl border-2 text-left flex items-center gap-2 cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-xs'
+                    : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-900 hover:bg-slate-200/70'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0 opacity-85" strokeWidth={2.2} />
+                <span className="text-sm font-bold leading-tight">
                   {lang === 'hi' ? head.nameHi : head.nameEn}
-                </button>
-              );
-            })}
-          </div>
+                </span>
+              </button>
+            );
+          })}
         </div>
       </section>
 
@@ -451,7 +500,7 @@ export function SupervisorEntry({
       </div>
 
       {/* 1-Tap Visual Confirmation Dialog (Kaizen Poka-Yoke) */}
-      {confirmType && parsedPaise ? (
+      {confirmType && parsedPaise && selectedHead ? (
         <div
           className="fixed inset-0 z-50 bg-slate-950/75 flex items-end sm:items-center justify-center p-3"
           role="dialog"
@@ -495,8 +544,8 @@ export function SupervisorEntry({
                 <div className="flex justify-between gap-2">
                   <dt className="text-slate-500">{t.headLabel}</dt>
                   <dd className="font-bold text-slate-900 text-right">
-                    {selectedCategory ? (lang === 'hi' ? selectedCategory.nameHi : selectedCategory.nameEn) : ''} →{' '}
-                    {selectedHead ? (lang === 'hi' ? selectedHead.nameHi : selectedHead.nameEn) : ''}
+                    {lang === 'hi' ? selectedHead.nameHi : selectedHead.nameEn}
+                    {selectedCategory ? ` (${lang === 'hi' ? selectedCategory.nameHi : selectedCategory.nameEn})` : ''}
                   </dd>
                 </div>
                 {details.trim() ? (
