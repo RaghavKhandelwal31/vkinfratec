@@ -14,7 +14,7 @@
     {
       "binding": "DB",
       "database_name": "vkinfratec-db",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "26e79089-bedd-4a7e-9401-4f5902a72f81",
       "migrations_dir": "drizzle"
     }
   ],
