@@ -16,18 +16,18 @@
 
 @layer base {
   body {
-    font-family: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    font-family: 'Poppins', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
     background-color: var(--bg-canvas);
     color: var(--ink-primary);
     -webkit-tap-highlight-color: transparent;
   }
 
   h1, h2, h3, .font-display {
-    font-family: 'Outfit', 'Noto Sans Devanagari', system-ui, sans-serif;
+    font-family: 'Poppins', 'Noto Sans Devanagari', system-ui, sans-serif;
   }
 
   .font-mono-num {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    font-family: 'Poppins', 'Noto Sans Devanagari', system-ui, sans-serif;
     font-variant-numeric: tabular-nums;
   }
 }

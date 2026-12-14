@@ -6,6 +6,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Unlock,
   Users,
 } from 'lucide-react';
@@ -175,6 +176,32 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
       onMasterDataChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Update failed');
+    }
+  };
+
+  const handleDeleteUser = async (userId: string, name: string) => {
+    if (!window.confirm(`Delete supervisor "${name}"?`)) return;
+    setError('');
+    try {
+      await apiJson(`/api/admin/users/${userId}`, { method: 'DELETE' });
+      flash(`Removed ${name}`);
+      await load();
+      onMasterDataChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Delete failed');
+    }
+  };
+
+  const handleDeleteSite = async (siteId: string, name: string) => {
+    if (!window.confirm(`Remove site "${name}"?`)) return;
+    setError('');
+    try {
+      await apiJson(`/api/admin/sites/${siteId}`, { method: 'DELETE' });
+      flash(`Removed site ${name}`);
+      await load();
+      onMasterDataChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Remove site failed');
     }
   };
 
@@ -419,13 +446,24 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
                         </button>
                       ) : null}
                       {u.role !== 'owner' ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleUser(u.id, u.isActive)}
-                          className="min-h-10 px-3 rounded-xl bg-white border border-slate-300 text-xs font-bold cursor-pointer"
-                        >
-                          {u.isActive ? 'Disable' : 'Enable'}
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleUser(u.id, u.isActive)}
+                            className="min-h-10 px-3 rounded-xl bg-white border border-slate-300 text-xs font-bold cursor-pointer"
+                          >
+                            {u.isActive ? 'Disable' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteUser(u.id, u.name)}
+                            aria-label={`Delete ${u.name}`}
+                            className="min-h-10 px-3 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Delete
+                          </button>
+                        </>
                       ) : null}
                     </div>
                   </div>
@@ -511,17 +549,28 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
                   <span className="font-bold">{s.name}</span>{' '}
                   <span className="text-xs font-mono-num text-slate-500">({s.code})</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleToggleSite(s.id, s.isActive)}
-                  className={`min-h-9 px-2.5 rounded-lg border text-xs font-bold cursor-pointer ${
-                    s.isActive
-                      ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                      : 'bg-red-50 border-red-300 text-red-800'
-                  }`}
-                >
-                  {s.isActive ? t.active : t.inactive}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleSite(s.id, s.isActive)}
+                    className={`min-h-9 px-2.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                      s.isActive
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                        : 'bg-red-50 border-red-300 text-red-800'
+                    }`}
+                  >
+                    {s.isActive ? t.active : t.inactive}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteSite(s.id, s.name)}
+                    aria-label={`Remove ${s.name}`}
+                    className="min-h-9 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove
+                  </button>
+                </div>
               </div>
             ))}
           </div>

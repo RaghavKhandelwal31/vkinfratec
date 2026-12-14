@@ -243,5 +243,65 @@ describe('API integration', () => {
     expect(overviewJson.categories.length).toBe(5);
     expect(overviewJson.heads.length).toBe(15);
     expect(overviewJson.auditLogs.length).toBeGreaterThanOrEqual(2);
+
+    // Deleting supervisor or site with existing transactions is blocked (409)
+    const delUsedSup = await app.request(
+      '/api/admin/users/usr_sup_1',
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(delUsedSup.status).toBe(409);
+
+    const delUsedSite = await app.request(
+      '/api/admin/sites/site_1',
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(delUsedSite.status).toBe(409);
+
+    // Unused supervisor and unused site can be cleanly deleted
+    const createTempSite = await app.request(
+      '/api/admin/sites',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Temp Site', code: 'TMP-1' }),
+      },
+      env
+    );
+    expect(createTempSite.status).toBe(201);
+    const { id: tempSiteId } = (await createTempSite.json()) as { id: string };
+
+    const createTempSup = await app.request(
+      '/api/admin/users',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          name: 'Temp Sup',
+          phone: '9123456789',
+          pin: '2222',
+          role: 'supervisor',
+          siteIds: [tempSiteId],
+        }),
+      },
+      env
+    );
+    expect(createTempSup.status).toBe(201);
+    const { id: tempSupId } = (await createTempSup.json()) as { id: string };
+
+    const delTempSup = await app.request(
+      `/api/admin/users/${tempSupId}`,
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(delTempSup.status).toBe(200);
+
+    const delTempSite = await app.request(
+      `/api/admin/sites/${tempSiteId}`,
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(delTempSite.status).toBe(200);
   });
 });

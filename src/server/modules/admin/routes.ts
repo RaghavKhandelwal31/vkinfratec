@@ -201,6 +201,47 @@ adminRoutes.post('/users/:id/reset-pin', async (c) => {
   return c.json({ ok: true });
 });
 
+adminRoutes.delete('/users/:id', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+
+  if (id === actor.id) {
+    return c.json({ error: 'Cannot delete your own account' }, 400);
+  }
+
+  const rows = await db.select().from(users).where(eq(users.id, id)).limit(1);
+  const existing = rows[0];
+  if (!existing) return c.json({ error: 'User not found' }, 404);
+  if (existing.role === 'owner') {
+    return c.json({ error: 'Cannot delete an Owner account' }, 403);
+  }
+
+  const [hasTxn, hasLog] = await Promise.all([
+    db.select({ id: transactions.id }).from(transactions).where(eq(transactions.supervisorId, id)).limit(1),
+    db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.actorId, id)).limit(1),
+  ]);
+  if (hasTxn[0] || hasLog[0]) {
+    return c.json(
+      { error: 'Supervisor has existing records; use Disable instead to preserve audit history' },
+      409
+    );
+  }
+
+  await db.delete(supervisorSites).where(eq(supervisorSites.supervisorId, id));
+  await db.delete(users).where(eq(users.id, id));
+
+  await recordAudit(db, {
+    entityType: 'user',
+    entityId: id,
+    actorId: actor.id,
+    action: 'delete',
+    before: { id: existing.id, name: existing.name, phone: existing.phone, role: existing.role },
+  });
+
+  return c.json({ ok: true });
+});
+
 adminRoutes.post('/sites', async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
@@ -255,6 +296,41 @@ adminRoutes.patch('/sites/:id', async (c) => {
     actorId: actor.id,
     action: 'update',
     after: body,
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.delete('/sites/:id', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+
+  const rows = await db.select().from(sites).where(eq(sites.id, id)).limit(1);
+  const existing = rows[0];
+  if (!existing) return c.json({ error: 'Site not found' }, 404);
+
+  const hasTxn = await db
+    .select({ id: transactions.id })
+    .from(transactions)
+    .where(eq(transactions.siteId, id))
+    .limit(1);
+  if (hasTxn[0]) {
+    return c.json(
+      { error: 'Site has existing transactions; mark it Disabled instead to preserve audit history' },
+      409
+    );
+  }
+
+  await db.delete(supervisorSites).where(eq(supervisorSites.siteId, id));
+  await db.delete(sites).where(eq(sites.id, id));
+
+  await recordAudit(db, {
+    entityType: 'site',
+    entityId: id,
+    actorId: actor.id,
+    action: 'delete',
+    before: { id: existing.id, name: existing.name, code: existing.code },
   });
 
   return c.json({ ok: true });
