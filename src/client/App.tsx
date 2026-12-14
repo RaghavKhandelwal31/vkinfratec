@@ -76,8 +76,16 @@ export function App() {
     setOutbox(items);
   }, []);
 
-  const loadBootstrap = useCallback(async () => {
+  const loadBootstrap = useCallback(async (skipSessionCheck = false) => {
     try {
+      if (!skipSessionCheck) {
+        const sess = await apiJson<{ user: ApiUser | null }>('/api/auth/session');
+        if (!sess.user) {
+          clearBootstrapCache();
+          setBootstrap(null);
+          return null;
+        }
+      }
       const data = await apiJson<BootstrapPayload>('/api/ledger/bootstrap');
       setBootstrap(data);
       saveBootstrapCache(data);
@@ -157,7 +165,7 @@ export function App() {
   }, [runSync]);
 
   const handleLoginSuccess = async (_user: ApiUser) => {
-    const data = await loadBootstrap();
+    const data = await loadBootstrap(true);
     if (data) {
       setActiveTab(data.user.role === 'owner' ? 'audit' : 'entry');
       await runSync();

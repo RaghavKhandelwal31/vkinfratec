@@ -96,3 +96,7 @@ authRoutes.post('/logout', (c) => {
 authRoutes.get('/me', requireAuth, (c) => {
   return c.json({ user: c.get('user') });
 });
+
+authRoutes.get('/session', (c) => {
+  return c.json({ user: c.get('user') });
+});
