@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vk-ledger-shell-v1';
+const CACHE_NAME = 'vk-ledger-shell-v2';
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {

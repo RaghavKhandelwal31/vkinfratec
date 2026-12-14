@@ -143,14 +143,14 @@ adminRoutes.patch('/users/:id', async (c) => {
   if (!existing[0]) return c.json({ error: 'User not found' }, 404);
 
   const input = parsed.data;
-  await db
-    .update(users)
-    .set({
-      ...(input.name !== undefined ? { name: input.name } : {}),
-      ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
-      ...(input.unlock ? { failedAttempts: 0, lockedUntil: null } : {}),
-    })
-    .where(eq(users.id, id));
+  const userUpdates = {
+    ...(input.name !== undefined ? { name: input.name } : {}),
+    ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+    ...(input.unlock ? { failedAttempts: 0, lockedUntil: null } : {}),
+  };
+  if (Object.keys(userUpdates).length > 0) {
+    await db.update(users).set(userUpdates).where(eq(users.id, id));
+  }
 
   if (input.siteIds !== undefined) {
     await db.delete(supervisorSites).where(eq(supervisorSites.supervisorId, id));
@@ -240,13 +240,14 @@ adminRoutes.patch('/sites/:id', async (c) => {
   const body = (await c.req.json().catch(() => null)) as { isActive?: boolean; name?: string } | null;
   if (!body) return c.json({ error: 'Invalid body' }, 400);
 
-  await db
-    .update(sites)
-    .set({
-      ...(typeof body.isActive === 'boolean' ? { isActive: body.isActive } : {}),
-      ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim() } : {}),
-    })
-    .where(eq(sites.id, id));
+  const siteUpdates = {
+    ...(typeof body.isActive === 'boolean' ? { isActive: body.isActive } : {}),
+    ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim() } : {}),
+  };
+  if (Object.keys(siteUpdates).length === 0) {
+    return c.json({ error: 'No fields to update' }, 400);
+  }
+  await db.update(sites).set(siteUpdates).where(eq(sites.id, id));
 
   await recordAudit(db, {
     entityType: 'site',

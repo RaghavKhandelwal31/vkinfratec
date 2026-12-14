@@ -208,5 +208,40 @@ describe('API integration', () => {
     const csvText = await csvRes.text();
     expect(csvText).toContain('CG07AB1234');
     expect(csvText).toContain('1000.00');
+
+    // Session endpoint returns 200 user:null when unauthenticated and user when authenticated
+    const anonSess = await app.request('/api/auth/session', {}, env);
+    expect(anonSess.status).toBe(200);
+    expect(await anonSess.json()).toEqual({ user: null });
+
+    // Owner updates supervisor site assignments via PATCH /api/admin/users/:id
+    const patchSites = await app.request(
+      '/api/admin/users/usr_sup_1',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ siteIds: ['site_1'] }),
+      },
+      env
+    );
+    expect(patchSites.status).toBe(200);
+
+    const overviewRes = await app.request(
+      '/api/admin/overview',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(overviewRes.status).toBe(200);
+    const overviewJson = (await overviewRes.json()) as {
+      users: Array<{ id: string; siteIds: string[] }>;
+      sites: Array<{ id: string }>;
+      categories: Array<{ id: string }>;
+      heads: Array<{ id: string }>;
+      auditLogs: Array<{ id: string }>;
+    };
+    expect(overviewJson.users.find((u) => u.id === 'usr_sup_1')?.siteIds).toEqual(['site_1']);
+    expect(overviewJson.categories.length).toBe(5);
+    expect(overviewJson.heads.length).toBe(15);
+    expect(overviewJson.auditLogs.length).toBeGreaterThanOrEqual(2);
   });
 });

@@ -46,13 +46,17 @@ export function App() {
   });
   const t = STRINGS[lang];
 
-  const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(() => loadBootstrapCache());
+  const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(() =>
+    navigator.onLine ? null : loadBootstrapCache()
+  );
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [online, setOnline] = useState(() => navigator.onLine);
   const [activeTab, setActiveTab] = useState<ActiveTab>('entry');
   const [outbox, setOutbox] = useState<OutboxEntry[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [ledgerData, setLedgerData] = useState<TransactionsResponse | null>(null);
+  const [ledgerLoading, setLedgerLoading] = useState(false);
+  const [ledgerError, setLedgerError] = useState('');
   const [previewReceiptId, setPreviewReceiptId] = useState<string | null>(null);
   const [filters, setFilters] = useState<FilterState>({
     siteId: '',
@@ -108,6 +112,8 @@ export function App() {
 
   const loadTransactions = useCallback(async (f: FilterState) => {
     if (!navigator.onLine) return;
+    setLedgerLoading(true);
+    setLedgerError('');
     const params = new URLSearchParams();
     if (f.siteId) params.set('siteId', f.siteId);
     if (f.supervisorId) params.set('supervisorId', f.supervisorId);
@@ -120,8 +126,10 @@ export function App() {
         `/api/ledger/transactions${params.toString() ? `?${params.toString()}` : ''}`
       );
       setLedgerData(res);
-    } catch {
-      // Preserve last fetched view if network hiccups
+    } catch (err) {
+      setLedgerError(err instanceof Error ? err.message : 'Failed to load transactions');
+    } finally {
+      setLedgerLoading(false);
     }
   }, []);
 
@@ -369,10 +377,13 @@ export function App() {
               lang={lang}
               t={t}
               data={ledgerData}
+              loading={ledgerLoading}
+              error={ledgerError}
               sites={bootstrap.sites}
               supervisors={supervisorsForFilter}
               filters={filters}
               onFiltersChange={setFilters}
+              onRefresh={() => void loadTransactions(filters)}
               onPreviewReceipt={(id) => setPreviewReceiptId(id)}
             />
           </Suspense>

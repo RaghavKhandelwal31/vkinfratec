@@ -266,7 +266,13 @@ export function SupervisorEntry({
           <label htmlFor="txn-site" className="block text-sm font-bold text-slate-700 mb-1.5">
             {t.siteLabel}
           </label>
-          {sites.length <= 4 ? (
+          {sites.length === 0 ? (
+            <div className="p-3 rounded-xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-sm font-semibold">
+              {lang === 'hi'
+                ? 'आपकी आईडी में कोई साइट जुड़ी नहीं है। मालिक से "Manage" में साइट जुड़वाएं।'
+                : 'No sites assigned to your account yet. Ask Owner to assign a site in Manage.'}
+            </div>
+          ) : sites.length <= 4 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {sites.map((site) => {
                 const active = site.id === siteId;

@@ -96,17 +96,39 @@ export interface TransactionsResponse {
 }
 
 export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const signal =
+    init?.signal ??
+    (typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+      ? AbortSignal.timeout(15_000)
+      : undefined);
+
   const res = await fetch(url, {
     credentials: 'include',
     ...init,
+    signal,
     headers: {
       ...(init?.body && !(init.body instanceof Blob) ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers ?? {}),
     },
   });
-  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
-  if (!res.ok) {
-    throw new ApiError(data.error ?? `Request failed (${res.status})`, res.status);
+
+  const text = await res.text();
+  let parsed: ({ error?: string } & T) | null = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as { error?: string } & T;
+    } catch {
+      if (res.ok) {
+        throw new ApiError('Unexpected response from server. Please refresh.', res.status);
+      }
+    }
   }
-  return data;
+
+  if (!res.ok) {
+    throw new ApiError(parsed?.error ?? `Request failed (${res.status})`, res.status);
+  }
+  if (!parsed) {
+    throw new ApiError('Empty response from server', res.status);
+  }
+  return parsed;
 }

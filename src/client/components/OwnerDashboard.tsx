@@ -5,6 +5,7 @@ import {
   Download,
   FileImage,
   Filter,
+  RefreshCw,
   Search,
   UserCheck,
   Building2,
@@ -26,10 +27,13 @@ interface OwnerDashboardProps {
   lang: Lang;
   t: Dict;
   data: TransactionsResponse | null;
+  loading?: boolean;
+  error?: string;
   sites: SiteItem[];
   supervisors: Array<{ id: string; name: string }>;
   filters: FilterState;
   onFiltersChange: (next: FilterState) => void;
+  onRefresh: () => void;
   onPreviewReceipt: (id: string) => void;
 }
 
@@ -37,10 +41,13 @@ export function OwnerDashboard({
   lang,
   t,
   data,
+  loading = false,
+  error = '',
   sites,
   supervisors,
   filters,
   onFiltersChange,
+  onRefresh,
   onPreviewReceipt,
 }: OwnerDashboardProps) {
   const [showFilters, setShowFilters] = useState(true);
@@ -56,6 +63,19 @@ export function OwnerDashboard({
 
   return (
     <div className="space-y-5 pb-12">
+      {error ? (
+        <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-sm font-bold flex items-center justify-between gap-2">
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={onRefresh}
+            className="min-h-9 px-3 rounded-lg bg-red-700 text-white text-xs font-bold cursor-pointer"
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
+
       {/* Top KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="bg-[#1E293B] text-white rounded-2xl p-4">
@@ -155,14 +175,26 @@ export function OwnerDashboard({
       {/* Filter Bar & CSV Export */}
       <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setShowFilters((v) => !v)}
-            className="min-h-11 px-3 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-sm font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer"
-          >
-            <Filter className="w-4 h-4" />
-            <span>Filters</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowFilters((v) => !v)}
+              className="min-h-11 px-3 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-sm font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer"
+            >
+              <Filter className="w-4 h-4" />
+              <span>Filters</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={onRefresh}
+              className="min-h-11 px-3 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-sm font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
 
           <a
             href={exportHref}
@@ -211,6 +243,16 @@ export function OwnerDashboard({
                   {u.name}
                 </option>
               ))}
+            </select>
+
+            <select
+              value={filters.type}
+              onChange={(e) => onFiltersChange({ ...filters, type: e.target.value })}
+              className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm font-medium"
+            >
+              <option value="">{t.filterAllTypes}</option>
+              <option value="received">{t.receivedTotal}</option>
+              <option value="paid">{t.paidTotal}</option>
             </select>
 
             <input
