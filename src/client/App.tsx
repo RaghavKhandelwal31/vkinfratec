@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ClipboardList,
   HardHat,
@@ -12,6 +12,7 @@ import {
 import { STRINGS, type Lang } from '@shared/i18n';
 import {
   apiJson,
+  type AdminOverview,
   type ApiUser,
   type BootstrapPayload,
   type TransactionsResponse,
@@ -28,14 +29,8 @@ import { PinLogin } from './components/PinLogin';
 import { SupervisorEntry } from './components/SupervisorEntry';
 import { SupervisorHistory } from './components/SupervisorHistory';
 import { ReceiptModal } from './components/ReceiptModal';
-import type { FilterState } from './components/OwnerDashboard';
-
-const OwnerDashboard = lazy(() =>
-  import('./components/OwnerDashboard').then((m) => ({ default: m.OwnerDashboard }))
-);
-const OwnerAdmin = lazy(() =>
-  import('./components/OwnerAdmin').then((m) => ({ default: m.OwnerAdmin }))
-);
+import { OwnerDashboard, type FilterState } from './components/OwnerDashboard';
+import { OwnerAdmin } from './components/OwnerAdmin';
 
 type ActiveTab = 'entry' | 'history' | 'audit' | 'admin';
 
@@ -57,6 +52,9 @@ export function App() {
   const [ledgerData, setLedgerData] = useState<TransactionsResponse | null>(null);
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [ledgerError, setLedgerError] = useState('');
+  const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
+  const [adminLoading, setAdminLoading] = useState(false);
+  const [adminError, setAdminError] = useState('');
   const [previewReceiptId, setPreviewReceiptId] = useState<string | null>(null);
   const [filters, setFilters] = useState<FilterState>({
     siteId: '',
@@ -110,26 +108,42 @@ export function App() {
     }
   }, []);
 
-  const loadTransactions = useCallback(async (f: FilterState) => {
+  const loadTransactions = useCallback(
+    async (f: Pick<FilterState, 'siteId' | 'supervisorId' | 'type' | 'from' | 'to'>) => {
+      if (!navigator.onLine) return;
+      setLedgerLoading(true);
+      setLedgerError('');
+      const params = new URLSearchParams();
+      if (f.siteId) params.set('siteId', f.siteId);
+      if (f.supervisorId) params.set('supervisorId', f.supervisorId);
+      if (f.type) params.set('type', f.type);
+      if (f.from) params.set('from', f.from);
+      if (f.to) params.set('to', f.to);
+      try {
+        const res = await apiJson<TransactionsResponse>(
+          `/api/ledger/transactions${params.toString() ? `?${params.toString()}` : ''}`
+        );
+        setLedgerData(res);
+      } catch (err) {
+        setLedgerError(err instanceof Error ? err.message : 'Failed to load transactions');
+      } finally {
+        setLedgerLoading(false);
+      }
+    },
+    []
+  );
+
+  const loadAdminOverview = useCallback(async () => {
     if (!navigator.onLine) return;
-    setLedgerLoading(true);
-    setLedgerError('');
-    const params = new URLSearchParams();
-    if (f.siteId) params.set('siteId', f.siteId);
-    if (f.supervisorId) params.set('supervisorId', f.supervisorId);
-    if (f.type) params.set('type', f.type);
-    if (f.from) params.set('from', f.from);
-    if (f.to) params.set('to', f.to);
-    if (f.q) params.set('q', f.q);
+    setAdminLoading(true);
+    setAdminError('');
     try {
-      const res = await apiJson<TransactionsResponse>(
-        `/api/ledger/transactions${params.toString() ? `?${params.toString()}` : ''}`
-      );
-      setLedgerData(res);
+      const data = await apiJson<AdminOverview>('/api/admin/overview');
+      setAdminOverview(data);
     } catch (err) {
-      setLedgerError(err instanceof Error ? err.message : 'Failed to load transactions');
+      setAdminError(err instanceof Error ? err.message : 'Failed to load admin overview');
     } finally {
-      setLedgerLoading(false);
+      setAdminLoading(false);
     }
   }, []);
 
@@ -152,11 +166,31 @@ export function App() {
     void refreshOutbox();
   }, [loadBootstrap, refreshOutbox]);
 
+  // Preload transactions (and admin overview for Owner) on server filter change
   useEffect(() => {
-    if (bootstrap?.user) {
-      void loadTransactions(filters);
+    if (!bootstrap?.user) return;
+    void loadTransactions({
+      siteId: filters.siteId,
+      supervisorId: filters.supervisorId,
+      type: filters.type,
+      from: filters.from,
+      to: filters.to,
+    });
+  }, [
+    bootstrap?.user,
+    filters.siteId,
+    filters.supervisorId,
+    filters.type,
+    filters.from,
+    filters.to,
+    loadTransactions,
+  ]);
+
+  useEffect(() => {
+    if (bootstrap?.user.role === 'owner') {
+      void loadAdminOverview();
     }
-  }, [bootstrap?.user, filters, loadTransactions]);
+  }, [bootstrap?.user.role, loadAdminOverview]);
 
   useEffect(() => {
     const onOnline = () => {
@@ -189,6 +223,7 @@ export function App() {
     clearBootstrapCache();
     setBootstrap(null);
     setLedgerData(null);
+    setAdminOverview(null);
   };
 
   if (checkingAuth && !bootstrap) {
@@ -211,10 +246,14 @@ export function App() {
   }
 
   const isOwner = bootstrap.user.role === 'owner';
-  const supervisorsForFilter = (ledgerData?.bySupervisor ?? []).map((s) => ({
-    id: s.supervisorId,
-    name: s.supervisorName,
-  }));
+  const supervisorsForFilter = adminOverview
+    ? adminOverview.users
+        .filter((u) => u.role === 'supervisor' || u.role === 'owner')
+        .map((u) => ({ id: u.id, name: u.name }))
+    : (ledgerData?.bySupervisor ?? []).map((s) => ({
+        id: s.supervisorId,
+        name: s.supervisorName,
+      }));
 
   return (
     <div className="min-h-dvh bg-[#F7F5F0] text-[#111827]">
@@ -297,10 +336,7 @@ export function App() {
           {!isOwner ? (
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('history');
-                void loadTransactions(filters);
-              }}
+              onClick={() => setActiveTab('history')}
               className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 activeTab === 'history'
                   ? 'bg-amber-500 text-slate-950'
@@ -341,7 +377,7 @@ export function App() {
       ) : null}
 
       <main className={`mx-auto px-3 sm:px-5 pt-4 ${isOwner && activeTab !== 'entry' ? 'max-w-5xl' : 'max-w-xl'}`}>
-        {activeTab === 'entry' ? (
+        <div className={activeTab === 'entry' ? '' : 'hidden'}>
           <SupervisorEntry
             lang={lang}
             t={t}
@@ -350,29 +386,34 @@ export function App() {
             heads={bootstrap.heads}
             onSaved={(mode) => {
               void refreshOutbox();
-              if (mode === 'online') void loadTransactions(filters);
+              if (mode === 'online') {
+                void loadTransactions(filters);
+                if (isOwner) void loadAdminOverview();
+              }
             }}
           />
+        </div>
+
+        {!isOwner ? (
+          <div className={activeTab === 'history' ? '' : 'hidden'}>
+            <SupervisorHistory
+              lang={lang}
+              t={t}
+              outbox={outbox}
+              syncing={syncing}
+              onSyncNow={() => void runSync()}
+              data={ledgerData}
+              sites={bootstrap.sites}
+              categories={bootstrap.categories}
+              heads={bootstrap.heads}
+              onPreviewReceipt={(id) => setPreviewReceiptId(id)}
+              onUpdated={() => void loadTransactions(filters)}
+            />
+          </div>
         ) : null}
 
-        {activeTab === 'history' ? (
-          <SupervisorHistory
-            lang={lang}
-            t={t}
-            outbox={outbox}
-            syncing={syncing}
-            onSyncNow={() => void runSync()}
-            data={ledgerData}
-            sites={bootstrap.sites}
-            categories={bootstrap.categories}
-            heads={bootstrap.heads}
-            onPreviewReceipt={(id) => setPreviewReceiptId(id)}
-            onUpdated={() => void loadTransactions(filters)}
-          />
-        ) : null}
-
-        {activeTab === 'audit' && isOwner ? (
-          <Suspense fallback={<div className="py-10 text-center text-slate-500">Loading audit...</div>}>
+        {isOwner ? (
+          <div className={activeTab === 'audit' ? '' : 'hidden'}>
             <OwnerDashboard
               lang={lang}
               t={t}
@@ -380,23 +421,35 @@ export function App() {
               loading={ledgerLoading}
               error={ledgerError}
               sites={bootstrap.sites}
+              categories={bootstrap.categories}
+              heads={bootstrap.heads}
               supervisors={supervisorsForFilter}
               filters={filters}
               onFiltersChange={setFilters}
-              onRefresh={() => void loadTransactions(filters)}
+              onRefresh={() => {
+                void loadTransactions(filters);
+                void loadAdminOverview();
+              }}
               onPreviewReceipt={(id) => setPreviewReceiptId(id)}
             />
-          </Suspense>
+          </div>
         ) : null}
 
-        {activeTab === 'admin' && isOwner ? (
-          <Suspense fallback={<div className="py-10 text-center text-slate-500">Loading admin...</div>}>
+        {isOwner ? (
+          <div className={activeTab === 'admin' ? '' : 'hidden'}>
             <OwnerAdmin
               lang={lang}
               t={t}
-              onMasterDataChanged={() => void loadBootstrap()}
+              overview={adminOverview}
+              loading={adminLoading}
+              error={adminError}
+              onReload={loadAdminOverview}
+              onMasterDataChanged={() => {
+                void loadBootstrap(true);
+                void loadTransactions(filters);
+              }}
             />
-          </Suspense>
+          </div>
         ) : null}
       </main>
 

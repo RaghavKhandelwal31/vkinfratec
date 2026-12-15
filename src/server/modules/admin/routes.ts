@@ -205,6 +205,7 @@ adminRoutes.delete('/users/:id', async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
   const id = c.req.param('id');
+  const force = c.req.query('force') === 'true';
 
   if (id === actor.id) {
     return c.json({ error: 'Cannot delete your own account' }, 400);
@@ -217,17 +218,32 @@ adminRoutes.delete('/users/:id', async (c) => {
     return c.json({ error: 'Cannot delete an Owner account' }, 403);
   }
 
-  const [hasTxn, hasLog] = await Promise.all([
-    db.select({ id: transactions.id }).from(transactions).where(eq(transactions.supervisorId, id)).limit(1),
-    db.select({ id: auditLogs.id }).from(auditLogs).where(eq(auditLogs.actorId, id)).limit(1),
-  ]);
-  if (hasTxn[0] || hasLog[0]) {
+  const supTxns = await db
+    .select({ id: transactions.id, receiptKey: transactions.receiptKey })
+    .from(transactions)
+    .where(eq(transactions.supervisorId, id));
+
+  if (supTxns.length > 0 && !force) {
     return c.json(
-      { error: 'Supervisor has existing records; use Disable instead to preserve audit history' },
+      {
+        error: `Supervisor has ${supTxns.length} transaction(s). Confirm force delete or disable instead.`,
+        transactionCount: supTxns.length,
+      },
       409
     );
   }
 
+  for (const tx of supTxns) {
+    if (tx.receiptKey) {
+      await c.env.RECEIPTS.delete(tx.receiptKey).catch(() => undefined);
+    }
+  }
+  if (supTxns.length > 0) {
+    await db.delete(transactions).where(eq(transactions.supervisorId, id));
+  }
+
+  // Reassign any historical audit log FK references so audit trail stays intact
+  await db.update(auditLogs).set({ actorId: actor.id }).where(eq(auditLogs.actorId, id));
   await db.delete(supervisorSites).where(eq(supervisorSites.supervisorId, id));
   await db.delete(users).where(eq(users.id, id));
 
@@ -236,7 +252,13 @@ adminRoutes.delete('/users/:id', async (c) => {
     entityId: id,
     actorId: actor.id,
     action: 'delete',
-    before: { id: existing.id, name: existing.name, phone: existing.phone, role: existing.role },
+    before: {
+      id: existing.id,
+      name: existing.name,
+      phone: existing.phone,
+      role: existing.role,
+      deletedTransactions: supTxns.length,
+    },
   });
 
   return c.json({ ok: true });
@@ -278,12 +300,26 @@ adminRoutes.patch('/sites/:id', async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
   const id = c.req.param('id');
-  const body = (await c.req.json().catch(() => null)) as { isActive?: boolean; name?: string } | null;
+  const body = (await c.req.json().catch(() => null)) as {
+    isActive?: boolean;
+    name?: string;
+    code?: string;
+  } | null;
   if (!body) return c.json({ error: 'Invalid body' }, 400);
+
+  const existing = await db.select().from(sites).where(eq(sites.id, id)).limit(1);
+  if (!existing[0]) return c.json({ error: 'Site not found' }, 404);
+
+  const nextCode = typeof body.code === 'string' && body.code.trim() ? body.code.trim().toUpperCase() : undefined;
+  if (nextCode && nextCode !== existing[0].code) {
+    const dup = await db.select({ id: sites.id }).from(sites).where(eq(sites.code, nextCode)).limit(1);
+    if (dup[0]) return c.json({ error: 'Site code already exists' }, 409);
+  }
 
   const siteUpdates = {
     ...(typeof body.isActive === 'boolean' ? { isActive: body.isActive } : {}),
     ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim() } : {}),
+    ...(nextCode ? { code: nextCode } : {}),
   };
   if (Object.keys(siteUpdates).length === 0) {
     return c.json({ error: 'No fields to update' }, 400);
@@ -295,7 +331,8 @@ adminRoutes.patch('/sites/:id', async (c) => {
     entityId: id,
     actorId: actor.id,
     action: 'update',
-    after: body,
+    before: existing[0],
+    after: siteUpdates,
   });
 
   return c.json({ ok: true });
@@ -305,21 +342,34 @@ adminRoutes.delete('/sites/:id', async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
   const id = c.req.param('id');
+  const force = c.req.query('force') === 'true';
 
   const rows = await db.select().from(sites).where(eq(sites.id, id)).limit(1);
   const existing = rows[0];
   if (!existing) return c.json({ error: 'Site not found' }, 404);
 
-  const hasTxn = await db
-    .select({ id: transactions.id })
+  const siteTxns = await db
+    .select({ id: transactions.id, receiptKey: transactions.receiptKey })
     .from(transactions)
-    .where(eq(transactions.siteId, id))
-    .limit(1);
-  if (hasTxn[0]) {
+    .where(eq(transactions.siteId, id));
+
+  if (siteTxns.length > 0 && !force) {
     return c.json(
-      { error: 'Site has existing transactions; mark it Disabled instead to preserve audit history' },
+      {
+        error: `Site has ${siteTxns.length} transaction(s). Confirm force delete or disable instead.`,
+        transactionCount: siteTxns.length,
+      },
       409
     );
+  }
+
+  for (const tx of siteTxns) {
+    if (tx.receiptKey) {
+      await c.env.RECEIPTS.delete(tx.receiptKey).catch(() => undefined);
+    }
+  }
+  if (siteTxns.length > 0) {
+    await db.delete(transactions).where(eq(transactions.siteId, id));
   }
 
   await db.delete(supervisorSites).where(eq(supervisorSites.siteId, id));
@@ -330,7 +380,7 @@ adminRoutes.delete('/sites/:id', async (c) => {
     entityId: id,
     actorId: actor.id,
     action: 'delete',
-    before: { id: existing.id, name: existing.name, code: existing.code },
+    before: { id: existing.id, name: existing.name, code: existing.code, deletedTransactions: siteTxns.length },
   });
 
   return c.json({ ok: true });
@@ -360,6 +410,30 @@ adminRoutes.post('/heads', async (c) => {
   await db.insert(heads).values({ id, ...parsed.data, isActive: true });
   await recordAudit(db, { entityType: 'head', entityId: id, actorId: actor.id, action: 'create', after: parsed.data });
   return c.json({ id }, 201);
+});
+
+adminRoutes.delete('/heads/:id', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+
+  const existing = await db.select().from(heads).where(eq(heads.id, id)).limit(1);
+  if (!existing[0]) return c.json({ error: 'Head not found' }, 404);
+
+  const used = await db
+    .select({ id: transactions.id })
+    .from(transactions)
+    .where(eq(transactions.headId, id))
+    .limit(1);
+
+  if (used[0]) {
+    await db.update(heads).set({ isActive: false }).where(eq(heads.id, id));
+    await recordAudit(db, { entityType: 'head', entityId: id, actorId: actor.id, action: 'disable' });
+  } else {
+    await db.delete(heads).where(eq(heads.id, id));
+    await recordAudit(db, { entityType: 'head', entityId: id, actorId: actor.id, action: 'delete', before: existing[0] });
+  }
+  return c.json({ ok: true });
 });
 
 adminRoutes.get('/export.csv', async (c) => {

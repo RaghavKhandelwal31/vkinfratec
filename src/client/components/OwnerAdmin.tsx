@@ -1,55 +1,40 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Building2,
   KeyRound,
   MapPin,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldCheck,
   Trash2,
   Unlock,
   Users,
+  X,
 } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
-import { apiJson, type CategoryItem, type HeadItem, type SiteItem } from '../lib/api';
-
-interface AdminOverview {
-  users: Array<{
-    id: string;
-    name: string;
-    phone: string;
-    role: 'owner' | 'supervisor';
-    failedAttempts: number;
-    lockedUntil: number | null;
-    isActive: boolean;
-    siteIds: string[];
-  }>;
-  sites: SiteItem[];
-  categories: CategoryItem[];
-  heads: HeadItem[];
-  auditLogs: Array<{
-    id: string;
-    entityType: string;
-    entityId: string;
-    actorId: string;
-    actorName: string;
-    action: string;
-    beforeJson: string | null;
-    afterJson: string | null;
-    createdAt: number;
-  }>;
-}
+import { ApiError, apiJson, type AdminOverview } from '../lib/api';
 
 interface OwnerAdminProps {
   lang: Lang;
   t: Dict;
+  overview: AdminOverview | null;
+  loading: boolean;
+  error: string;
+  onReload: () => Promise<void>;
   onMasterDataChanged: () => void;
 }
 
-export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
-  const [overview, setOverview] = useState<AdminOverview | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+export function OwnerAdmin({
+  lang,
+  t,
+  overview,
+  loading,
+  error: loadError,
+  onReload,
+  onMasterDataChanged,
+}: OwnerAdminProps) {
+  const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
 
   // New Supervisor form
@@ -66,40 +51,32 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
   const [siteName, setSiteName] = useState('');
   const [siteCode, setSiteCode] = useState('');
 
+  // Inline Site Rename/Edit
+  const [editingSiteId, setEditingSiteId] = useState<string | null>(null);
+  const [editSiteName, setEditSiteName] = useState('');
+  const [editSiteCode, setEditSiteCode] = useState('');
+
   // New Head form
   const [headCatId, setHeadCatId] = useState('');
   const [headEn, setHeadEn] = useState('');
   const [headHi, setHeadHi] = useState('');
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const data = await apiJson<AdminOverview>('/api/admin/overview');
-      setOverview(data);
-      setHeadCatId((prev) => prev || data.categories[0]?.id || '');
-      setSupSites((prev) =>
-        prev.length > 0 ? prev : data.sites.filter((s) => s.isActive).map((s) => s.id)
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load admin overview');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (!overview) return;
+    setHeadCatId((prev) => prev || overview.categories[0]?.id || '');
+    setSupSites((prev) =>
+      prev.length > 0 ? prev : overview.sites.filter((s) => s.isActive).map((s) => s.id)
+    );
+  }, [overview]);
 
   const flash = (msg: string) => {
     setNotice(msg);
-    setError('');
+    setActionError('');
   };
 
   const handleCreateUser = async (e: FormEvent) => {
     e.preventDefault();
-    setError('');
+    setActionError('');
     try {
       await apiJson('/api/admin/users', {
         method: 'POST',
@@ -115,15 +92,15 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
       setSupPhone('');
       setSupPin('');
       flash('Supervisor added');
-      await load();
+      await onReload();
       onMasterDataChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add supervisor');
+      setActionError(err instanceof Error ? err.message : 'Failed to add supervisor');
     }
   };
 
   const handleSaveUserSites = async (userId: string) => {
-    setError('');
+    setActionError('');
     try {
       await apiJson(`/api/admin/users/${userId}`, {
         method: 'PATCH',
@@ -131,10 +108,10 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
       });
       setEditingSitesUserId(null);
       flash('Assigned sites updated');
-      await load();
+      await onReload();
       onMasterDataChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update sites');
+      setActionError(err instanceof Error ? err.message : 'Failed to update sites');
     }
   };
 
@@ -147,9 +124,9 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
         body: JSON.stringify({ pin: newPin }),
       });
       flash('PIN updated');
-      await load();
+      await onReload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'PIN reset failed');
+      setActionError(err instanceof Error ? err.message : 'PIN reset failed');
     }
   };
 
@@ -160,9 +137,9 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
         body: JSON.stringify({ unlock: true }),
       });
       flash('User unlocked');
-      await load();
+      await onReload();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unlock failed');
+      setActionError(err instanceof Error ? err.message : 'Unlock failed');
     }
   };
 
@@ -172,36 +149,38 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
         method: 'PATCH',
         body: JSON.stringify({ isActive: !currentActive }),
       });
-      await load();
+      await onReload();
       onMasterDataChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Update failed');
+      setActionError(err instanceof Error ? err.message : 'Update failed');
     }
   };
 
   const handleDeleteUser = async (userId: string, name: string) => {
     if (!window.confirm(`Delete supervisor "${name}"?`)) return;
-    setError('');
+    setActionError('');
     try {
       await apiJson(`/api/admin/users/${userId}`, { method: 'DELETE' });
       flash(`Removed ${name}`);
-      await load();
+      await onReload();
       onMasterDataChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Delete failed');
-    }
-  };
-
-  const handleDeleteSite = async (siteId: string, name: string) => {
-    if (!window.confirm(`Remove site "${name}"?`)) return;
-    setError('');
-    try {
-      await apiJson(`/api/admin/sites/${siteId}`, { method: 'DELETE' });
-      flash(`Removed site ${name}`);
-      await load();
-      onMasterDataChanged();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Remove site failed');
+      if (err instanceof ApiError && err.status === 409) {
+        if (window.confirm(`${err.message}\n\nPermanently delete "${name}" AND all their transactions?`)) {
+          try {
+            await apiJson(`/api/admin/users/${userId}?force=true`, { method: 'DELETE' });
+            flash(`Deleted ${name} and their transactions`);
+            await onReload();
+            onMasterDataChanged();
+            return;
+          } catch (forceErr) {
+            setActionError(forceErr instanceof Error ? forceErr.message : 'Delete failed');
+            return;
+          }
+        }
+        return;
+      }
+      setActionError(err instanceof Error ? err.message : 'Delete failed');
     }
   };
 
@@ -215,10 +194,26 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
       setSiteName('');
       setSiteCode('');
       flash('Site created');
-      await load();
+      await onReload();
       onMasterDataChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add site');
+      setActionError(err instanceof Error ? err.message : 'Failed to add site');
+    }
+  };
+
+  const handleSaveSiteEdit = async (siteId: string) => {
+    setActionError('');
+    try {
+      await apiJson(`/api/admin/sites/${siteId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: editSiteName, code: editSiteCode }),
+      });
+      setEditingSiteId(null);
+      flash('Site updated');
+      await onReload();
+      onMasterDataChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Site update failed');
     }
   };
 
@@ -228,10 +223,38 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
         method: 'PATCH',
         body: JSON.stringify({ isActive: !currentActive }),
       });
-      await load();
+      await onReload();
       onMasterDataChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Site update failed');
+      setActionError(err instanceof Error ? err.message : 'Site update failed');
+    }
+  };
+
+  const handleDeleteSite = async (siteId: string, name: string) => {
+    if (!window.confirm(`Remove site "${name}"?`)) return;
+    setActionError('');
+    try {
+      await apiJson(`/api/admin/sites/${siteId}`, { method: 'DELETE' });
+      flash(`Removed site ${name}`);
+      await onReload();
+      onMasterDataChanged();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        if (window.confirm(`${err.message}\n\nPermanently delete site "${name}" AND all its transactions?`)) {
+          try {
+            await apiJson(`/api/admin/sites/${siteId}?force=true`, { method: 'DELETE' });
+            flash(`Removed site ${name} and its transactions`);
+            await onReload();
+            onMasterDataChanged();
+            return;
+          } catch (forceErr) {
+            setActionError(forceErr instanceof Error ? forceErr.message : 'Remove site failed');
+            return;
+          }
+        }
+        return;
+      }
+      setActionError(err instanceof Error ? err.message : 'Remove site failed');
     }
   };
 
@@ -249,26 +272,41 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
       setHeadEn('');
       setHeadHi('');
       flash('Head added');
-      await load();
+      await onReload();
       onMasterDataChanged();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add head');
+      setActionError(err instanceof Error ? err.message : 'Failed to add head');
+    }
+  };
+
+  const handleDeleteHead = async (headId: string, label: string) => {
+    if (!window.confirm(`Remove head "${label}"?`)) return;
+    try {
+      await apiJson(`/api/admin/heads/${headId}`, { method: 'DELETE' });
+      flash(`Removed head ${label}`);
+      await onReload();
+      onMasterDataChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to remove head');
     }
   };
 
   const now = Date.now();
   const siteMap = new Map((overview?.sites ?? []).map((s) => [s.id, s]));
+  const error = actionError || loadError;
 
   return (
     <div className="space-y-6 pb-12">
       <div className="flex items-center justify-between gap-2">
         <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-          {loading ? 'Loading management data...' : `${overview?.users.length ?? 0} users • ${overview?.sites.length ?? 0} sites • ${overview?.heads.filter((h) => h.isActive).length ?? 0} heads`}
+          {loading && !overview
+            ? 'Loading management data...'
+            : `${overview?.users.length ?? 0} users • ${overview?.sites.length ?? 0} sites • ${overview?.heads.filter((h) => h.isActive).length ?? 0} heads`}
         </div>
         <button
           type="button"
           disabled={loading}
-          onClick={() => void load()}
+          onClick={() => void onReload()}
           className="min-h-10 px-3 rounded-xl bg-white border border-[#E2DFD7] hover:bg-slate-100 text-xs font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -281,7 +319,7 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
           <span>{error}</span>
           <button
             type="button"
-            onClick={() => void load()}
+            onClick={() => void onReload()}
             className="min-h-9 px-3 rounded-lg bg-red-700 text-white text-xs font-bold cursor-pointer shrink-0"
           >
             Retry
@@ -543,36 +581,85 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
             </button>
           </form>
           <div className="divide-y divide-slate-100 text-sm">
-            {overview?.sites.map((s) => (
-              <div key={s.id} className="py-2 flex items-center justify-between gap-2">
-                <div>
-                  <span className="font-bold">{s.name}</span>{' '}
-                  <span className="text-xs font-mono-num text-slate-500">({s.code})</span>
+            {overview?.sites.map((s) => {
+              const isEditingSite = editingSiteId === s.id;
+              return (
+                <div key={s.id} className="py-2.5 space-y-2">
+                  {isEditingSite ? (
+                    <div className="flex flex-wrap items-center gap-2 bg-[#F7F5F0] p-2 rounded-xl border border-[#E2DFD7]">
+                      <input
+                        type="text"
+                        value={editSiteName}
+                        onChange={(e) => setEditSiteName(e.target.value)}
+                        className="flex-1 min-w-36 min-h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-sm"
+                      />
+                      <input
+                        type="text"
+                        value={editSiteCode}
+                        onChange={(e) => setEditSiteCode(e.target.value.toUpperCase())}
+                        className="w-24 min-h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono-num"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveSiteEdit(s.id)}
+                        className="min-h-9 px-3 rounded-lg bg-[#047857] text-white text-xs font-bold cursor-pointer"
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingSiteId(null)}
+                        className="min-h-9 px-2.5 rounded-lg bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold">{s.name}</span>{' '}
+                        <span className="text-xs font-mono-num text-slate-500">({s.code})</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSiteId(s.id);
+                            setEditSiteName(s.name);
+                            setEditSiteCode(s.code);
+                          }}
+                          aria-label={`Edit ${s.name}`}
+                          className="min-h-9 px-2.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleSite(s.id, s.isActive)}
+                          className={`min-h-9 px-2.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                            s.isActive
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                              : 'bg-red-50 border-red-300 text-red-800'
+                          }`}
+                        >
+                          {s.isActive ? t.active : t.inactive}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSite(s.id, s.name)}
+                          aria-label={`Remove ${s.name}`}
+                          className="min-h-9 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleSite(s.id, s.isActive)}
-                    className={`min-h-9 px-2.5 rounded-lg border text-xs font-bold cursor-pointer ${
-                      s.isActive
-                        ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                        : 'bg-red-50 border-red-300 text-red-800'
-                    }`}
-                  >
-                    {s.isActive ? t.active : t.inactive}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDeleteSite(s.id, s.name)}
-                    aria-label={`Remove ${s.name}`}
-                    className="min-h-9 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Remove
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 
@@ -619,14 +706,25 @@ export function OwnerAdmin({ lang, t, onMasterDataChanged }: OwnerAdminProps) {
             <div className="flex flex-wrap gap-1.5 pt-2 max-h-48 overflow-y-auto">
               {overview.heads
                 .filter((h) => h.isActive)
-                .map((h) => (
-                  <span
-                    key={h.id}
-                    className="px-2.5 py-1 rounded-lg bg-[#F7F5F0] border border-[#E2DFD7] text-xs font-semibold text-slate-800"
-                  >
-                    {lang === 'hi' ? h.nameHi : h.nameEn}
-                  </span>
-                ))}
+                .map((h) => {
+                  const label = lang === 'hi' ? h.nameHi : h.nameEn;
+                  return (
+                    <span
+                      key={h.id}
+                      className="pl-2.5 pr-1.5 py-1 rounded-lg bg-[#F7F5F0] border border-[#E2DFD7] text-xs font-semibold text-slate-800 inline-flex items-center gap-1"
+                    >
+                      <span>{label}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteHead(h.id, label)}
+                        aria-label={`Remove head ${label}`}
+                        className="p-0.5 rounded hover:bg-red-100 text-slate-500 hover:text-red-700 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  );
+                })}
             </div>
           ) : null}
         </section>

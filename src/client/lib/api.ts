@@ -95,6 +95,33 @@ export interface TransactionsResponse {
   }>;
 }
 
+export interface AdminOverview {
+  users: Array<{
+    id: string;
+    name: string;
+    phone: string;
+    role: 'owner' | 'supervisor';
+    failedAttempts: number;
+    lockedUntil: number | null;
+    isActive: boolean;
+    siteIds: string[];
+  }>;
+  sites: SiteItem[];
+  categories: CategoryItem[];
+  heads: HeadItem[];
+  auditLogs: Array<{
+    id: string;
+    entityType: string;
+    entityId: string;
+    actorId: string;
+    actorName: string;
+    action: string;
+    beforeJson: string | null;
+    afterJson: string | null;
+    createdAt: number;
+  }>;
+}
+
 export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   const signal =
     init?.signal ??

@@ -31,6 +31,11 @@ function createMemoryR2(): R2Bucket {
         httpMetadata: { contentType: hit.contentType },
       } as unknown as R2ObjectBody;
     },
+    async delete(keys: string | string[]) {
+      for (const k of Array.isArray(keys) ? keys : [keys]) {
+        store.delete(k);
+      }
+    },
   } as unknown as R2Bucket;
 }
 
@@ -303,5 +308,60 @@ describe('API integration', () => {
       env
     );
     expect(delTempSite.status).toBe(200);
+
+    // Owner can rename site & update code
+    const renameSite = await app.request(
+      '/api/admin/sites/site_1',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'NH-53 Expanded', code: 'DRG-99' }),
+      },
+      env
+    );
+    expect(renameSite.status).toBe(200);
+
+    // Supervisor cannot delete transactions (403); Owner can edit and delete any transaction
+    const supDelTxn = await app.request(
+      `/api/ledger/transactions/${created.transaction.id}`,
+      { method: 'DELETE', headers: { Cookie: supCookie } },
+      env
+    );
+    expect(supDelTxn.status).toBe(403);
+
+    const ownerEditTxn = await app.request(
+      `/api/ledger/transactions/${created.transaction.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          siteId: 'site_1',
+          type: 'paid',
+          amountPaise: 150_000,
+          mode: 'upi',
+          txnDate: '2026-12-30',
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'CG07AB1234 updated',
+        }),
+      },
+      env
+    );
+    expect(ownerEditTxn.status).toBe(200);
+
+    const ownerDelTxn = await app.request(
+      `/api/ledger/transactions/${created.transaction.id}`,
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(ownerDelTxn.status).toBe(200);
+
+    // After deleting transaction, supervisor can be force-deleted cleanly (preserving audit log)
+    const forceDelSup = await app.request(
+      '/api/admin/users/usr_sup_1?force=true',
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(forceDelSup.status).toBe(200);
   });
 });

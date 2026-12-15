@@ -9,17 +9,16 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
-import { formatINR, paiseToRupeesInput, rupeesToPaise } from '@shared/money';
-import type { PaymentMode, TxnType } from '@shared/schemas';
-import {
-  apiJson,
-  type CategoryItem,
-  type HeadItem,
-  type SiteItem,
-  type TransactionItem,
-  type TransactionsResponse,
+import { formatINR } from '@shared/money';
+import type {
+  CategoryItem,
+  HeadItem,
+  SiteItem,
+  TransactionItem,
+  TransactionsResponse,
 } from '../lib/api';
 import type { OutboxEntry } from '../lib/offlineQueue';
+import { TransactionEditModal } from './TransactionEditModal';
 
 interface SupervisorHistoryProps {
   lang: Lang;
@@ -49,61 +48,6 @@ export function SupervisorHistory({
   onUpdated,
 }: SupervisorHistoryProps) {
   const [editing, setEditing] = useState<TransactionItem | null>(null);
-  const [editAmount, setEditAmount] = useState('');
-  const [editType, setEditType] = useState<TxnType>('paid');
-  const [editMode, setEditMode] = useState<PaymentMode>('cash');
-  const [editSiteId, setEditSiteId] = useState('');
-  const [editCategoryId, setEditCategoryId] = useState('');
-  const [editHeadId, setEditHeadId] = useState('');
-  const [editDate, setEditDate] = useState('');
-  const [editDetails, setEditDetails] = useState('');
-  const [editError, setEditError] = useState('');
-  const [savingEdit, setSavingEdit] = useState(false);
-
-  const startEdit = (tx: TransactionItem) => {
-    setEditing(tx);
-    setEditAmount(paiseToRupeesInput(tx.amountPaise));
-    setEditType(tx.type);
-    setEditMode(tx.mode);
-    setEditSiteId(tx.siteId);
-    setEditCategoryId(tx.categoryId);
-    setEditHeadId(tx.headId);
-    setEditDate(tx.txnDate);
-    setEditDetails(tx.details);
-    setEditError('');
-  };
-
-  const saveEdit = async () => {
-    if (!editing || savingEdit) return;
-    const paise = rupeesToPaise(editAmount);
-    if (!paise) {
-      setEditError(lang === 'hi' ? 'सही रकम लिखें' : 'Enter valid amount');
-      return;
-    }
-    setSavingEdit(true);
-    setEditError('');
-    try {
-      await apiJson(`/api/ledger/transactions/${editing.id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          siteId: editSiteId,
-          type: editType,
-          amountPaise: paise,
-          mode: editMode,
-          txnDate: editDate,
-          categoryId: editCategoryId,
-          headId: editHeadId,
-          details: editDetails.trim(),
-        }),
-      });
-      setEditing(null);
-      onUpdated();
-    } catch (err) {
-      setEditError(err instanceof Error ? err.message : 'Update failed');
-    } finally {
-      setSavingEdit(false);
-    }
-  };
 
   const summary = data?.summary ?? { receivedPaise: 0, paidPaise: 0, balancePaise: 0, count: 0 };
   const siteMap = new Map(sites.map((s) => [s.id, s.name]));
@@ -263,7 +207,7 @@ export function SupervisorHistory({
                   {tx.canEdit ? (
                     <button
                       type="button"
-                      onClick={() => startEdit(tx)}
+                      onClick={() => setEditing(tx)}
                       className="min-h-10 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                     >
                       <Pencil className="w-3.5 h-3.5" />
@@ -282,149 +226,16 @@ export function SupervisorHistory({
         )}
       </section>
 
-      {/* Edit Modal */}
-      {editing ? (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3.5 max-h-[90dvh] overflow-y-auto">
-            <h3 className="text-lg font-extrabold text-slate-900">{t.edit}</h3>
-
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setEditType('received')}
-                className={`min-h-11 rounded-xl font-bold text-sm border-2 cursor-pointer ${
-                  editType === 'received'
-                    ? 'bg-[#047857] border-[#047857] text-white'
-                    : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700'
-                }`}
-              >
-                {t.btnReceived}
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditType('paid')}
-                className={`min-h-11 rounded-xl font-bold text-sm border-2 cursor-pointer ${
-                  editType === 'paid'
-                    ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
-                    : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700'
-                }`}
-              >
-                {t.btnPaid}
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">{t.amountLabel}</label>
-              <input
-                type="text"
-                inputMode="decimal"
-                value={editAmount}
-                onChange={(e) => setEditAmount(e.target.value.replace(/[^0-9.]/g, ''))}
-                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] font-mono-num text-lg font-bold"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">{t.dateLabel}</label>
-                <input
-                  type="date"
-                  value={editDate}
-                  onChange={(e) => setEditDate(e.target.value)}
-                  className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">{t.modeLabel}</label>
-                <select
-                  value={editMode}
-                  onChange={(e) => setEditMode(e.target.value as PaymentMode)}
-                  className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                >
-                  <option value="cash">{t.cash}</option>
-                  <option value="upi">{t.upi}</option>
-                  <option value="bank">{t.bank}</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">{t.siteLabel}</label>
-              <select
-                value={editSiteId}
-                onChange={(e) => setEditSiteId(e.target.value)}
-                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-              >
-                {sites.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">{t.headLabel}</label>
-              <select
-                value={editHeadId}
-                onChange={(e) => {
-                  const nextHeadId = e.target.value;
-                  setEditHeadId(nextHeadId);
-                  const found = heads.find((h) => h.id === nextHeadId);
-                  if (found) setEditCategoryId(found.categoryId);
-                }}
-                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm font-medium"
-              >
-                {heads.map((h) => {
-                  const cat = categories.find((c) => c.id === h.categoryId);
-                  const headLabel = lang === 'hi' ? h.nameHi : h.nameEn;
-                  const catLabel = cat ? (lang === 'hi' ? cat.nameHi : cat.nameEn) : '';
-                  return (
-                    <option key={h.id} value={h.id}>
-                      {headLabel} {catLabel ? `(${catLabel})` : ''}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">{t.detailsLabel}</label>
-              <input
-                type="text"
-                maxLength={200}
-                value={editDetails}
-                onChange={(e) => setEditDetails(e.target.value)}
-                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-              />
-            </div>
-
-            {editError ? <p className="text-xs font-bold text-red-700">{editError}</p> : null}
-
-            <div className="flex gap-2 pt-2">
-              <button
-                type="button"
-                disabled={savingEdit}
-                onClick={() => void saveEdit()}
-                className="flex-1 min-h-12 rounded-xl bg-[#1E293B] text-white font-bold text-sm cursor-pointer disabled:opacity-60"
-              >
-                {t.saveChanges}
-              </button>
-              <button
-                type="button"
-                onClick={() => setEditing(null)}
-                className="min-h-12 px-4 rounded-xl bg-slate-100 text-slate-800 font-bold text-sm cursor-pointer"
-              >
-                {t.cancel}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      <TransactionEditModal
+        transaction={editing}
+        lang={lang}
+        t={t}
+        sites={sites}
+        categories={categories}
+        heads={heads}
+        onClose={() => setEditing(null)}
+        onSaved={onUpdated}
+      />
     </div>
   );
 }

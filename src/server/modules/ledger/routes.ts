@@ -338,6 +338,34 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
   return c.json({ transaction: updated });
 });
 
+ledgerRoutes.delete('/transactions/:id', async (c) => {
+  const user = c.get('user')!;
+  if (user.role !== 'owner') {
+    return c.json({ error: 'Owner access required' }, 403);
+  }
+
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const rows = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
+  const existing = rows[0];
+  if (!existing) return c.json({ error: 'Transaction not found' }, 404);
+
+  if (existing.receiptKey) {
+    await c.env.RECEIPTS.delete(existing.receiptKey).catch(() => undefined);
+  }
+
+  await db.delete(transactions).where(eq(transactions.id, id));
+  await recordAudit(db, {
+    entityType: 'transaction',
+    entityId: id,
+    actorId: user.id,
+    action: 'delete',
+    before: existing,
+  });
+
+  return c.json({ ok: true });
+});
+
 ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
   const user = c.get('user')!;
   const db = c.get('db');
