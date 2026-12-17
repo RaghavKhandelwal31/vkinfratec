@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import type { AppEnv, AppDatabase } from '../../types';
 import {
+  cashHandovers,
   categories,
   correctionRequests,
   heads,
@@ -14,6 +15,7 @@ import {
   CancelTransactionSchema,
   CreateCorrectionRequestSchema,
   CreateTransactionSchema,
+  DisputeHandoverSchema,
   UpdateTransactionSchema,
 } from '../../../shared/schemas';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
@@ -101,6 +103,11 @@ ledgerRoutes.get('/transactions', async (c) => {
     headId: tx.headId,
     details: tx.details,
     receiptKey: tx.receiptKey,
+    receivedSource: tx.receivedSource ?? null,
+    payerName: tx.payerName ?? null,
+    verificationStatus: tx.verificationStatus ?? null,
+    verifiedBy: tx.verifiedBy ?? null,
+    verifiedAt: tx.verifiedAt ?? null,
     cancelledAt: tx.cancelledAt ?? null,
     cancelledBy: tx.cancelledBy ?? null,
     cancelReason: tx.cancelReason ?? null,
@@ -177,7 +184,43 @@ ledgerRoutes.post('/transactions', async (c) => {
     return c.json({ error: 'Selected head does not match category' }, 400);
   }
 
+  let receivedSource: 'owner_handover' | 'party_client' | 'owner_direct' | null = null;
+  let payerName: string | null = null;
+  let verificationStatus: 'verified' | 'unverified' | null = null;
+  let verifiedBy: string | null = null;
+  let verifiedAt: number | null = null;
   const now = Date.now();
+
+  if (input.type === 'received') {
+    if (user.role === 'supervisor') {
+      if (input.receivedSource === 'owner' || input.receivedSource === 'owner_handover') {
+        return c.json(
+          {
+            error:
+              'Supervisors cannot manually record money received from Owner. Owner must record a cash handover.',
+          },
+          403
+        );
+      }
+      const trimmedPayer = (input.payerName ?? '').trim();
+      if (trimmedPayer.length < 2) {
+        return c.json(
+          { error: 'Payer / client name is required for money received (min 2 characters)' },
+          400
+        );
+      }
+      receivedSource = 'party_client';
+      payerName = trimmedPayer;
+      verificationStatus = 'unverified';
+    } else {
+      receivedSource = 'owner_direct';
+      payerName = input.payerName?.trim() || null;
+      verificationStatus = 'verified';
+      verifiedBy = user.id;
+      verifiedAt = now;
+    }
+  }
+
   const dateResolution =
     user.role === 'owner'
       ? { txnDate: input.txnDate, adjusted: false as const }
@@ -197,6 +240,11 @@ ledgerRoutes.post('/transactions', async (c) => {
     headId: input.headId,
     details: input.details,
     receiptKey: null,
+    receivedSource,
+    payerName,
+    verificationStatus,
+    verifiedBy,
+    verifiedAt,
     cancelledAt: null,
     cancelledBy: null,
     cancelReason: null,
@@ -605,6 +653,222 @@ ledgerRoutes.get('/correction-requests', async (c) => {
   });
 
   return c.json({ requests: enriched });
+});
+
+ledgerRoutes.get('/handovers', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const statusFilter = c.req.query('status')?.trim() || '';
+  const supFilter = c.req.query('supervisorId')?.trim() || '';
+
+  const conds = [];
+  if (user.role === 'supervisor') {
+    conds.push(eq(cashHandovers.supervisorId, user.id));
+  } else if (supFilter) {
+    conds.push(eq(cashHandovers.supervisorId, supFilter));
+  }
+  if (statusFilter === 'pending' || statusFilter === 'confirmed' || statusFilter === 'disputed') {
+    conds.push(eq(cashHandovers.status, statusFilter));
+  }
+
+  const rows = await db
+    .select()
+    .from(cashHandovers)
+    .where(conds.length > 0 ? and(...conds) : undefined)
+    .orderBy(desc(cashHandovers.createdAt))
+    .limit(200);
+
+  if (rows.length === 0) {
+    return c.json({ handovers: [] });
+  }
+
+  const [allUsers, allSites] = await Promise.all([
+    db.select({ id: users.id, name: users.name }).from(users),
+    db.select({ id: sites.id, name: sites.name, code: sites.code }).from(sites),
+  ]);
+  const userNames = new Map(allUsers.map((u) => [u.id, u.name]));
+  const siteMap = new Map(allSites.map((s) => [s.id, s]));
+
+  return c.json({
+    handovers: rows.map((h) => {
+      const s = siteMap.get(h.siteId);
+      return {
+        ...h,
+        ownerName: userNames.get(h.ownerId) ?? h.ownerId,
+        supervisorName: userNames.get(h.supervisorId) ?? h.supervisorId,
+        siteName: s?.name ?? h.siteId,
+        siteCode: s?.code ?? '',
+      };
+    }),
+  });
+});
+
+ledgerRoutes.patch('/handovers/:id', (c) => {
+  return c.json({ error: 'Cash handovers cannot be edited by supervisors' }, 403);
+});
+
+ledgerRoutes.post('/handovers/:id/confirm', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const now = Date.now();
+
+  const existingRows = await db
+    .select()
+    .from(cashHandovers)
+    .where(eq(cashHandovers.id, id))
+    .limit(1);
+  const existing = existingRows[0];
+  if (!existing) return c.json({ error: 'Cash handover not found' }, 404);
+  if (existing.supervisorId !== user.id) {
+    return c.json({ error: 'Only the receiving supervisor can confirm this handover' }, 403);
+  }
+  if (existing.status === 'disputed') {
+    return c.json({ error: 'Disputed handover cannot be confirmed' }, 409);
+  }
+
+  const claimed = await db
+    .update(cashHandovers)
+    .set({ status: 'confirmed', respondedAt: now })
+    .where(
+      and(
+        eq(cashHandovers.id, id),
+        eq(cashHandovers.supervisorId, user.id),
+        eq(cashHandovers.status, 'pending')
+      )
+    )
+    .returning();
+
+  const won = claimed[0];
+  const mutationId = `handover:${id}`;
+
+  if (!won) {
+    // Lost double-tap race: fetch already-created transaction cleanly
+    for (let i = 0; i < 6; i += 1) {
+      const txRows = await db
+        .select()
+        .from(transactions)
+        .where(eq(transactions.clientMutationId, mutationId))
+        .limit(1);
+      if (txRows[0]) {
+        const latestHandover = (
+          await db.select().from(cashHandovers).where(eq(cashHandovers.id, id)).limit(1)
+        )[0];
+        return c.json({ handover: latestHandover ?? existing, transaction: txRows[0], idempotent: true });
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    return c.json({ handover: existing, transaction: null, idempotent: true });
+  }
+
+  const ownerRow = (
+    await db.select({ name: users.name }).from(users).where(eq(users.id, won.ownerId)).limit(1)
+  )[0];
+  const txnId = `txn_hnd_${id}`;
+  const txnRecord = {
+    id: txnId,
+    clientMutationId: mutationId,
+    supervisorId: won.supervisorId,
+    siteId: won.siteId,
+    type: 'received' as const,
+    amountPaise: won.amountPaise,
+    mode: won.mode,
+    txnDate: won.handoverDate,
+    categoryId: 'cat_party',
+    headId: 'hd_transfer',
+    details: won.note ? `From Owner: ${won.note}` : 'Cash handover from Owner',
+    receiptKey: null,
+    receivedSource: 'owner_handover' as const,
+    payerName: ownerRow?.name ?? 'Owner',
+    verificationStatus: 'verified' as const,
+    verifiedBy: won.ownerId,
+    verifiedAt: now,
+    cancelledAt: null,
+    cancelledBy: null,
+    cancelReason: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await db
+    .insert(transactions)
+    .values(txnRecord)
+    .onConflictDoNothing({ target: transactions.clientMutationId });
+
+  await db
+    .update(cashHandovers)
+    .set({ transactionId: txnId })
+    .where(eq(cashHandovers.id, id));
+
+  await Promise.all([
+    recordAudit(db, {
+      entityType: 'cash_handover',
+      entityId: id,
+      actorId: user.id,
+      action: 'confirm',
+      after: { ...won, transactionId: txnId },
+    }),
+    recordAudit(db, {
+      entityType: 'transaction',
+      entityId: txnId,
+      actorId: user.id,
+      action: 'create',
+      after: txnRecord,
+    }),
+  ]);
+
+  return c.json({
+    handover: { ...won, transactionId: txnId },
+    transaction: txnRecord,
+    idempotent: false,
+  });
+});
+
+ledgerRoutes.post('/handovers/:id/dispute', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = DisputeHandoverSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Dispute reason required' }, 400);
+  }
+
+  const existingRows = await db.select().from(cashHandovers).where(eq(cashHandovers.id, id)).limit(1);
+  const existing = existingRows[0];
+  if (!existing) return c.json({ error: 'Cash handover not found' }, 404);
+  if (existing.supervisorId !== user.id) {
+    return c.json({ error: 'Only the receiving supervisor can dispute this handover' }, 403);
+  }
+  if (existing.status !== 'pending') {
+    return c.json({ error: `Cannot dispute a ${existing.status} handover` }, 409);
+  }
+
+  const now = Date.now();
+  const updated = await db
+    .update(cashHandovers)
+    .set({ status: 'disputed', disputeReason: parsed.data.reason, respondedAt: now })
+    .where(
+      and(
+        eq(cashHandovers.id, id),
+        eq(cashHandovers.supervisorId, user.id),
+        eq(cashHandovers.status, 'pending')
+      )
+    )
+    .returning();
+  if (!updated[0]) {
+    return c.json({ error: 'Handover was already updated' }, 409);
+  }
+
+  await recordAudit(db, {
+    entityType: 'cash_handover',
+    entityId: id,
+    actorId: user.id,
+    action: 'dispute',
+    after: updated[0],
+  });
+
+  return c.json({ handover: updated[0] });
 });
 
 ledgerRoutes.get('/transactions/:id/receipt', async (c) => {

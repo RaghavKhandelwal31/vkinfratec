@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ClipboardList,
+  HandCoins,
   HardHat,
   Languages,
   LogOut,
@@ -16,6 +17,7 @@ import {
   type AdminOverview,
   type ApiUser,
   type BootstrapPayload,
+  type CashHandoverItem,
   type CorrectionRequestItem,
   type TransactionsResponse,
 } from './lib/api';
@@ -46,8 +48,9 @@ import { OutboxQueueSection } from './components/OutboxQueueSection';
 import { ReceiptModal } from './components/ReceiptModal';
 import { OwnerDashboard, type FilterState } from './components/OwnerDashboard';
 import { OwnerAdmin } from './components/OwnerAdmin';
+import { HandoversPanel } from './components/HandoversPanel';
 
-type ActiveTab = 'entry' | 'history' | 'audit' | 'admin';
+type ActiveTab = 'entry' | 'history' | 'handovers' | 'audit' | 'admin';
 
 export function App() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -69,6 +72,7 @@ export function App() {
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [ledgerError, setLedgerError] = useState('');
   const [correctionRequests, setCorrectionRequests] = useState<CorrectionRequestItem[]>([]);
+  const [handovers, setHandovers] = useState<CashHandoverItem[]>([]);
   const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState('');
@@ -106,6 +110,16 @@ export function App() {
     try {
       const res = await apiJson<{ requests: CorrectionRequestItem[] }>('/api/ledger/correction-requests');
       setCorrectionRequests(res.requests);
+    } catch {
+      // Ignore offline/transient fetch errors here
+    }
+  }, []);
+
+  const loadHandovers = useCallback(async () => {
+    if (!navigator.onLine) return;
+    try {
+      const res = await apiJson<{ handovers: CashHandoverItem[] }>('/api/ledger/handovers');
+      setHandovers(res.handovers);
     } catch {
       // Ignore offline/transient fetch errors here
     }
@@ -270,6 +284,7 @@ export function App() {
     if (nonSearchChanged || !filters.q.trim()) {
       void loadTransactions(filters);
       void loadCorrectionRequests();
+      void loadHandovers();
       return;
     }
 
@@ -277,7 +292,7 @@ export function App() {
       void loadTransactions(filters);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [bootstrap?.user, filters, loadTransactions, loadCorrectionRequests]);
+  }, [bootstrap?.user, filters, loadTransactions, loadCorrectionRequests, loadHandovers]);
 
   useEffect(() => {
     if (bootstrap?.user.role === 'owner') {
@@ -385,6 +400,12 @@ export function App() {
   }
 
   const isOwner = bootstrap.user.role === 'owner';
+  const pendingHandoverBadge = isOwner
+    ? handovers.filter((h) => h.status !== 'confirmed').length
+    : handovers.filter((h) => h.status === 'pending').length;
+  const activeSupervisorsOnly = adminOverview
+    ? adminOverview.users.filter((u) => u.role === 'supervisor' && u.isActive).map((u) => ({ id: u.id, name: u.name }))
+    : (ledgerData?.bySupervisor ?? []).map((s) => ({ id: s.supervisorId, name: s.supervisorName }));
   const outboxParts = partitionOutboxForUser(outbox, bootstrap.user.id);
   const visibleOutbox = [
     ...outboxParts.pending,
@@ -497,6 +518,24 @@ export function App() {
               ) : null}
             </button>
           ) : null}
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('handovers')}
+            className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              activeTab === 'handovers'
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            <HandCoins className="w-4 h-4" />
+            {t.tabHandovers}
+            {pendingHandoverBadge > 0 ? (
+              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">
+                {pendingHandoverBadge}
+              </span>
+            ) : null}
+          </button>
 
           {isOwner ? (
             <button
@@ -615,6 +654,21 @@ export function App() {
               onPreviewReceipt={(id) => setPreviewReceiptId(id)}
             />
           </div>
+        ) : null}
+
+        {activeTab === 'handovers' ? (
+          <HandoversPanel
+            lang={lang}
+            t={t}
+            userRole={bootstrap.user.role}
+            handovers={handovers}
+            sites={adminOverview?.sites ?? bootstrap.sites}
+            supervisors={activeSupervisorsOnly}
+            onChanged={() => {
+              void loadHandovers();
+              void loadTransactions(filters);
+            }}
+          />
         ) : null}
 
         {isOwner ? (

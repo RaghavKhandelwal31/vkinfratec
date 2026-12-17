@@ -82,6 +82,13 @@ export const transactions = sqliteTable(
       .references(() => heads.id),
     details: text('details').notNull().default(''),
     receiptKey: text('receipt_key'),
+    receivedSource: text('received_source', {
+      enum: ['owner_handover', 'party_client', 'owner_direct'],
+    }),
+    payerName: text('payer_name'),
+    verificationStatus: text('verification_status', { enum: ['verified', 'unverified'] }),
+    verifiedBy: text('verified_by').references(() => users.id),
+    verifiedAt: integer('verified_at'),
     cancelledAt: integer('cancelled_at'),
     cancelledBy: text('cancelled_by').references(() => users.id),
     cancelReason: text('cancel_reason'),
@@ -143,4 +150,32 @@ export const correctionRequests = sqliteTable(
     index('idx_corr_txn').on(table.transactionId, table.createdAt),
     index('idx_corr_status').on(table.status, table.createdAt),
   ]
+);
+
+export const cashHandovers = sqliteTable(
+  'cash_handovers',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => users.id),
+    supervisorId: text('supervisor_id')
+      .notNull()
+      .references(() => users.id),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+    amountPaise: integer('amount_paise').notNull(),
+    mode: text('mode', { enum: ['cash', 'upi', 'bank'] }).notNull(),
+    handoverDate: text('handover_date').notNull(),
+    note: text('note').notNull().default(''),
+    status: text('status', { enum: ['pending', 'confirmed', 'disputed'] })
+      .notNull()
+      .default('pending'),
+    disputeReason: text('dispute_reason'),
+    respondedAt: integer('responded_at'),
+    transactionId: text('transaction_id').references(() => transactions.id),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [index('idx_handover_sup_status').on(table.supervisorId, table.status, table.createdAt)]
 );

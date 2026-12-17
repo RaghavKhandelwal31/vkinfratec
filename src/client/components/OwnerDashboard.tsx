@@ -96,6 +96,16 @@ export function OwnerDashboard({
     }
   };
 
+  const handleVerifyClientMoney = async (txId: string) => {
+    setActionError('');
+    try {
+      await apiJson(`/api/admin/transactions/${txId}/verify`, { method: 'POST' });
+      onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Verify failed');
+    }
+  };
+
   const view = data ?? {
     transactions: [],
     summary: { receivedPaise: 0, paidPaise: 0, balancePaise: 0, count: 0 },
@@ -479,6 +489,11 @@ export function OwnerDashboard({
                     <td className="py-3 px-4 font-medium text-slate-900">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span>{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
+                        {tx.verificationStatus === 'unverified' && !isCancelled ? (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">
+                            {t.unverifiedBadge}
+                          </span>
+                        ) : null}
                         {isCancelled ? (
                           <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-extrabold uppercase">
                             {t.cancelledBadge}
@@ -489,7 +504,7 @@ export function OwnerDashboard({
                     <td className="py-3 px-4 text-slate-600 max-w-xs truncate">
                       {isCancelled && tx.cancelReason
                         ? `${t.cancelledBadge}: ${tx.cancelReason}`
-                        : tx.details || '—'}
+                        : `${tx.payerName ? `${tx.payerName}${tx.details ? ' — ' : ''}` : ''}${tx.details || (tx.payerName ? '' : '—')}`}
                     </td>
                     <td className="py-3 px-4 uppercase text-xs font-bold text-slate-600">{tx.mode}</td>
                     <td
@@ -518,6 +533,15 @@ export function OwnerDashboard({
                         ) : null}
                         {!isCancelled ? (
                           <>
+                            {tx.verificationStatus === 'unverified' && tx.type === 'received' ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleVerifyClientMoney(tx.id)}
+                                className="min-h-9 px-2.5 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-950 text-xs font-bold cursor-pointer"
+                              >
+                                {t.verifyAction}
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               onClick={() => setEditing(tx)}
@@ -569,6 +593,11 @@ export function OwnerDashboard({
                   <div>
                     <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
                       <span>{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
+                      {tx.verificationStatus === 'unverified' && !isCancelled ? (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">
+                          {t.unverifiedBadge}
+                        </span>
+                      ) : null}
                       {isCancelled ? (
                         <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-extrabold uppercase">
                           {t.cancelledBadge}
@@ -611,6 +640,15 @@ export function OwnerDashboard({
                   ) : null}
                   {!isCancelled ? (
                     <>
+                      {tx.verificationStatus === 'unverified' && tx.type === 'received' ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleVerifyClientMoney(tx.id)}
+                          className="min-h-9 px-3 rounded-lg bg-emerald-100 text-emerald-950 text-xs font-bold cursor-pointer"
+                        >
+                          {t.verifyAction}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => setEditing(tx)}

@@ -189,6 +189,11 @@ export function SupervisorHistory({
                     <div className="min-w-0">
                       <div className="font-bold text-slate-900 text-base flex items-center gap-1.5 flex-wrap">
                         <span className="truncate">{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
+                        {tx.verificationStatus === 'unverified' && !isCancelled ? (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">
+                            {t.unverifiedBadge}
+                          </span>
+                        ) : null}
                         {isCancelled ? (
                           <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-extrabold uppercase">
                             {t.cancelledBadge}
@@ -197,6 +202,7 @@ export function SupervisorHistory({
                       </div>
                       <div className="text-xs font-medium text-slate-600 truncate">
                         {tx.siteName} • {tx.txnDate} • {tx.mode.toUpperCase()}
+                        {tx.payerName ? ` • ${tx.payerName}` : ''}
                       </div>
                     </div>
                   </div>

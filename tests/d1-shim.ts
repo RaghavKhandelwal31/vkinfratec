@@ -144,6 +144,11 @@ CREATE TABLE transactions (
   head_id TEXT NOT NULL REFERENCES heads(id),
   details TEXT NOT NULL DEFAULT '',
   receipt_key TEXT,
+  received_source TEXT,
+  payer_name TEXT,
+  verification_status TEXT,
+  verified_by TEXT REFERENCES users(id),
+  verified_at INTEGER,
   cancelled_at INTEGER,
   cancelled_by TEXT REFERENCES users(id),
   cancel_reason TEXT,
@@ -180,4 +185,19 @@ CREATE TABLE correction_requests (
   created_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX idx_corr_one_pending ON correction_requests(transaction_id) WHERE status = 'pending';
+CREATE TABLE cash_handovers (
+  id TEXT PRIMARY KEY NOT NULL,
+  owner_id TEXT NOT NULL REFERENCES users(id),
+  supervisor_id TEXT NOT NULL REFERENCES users(id),
+  site_id TEXT NOT NULL REFERENCES sites(id),
+  amount_paise INTEGER NOT NULL,
+  mode TEXT NOT NULL,
+  handover_date TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  dispute_reason TEXT,
+  responded_at INTEGER,
+  transaction_id TEXT UNIQUE REFERENCES transactions(id),
+  created_at INTEGER NOT NULL
+);
 `;

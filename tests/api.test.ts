@@ -2028,4 +2028,200 @@ describe('API integration', () => {
     expect(approvedItem.reviewerName).toBe(TEST_OWNER.name);
     expect(approvedItem.reviewedAt).toBeGreaterThan(0);
   });
+
+  it('handles cash handovers (single receipt on double-tap confirm, dispute exclusion) and client-only supervisor received entries (Task 5)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const { todayIST } = await import('../src/shared/money');
+    const today = todayIST();
+
+    // 1. Owner records two handovers to TEST_SUPERVISOR
+    const h1Res = await app.request(
+      '/api/admin/handovers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          supervisorId: TEST_SUPERVISOR.id,
+          siteId: TEST_SITE.id,
+          amountPaise: 500_000,
+          mode: 'cash',
+          handoverDate: today,
+          note: 'Morning site cash',
+        }),
+      },
+      env
+    );
+    expect(h1Res.status).toBe(201);
+    const { handover: h1 } = (await h1Res.json()) as { handover: { id: string; status: string } };
+    expect(h1.status).toBe('pending');
+
+    const h2Res = await app.request(
+      '/api/admin/handovers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          supervisorId: TEST_SUPERVISOR.id,
+          siteId: TEST_SITE.id,
+          amountPaise: 300_000,
+          mode: 'cash',
+          handoverDate: today,
+          note: 'Wrong amount entry',
+        }),
+      },
+      env
+    );
+    expect(h2Res.status).toBe(201);
+    const { handover: h2 } = (await h2Res.json()) as { handover: { id: string } };
+
+    // Unconfirmed handovers do NOT count in ledger balance
+    const beforeConfirm = await app.request(
+      '/api/ledger/transactions',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(((await beforeConfirm.json()) as { summary: { balancePaise: number } }).summary.balancePaise).toBe(0);
+
+    // Supervisor cannot edit a handover
+    const editH1 = await app.request(
+      `/api/ledger/handovers/${h1.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ amountPaise: 999_900 }),
+      },
+      env
+    );
+    expect([403, 405]).toContain(editH1.status);
+
+    // 2. Parallel double-tap confirm creates EXACTLY ONE received entry
+    const [c1, c2] = await Promise.all([
+      app.request(`/api/ledger/handovers/${h1.id}/confirm`, { method: 'POST', headers: { Cookie: supCookie } }, env),
+      app.request(`/api/ledger/handovers/${h1.id}/confirm`, { method: 'POST', headers: { Cookie: supCookie } }, env),
+    ]);
+    expect(c1.status).toBe(200);
+    expect(c2.status).toBe(200);
+
+    // 3. Supervisor disputes h2 -> does NOT count in balance and stays visible as disputed
+    const dispRes = await app.request(
+      `/api/ledger/handovers/${h2.id}/dispute`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ reason: 'Only received ₹2,000 not ₹3,000' }),
+      },
+      env
+    );
+    expect(dispRes.status).toBe(200);
+
+    const listH = await app.request('/api/ledger/handovers', { headers: { Cookie: ownerCookie } }, env);
+    const listHJson = (await listH.json()) as { handovers: Array<{ id: string; status: string }> };
+    expect(listHJson.handovers.find((x) => x.id === h1.id)?.status).toBe('confirmed');
+    expect(listHJson.handovers.find((x) => x.id === h2.id)?.status).toBe('disputed');
+
+    // Only h1 (500_000) is in transactions/balance
+    const afterConfirm = await app.request('/api/ledger/transactions', { headers: { Cookie: ownerCookie } }, env);
+    const afterJson = (await afterConfirm.json()) as {
+      summary: { receivedPaise: number; balancePaise: number; count: number };
+    };
+    expect(afterJson.summary.receivedPaise).toBe(500_000);
+    expect(afterJson.summary.balancePaise).toBe(500_000);
+    expect(afterJson.summary.count).toBe(1);
+
+    // 4. Supervisor cannot manually record money from Owner, and client money requires payerName & starts unverified
+    const supOwnerRecv = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'received',
+          receivedSource: 'owner',
+          payerName: 'Owner',
+          amountPaise: 100_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_party',
+          headId: 'hd_transfer',
+          details: 'Cash from owner',
+        }),
+      },
+      env
+    );
+    expect(supOwnerRecv.status).toBe(403);
+
+    const noPayerRecv = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'received',
+          amountPaise: 100_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_party',
+          headId: 'hd_party_payment',
+          details: 'Site scrap',
+        }),
+      },
+      env
+    );
+    expect(noPayerRecv.status).toBe(400);
+
+    const clientRecv = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'received',
+          receivedSource: 'party_client',
+          payerName: 'Sharma Traders',
+          amountPaise: 120_000,
+          mode: 'upi',
+          txnDate: today,
+          categoryId: 'cat_party',
+          headId: 'hd_party_payment',
+          details: 'Scrap sale',
+        }),
+      },
+      env
+    );
+    expect(clientRecv.status).toBe(201);
+    const clientJson = (await clientRecv.json()) as {
+      transaction: { id: string; verificationStatus: string; payerName: string };
+    };
+    expect(clientJson.transaction.verificationStatus).toBe('unverified');
+    expect(clientJson.transaction.payerName).toBe('Sharma Traders');
+
+    // Supervisor cannot verify their own client entry
+    const supVerify = await app.request(
+      `/api/admin/transactions/${clientJson.transaction.id}/verify`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+    expect(supVerify.status).toBe(403);
+
+    // Owner verifies it
+    const ownerVerify = await app.request(
+      `/api/admin/transactions/${clientJson.transaction.id}/verify`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(ownerVerify.status).toBe(200);
+    const afterVerify = await app.request('/api/ledger/transactions', { headers: { Cookie: ownerCookie } }, env);
+    const verifiedRow = (
+      (await afterVerify.json()) as { transactions: Array<{ id: string; verificationStatus: string }> }
+    ).transactions.find((t) => t.id === clientJson.transaction.id);
+    expect(verifiedRow?.verificationStatus).toBe('verified');
+  });
 });

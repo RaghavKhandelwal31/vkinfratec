@@ -68,6 +68,10 @@ export interface TransactionItem {
   headNameHi: string;
   details: string;
   receiptKey: string | null;
+  receivedSource?: 'owner_handover' | 'party_client' | 'owner_direct' | null;
+  payerName?: string | null;
+  verificationStatus?: 'verified' | 'unverified' | null;
+  verifiedAt?: number | null;
   cancelledAt: number | null;
   cancelledBy: string | null;
   cancelReason: string | null;
@@ -101,6 +105,26 @@ export interface CorrectionRequestItem {
   txnDate: string;
   headNameEn: string;
   headNameHi: string;
+}
+
+export interface CashHandoverItem {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  supervisorId: string;
+  supervisorName: string;
+  siteId: string;
+  siteName: string;
+  siteCode: string;
+  amountPaise: number;
+  mode: PaymentMode;
+  handoverDate: string;
+  note: string;
+  status: 'pending' | 'confirmed' | 'disputed';
+  disputeReason: string | null;
+  respondedAt: number | null;
+  transactionId: string | null;
+  createdAt: number;
 }
 
 export interface TransactionsResponse {

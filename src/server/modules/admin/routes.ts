@@ -3,6 +3,7 @@ import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import {
   auditLogs,
+  cashHandovers,
   categories,
   correctionRequests,
   heads,
@@ -13,6 +14,7 @@ import {
 } from '../../db/schema';
 import {
   CreateCategorySchema,
+  CreateHandoverSchema,
   CreateHeadSchema,
   CreateSiteSchema,
   CreateUserSchema,
@@ -464,6 +466,8 @@ adminRoutes.get('/export.csv', async (c) => {
     'Transaction ID',
     'Status',
     'Cancel Reason',
+    'Payer',
+    'Verification',
   ];
 
   const lines = [headers.map(csvCell).join(',')];
@@ -491,6 +495,8 @@ adminRoutes.get('/export.csv', async (c) => {
         tx.id,
         isCancelled ? `CANCELLED (${rupees})` : 'ACTIVE',
         tx.cancelReason ?? '',
+        tx.payerName ?? '',
+        tx.verificationStatus ? tx.verificationStatus.toUpperCase() : '',
       ]
         .map(csvCell)
         .join(',')
@@ -635,4 +641,102 @@ adminRoutes.post('/correction-requests/:id/reject', async (c) => {
   });
 
   return c.json({ ok: true, request: cr });
+});
+
+adminRoutes.post('/handovers', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateHandoverSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid handover input' }, 400);
+  }
+
+  const input = parsed.data;
+  const [supRow, siteRow] = await Promise.all([
+    db
+      .select({ id: users.id, role: users.role, isActive: users.isActive })
+      .from(users)
+      .where(eq(users.id, input.supervisorId))
+      .limit(1),
+    db
+      .select({ id: sites.id, isActive: sites.isActive })
+      .from(sites)
+      .where(eq(sites.id, input.siteId))
+      .limit(1),
+  ]);
+
+  if (!supRow[0] || !supRow[0].isActive || supRow[0].role !== 'supervisor') {
+    return c.json({ error: 'Selected active supervisor not found' }, 400);
+  }
+  if (!siteRow[0] || !siteRow[0].isActive) {
+    return c.json({ error: 'Selected site is inactive or missing' }, 400);
+  }
+
+  const now = Date.now();
+  const id = `hnd_${crypto.randomUUID()}`;
+  const handover = {
+    id,
+    ownerId: actor.id,
+    supervisorId: input.supervisorId,
+    siteId: input.siteId,
+    amountPaise: input.amountPaise,
+    mode: input.mode,
+    handoverDate: input.handoverDate,
+    note: input.note,
+    status: 'pending' as const,
+    disputeReason: null,
+    respondedAt: null,
+    transactionId: null,
+    createdAt: now,
+  };
+
+  await db.insert(cashHandovers).values(handover);
+  await recordAudit(db, {
+    entityType: 'cash_handover',
+    entityId: id,
+    actorId: actor.id,
+    action: 'create',
+    after: handover,
+  });
+
+  return c.json({ handover }, 201);
+});
+
+adminRoutes.post('/transactions/:id/verify', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+
+  const rows = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
+  const existing = rows[0];
+  if (!existing) return c.json({ error: 'Transaction not found' }, 404);
+  if (existing.cancelledAt) {
+    return c.json({ error: 'Cancelled entry cannot be verified' }, 409);
+  }
+  if (existing.type !== 'received') {
+    return c.json({ error: 'Only received entries can be verified' }, 400);
+  }
+
+  const now = Date.now();
+  await db
+    .update(transactions)
+    .set({
+      verificationStatus: 'verified',
+      verifiedBy: actor.id,
+      verifiedAt: now,
+      updatedAt: now,
+    })
+    .where(eq(transactions.id, id));
+
+  await recordAudit(db, {
+    entityType: 'transaction',
+    entityId: id,
+    actorId: actor.id,
+    action: 'verify',
+    before: { verificationStatus: existing.verificationStatus },
+    after: { verificationStatus: 'verified', verifiedBy: actor.id, verifiedAt: now },
+  });
+
+  return c.json({ ok: true });
 });

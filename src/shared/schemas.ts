@@ -40,6 +40,8 @@ export const CreateTransactionSchema = z.object({
   headId: z.string().min(1, 'Head is required'),
   details: z.string().trim().max(200, 'Details max 200 characters').default(''),
   entryUserId: z.string().optional(),
+  receivedSource: z.enum(['owner', 'owner_handover', 'party_client', 'owner_direct']).optional(),
+  payerName: z.string().trim().max(120).optional(),
 });
 
 export const UpdateTransactionSchema = z.object({
@@ -68,6 +70,19 @@ export const CreateCorrectionRequestSchema = z.object({
 
 export const ReviewCorrectionRequestSchema = z.object({
   reviewNote: z.string().trim().max(300).optional(),
+});
+
+export const CreateHandoverSchema = z.object({
+  supervisorId: z.string().min(1, 'Supervisor is required'),
+  siteId: z.string().min(1, 'Site is required'),
+  amountPaise: z.number().int().positive('Amount must be greater than 0').max(1_000_000_000),
+  mode: z.enum(PAYMENT_MODES),
+  handoverDate: DateYmdSchema,
+  note: z.string().trim().max(200).default(''),
+});
+
+export const DisputeHandoverSchema = z.object({
+  reason: z.string().trim().min(3, 'Dispute reason is required (min 3 chars)').max(300),
 });
 
 export const CreateUserSchema = z.object({

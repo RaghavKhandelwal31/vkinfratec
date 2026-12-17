@@ -95,6 +95,7 @@ export function SupervisorEntry({
   const [headId, setHeadId] = useState(() => heads[0]?.id ?? '');
   const [mode, setMode] = useState<PaymentMode>('cash');
   const [details, setDetails] = useState('');
+  const [payerName, setPayerName] = useState('');
   const [photoFile, setPhotoFile] = useState<{ blob: Blob; contentType: string; previewUrl: string } | null>(
     null
   );
@@ -166,11 +167,20 @@ export function SupervisorEntry({
       setFormError(lang === 'hi' ? 'मद चुनें' : 'Please select a head');
       return;
     }
+    setPayerName('');
     setConfirmType(type);
   };
 
   const handleConfirmSave = async () => {
     if (!confirmType || !parsedPaise || !selectedHead || saving) return;
+    if (confirmType === 'received' && userRole === 'supervisor' && payerName.trim().length < 2) {
+      setFormError(
+        lang === 'hi'
+          ? 'पार्टी / क्लाइंट का नाम कम से कम 2 अक्षर लिखें'
+          : 'Enter payer / client name (min 2 characters)'
+      );
+      return;
+    }
     setSaving(true);
     setFormError('');
 
@@ -184,6 +194,11 @@ export function SupervisorEntry({
       categoryId: selectedHead.categoryId,
       headId: selectedHead.id,
       details: details.trim(),
+      ...(confirmType === 'received'
+        ? userRole === 'supervisor'
+          ? { receivedSource: 'party_client', payerName: payerName.trim() }
+          : { receivedSource: 'owner_direct', ...(payerName.trim() ? { payerName: payerName.trim() } : {}) }
+        : {}),
     };
 
     const outboxEntry: OutboxEntry = {
@@ -239,6 +254,7 @@ export function SupervisorEntry({
     setConfirmType(null);
     setAmountInput('');
     setDetails('');
+    setPayerName('');
     setPhotoFile((prev) => {
       if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
       return null;
@@ -621,6 +637,34 @@ export function SupervisorEntry({
                   </div>
                 ) : null}
               </dl>
+
+              {confirmType === 'received' && userRole === 'supervisor' ? (
+                <div className="space-y-1.5 pt-1 border-t border-slate-200">
+                  <div className="text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg px-2.5 py-1.5">
+                    {t.ownerMoneyNotAllowedNote}
+                  </div>
+                  <label htmlFor="txn-payer-name" className="block text-xs font-bold text-slate-700">
+                    {t.payerNameLabel}
+                  </label>
+                  <input
+                    id="txn-payer-name"
+                    type="text"
+                    maxLength={120}
+                    value={payerName}
+                    onChange={(e) => {
+                      setFormError('');
+                      setPayerName(e.target.value);
+                    }}
+                    placeholder={t.payerNamePlaceholder}
+                    className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm font-semibold"
+                  />
+                  {formError ? (
+                    <div role="alert" className="text-xs font-bold text-red-700">
+                      {formError}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div className="pt-2 space-y-2.5">
                 <button
