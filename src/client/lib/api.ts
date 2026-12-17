@@ -179,6 +179,7 @@ export interface CashCountStatusResponse {
   firstCountId: string | null;
   hasAcceptedBaseline: boolean;
   pendingSurpriseRequest: SurpriseCountRequestItem | null;
+  hasPendingHandover?: boolean;
   isOverdue: boolean;
   balanceHidden: boolean;
   daysSinceLast: number;

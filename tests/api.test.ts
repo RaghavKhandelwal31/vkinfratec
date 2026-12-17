@@ -3008,22 +3008,6 @@ describe('API integration', () => {
     );
 
     // Unconfirmed handover (pending) + disputed handover
-    await app.request(
-      '/api/admin/handovers',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
-        body: JSON.stringify({
-          supervisorId: TEST_SUPERVISOR.id,
-          siteId: TEST_SITE.id,
-          amountPaise: 200_000,
-          mode: 'cash',
-          handoverDate: today,
-          note: 'Pending handover',
-        }),
-      },
-      env
-    );
     const hDisp = await (
       await app.request(
         '/api/admin/handovers',
@@ -3116,6 +3100,24 @@ describe('API integration', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Cookie: supCookie },
         body: JSON.stringify({ countedPaise: 530_000, note: 'Evening check' }),
+      },
+      env
+    );
+
+    // Unconfirmed handover created after count
+    await app.request(
+      '/api/admin/handovers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          supervisorId: TEST_SUPERVISOR.id,
+          siteId: TEST_SITE.id,
+          amountPaise: 200_000,
+          mode: 'cash',
+          handoverDate: today,
+          note: 'Pending handover',
+        }),
       },
       env
     );
@@ -3384,5 +3386,152 @@ describe('API integration', () => {
       .bind(t2.id)
       .first<{ action: string; note: string | null }>();
     expect(rev2?.action).toBe('reopened');
+  });
+
+  it('blocks cash count while handover is pending and never double-counts across handover, count, baseline, and confirmation order', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const today = new Date().toISOString().slice(0, 10);
+
+    // 1. Owner creates a pending cash handover (₹5,000)
+    const ho1Res = await app.request(
+      '/api/admin/handovers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          supervisorId: TEST_SUPERVISOR.id,
+          siteId: 'site_1',
+          amountPaise: 500000,
+          handoverDate: today,
+          mode: 'cash',
+          note: 'Initial cash',
+        }),
+      },
+      env
+    );
+    expect(ho1Res.status).toBe(201);
+    const ho1 = ((await ho1Res.json()) as { handover: { id: string } }).handover;
+
+    // 2. Status reports hasPendingHandover = true and weekly count is blocked (409)
+    const statusBefore = await app.request(
+      '/api/ledger/cash-counts/status',
+      { headers: { Cookie: supCookie } },
+      env
+    );
+    expect(statusBefore.status).toBe(200);
+    const statusBody = (await statusBefore.json()) as { hasPendingHandover?: boolean };
+    expect(statusBody.hasPendingHandover).toBe(true);
+
+    const blockedWeekly = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 0, note: 'Attempt during pending handover' }),
+      },
+      env
+    );
+    expect(blockedWeekly.status).toBe(409);
+
+    // 3. Owner creates a surprise count request; supervisor is still blocked while handover is pending
+    const reqRes = await app.request(
+      '/api/admin/cash-counts/request',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ supervisorId: TEST_SUPERVISOR.id, note: 'Surprise check' }),
+      },
+      env
+    );
+    expect(reqRes.status).toBe(201);
+
+    const blockedSurprise = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 0 }),
+      },
+      env
+    );
+    expect(blockedSurprise.status).toBe(409);
+
+    // 4. Supervisor confirms handover 1 -> creates ₹5,000 received entry
+    const conf1 = await app.request(
+      `/api/ledger/handovers/${ho1.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+    expect(conf1.status).toBe(200);
+
+    // 5. Now supervisor can submit first count (matches surprise request)
+    const count1Res = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 500000, note: 'First count' }),
+      },
+      env
+    );
+    expect(count1Res.status).toBe(201);
+    const count1 = ((await count1Res.json()) as {
+      count: { id: string; expectedPaise: number; differencePaise: number };
+    }).count;
+    expect(count1.expectedPaise).toBe(500000);
+    expect(count1.differencePaise).toBe(0);
+
+    // 6. Owner accepts first count as opening baseline
+    const baseRes = await app.request(
+      `/api/admin/cash-counts/${count1.id}/accept`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(baseRes.status).toBe(200);
+
+    // 7. Owner sends handover 2 (₹2,000), supervisor confirms it
+    const ho2Res = await app.request(
+      '/api/admin/handovers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          supervisorId: TEST_SUPERVISOR.id,
+          siteId: 'site_1',
+          amountPaise: 200000,
+          handoverDate: today,
+          mode: 'cash',
+          note: 'Second cash',
+        }),
+      },
+      env
+    );
+    expect(ho2Res.status).toBe(201);
+    const ho2 = ((await ho2Res.json()) as { handover: { id: string } }).handover;
+    const conf2 = await app.request(
+      `/api/ledger/handovers/${ho2.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+    expect(conf2.status).toBe(200);
+
+    // 8. Second count must expect ₹7,000 (5000 baseline + 2000 new handover, never double-counting ho1)
+    const count2Res = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 700000, note: 'Second count' }),
+      },
+      env
+    );
+    expect(count2Res.status).toBe(201);
+    const count2 = ((await count2Res.json()) as {
+      count: { expectedPaise: number; differencePaise: number };
+    }).count;
+    expect(count2.expectedPaise).toBe(700000);
+    expect(count2.differencePaise).toBe(0);
   });
 });

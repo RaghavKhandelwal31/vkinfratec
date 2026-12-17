@@ -1,6 +1,18 @@
 import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import type { AppDatabase } from '../../types';
-import { cashCountRequests, cashCounts, transactions } from '../../db/schema';
+import { cashCountRequests, cashCounts, cashHandovers, transactions } from '../../db/schema';
+
+export async function hasPendingCashHandover(
+  db: AppDatabase,
+  supervisorId: string
+): Promise<boolean> {
+  const rows = await db
+    .select({ id: cashHandovers.id })
+    .from(cashHandovers)
+    .where(and(eq(cashHandovers.supervisorId, supervisorId), eq(cashHandovers.status, 'pending')))
+    .limit(1);
+  return Boolean(rows[0]);
+}
 
 export const WEEKLY_COUNT_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -54,7 +66,7 @@ export async function getSupervisorCashCountMeta(
   userCreatedAt: number,
   now: number = Date.now()
 ) {
-  const [recentCounts, earliestRows, pendingSurpriseRows] = await Promise.all([
+  const [recentCounts, earliestRows, pendingSurpriseRows, hasPendingHandover] = await Promise.all([
     db
       .select()
       .from(cashCounts)
@@ -75,6 +87,7 @@ export async function getSupervisorCashCountMeta(
       )
       .orderBy(desc(cashCountRequests.requestedAt))
       .limit(1),
+    hasPendingCashHandover(db, supervisorId),
   ]);
 
   const lastCount = recentCounts[0] ?? null;
@@ -91,6 +104,7 @@ export async function getSupervisorCashCountMeta(
     firstCount,
     recentCounts,
     pendingSurpriseRequest,
+    hasPendingHandover,
     hasAcceptedBaseline,
     isOverdue,
     balanceHidden,

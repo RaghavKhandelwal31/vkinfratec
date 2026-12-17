@@ -46,6 +46,10 @@ export function CashCountPanel({
       setError(t.countUnsyncedBlock);
       return;
     }
+    if (supStatus?.hasPendingHandover) {
+      setError(t.countPendingHandoverBlock);
+      return;
+    }
     const normalized = cashInput.replace(/,/g, '').trim();
     const paise = normalized === '0' || normalized === '0.00' ? 0 : rupeesToPaise(normalized);
     if (paise === null) {
@@ -148,6 +152,13 @@ export function CashCountPanel({
             </div>
           ) : null}
 
+          {supStatus?.hasPendingHandover ? (
+            <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-sm font-bold flex items-center gap-2">
+              <Lock className="w-5 h-5 shrink-0" />
+              <span>{t.countPendingHandoverBlock}</span>
+            </div>
+          ) : null}
+
           <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
             <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
               <Calculator className="w-5 h-5 text-amber-600" />
@@ -183,7 +194,7 @@ export function CashCountPanel({
               />
               <button
                 type="submit"
-                disabled={busy || unsyncedCount > 0}
+                disabled={busy || unsyncedCount > 0 || Boolean(supStatus?.hasPendingHandover)}
                 className="w-full min-h-12 rounded-xl bg-[#1E293B] text-white text-sm font-bold cursor-pointer disabled:opacity-50"
               >
                 {t.submitCount}

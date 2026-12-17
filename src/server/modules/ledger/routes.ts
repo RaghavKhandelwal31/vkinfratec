@@ -23,7 +23,7 @@ import {
   SupervisorReplySchema,
   UpdateTransactionSchema,
 } from '../../../shared/schemas';
-import { computeExpectedCashBalance, getSupervisorCashCountMeta } from './cashCount';
+import { computeExpectedCashBalance, getSupervisorCashCountMeta, hasPendingCashHandover } from './cashCount';
 import { getLargeExpenseLimitPaise, refreshDailyHeadFlags } from './flags';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 import { requireAuth } from '../../middleware/auth';
@@ -1015,6 +1015,7 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
     firstCountId: meta.firstCount?.id ?? null,
     hasAcceptedBaseline: meta.hasAcceptedBaseline,
     pendingSurpriseRequest: meta.pendingSurpriseRequest,
+    hasPendingHandover: meta.hasPendingHandover,
     isOverdue: meta.isOverdue,
     balanceHidden: meta.balanceHidden,
     daysSinceLast: meta.daysSinceLast,
@@ -1033,6 +1034,12 @@ ledgerRoutes.post('/cash-counts', async (c) => {
   if (parsed.data.hasUnsynced) {
     return c.json(
       { error: 'Sync or clear all pending offline entries before submitting a cash count' },
+      409
+    );
+  }
+  if (await hasPendingCashHandover(db, user.id)) {
+    return c.json(
+      { error: 'Confirm or dispute pending cash handovers before submitting a cash count' },
       409
     );
   }
