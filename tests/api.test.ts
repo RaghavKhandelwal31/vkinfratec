@@ -1821,4 +1821,211 @@ describe('API integration', () => {
     expect(sawCancelledRow).toBe(true);
     expect(csvPaidPaise).toBe(60_000);
   });
+
+  it('enforces correction requests: required reason, one open per entry, unchanged balance until Owner approves, reject keeps original, full history (Task 4)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+
+    // Create second assigned site
+    const s2Res = await app.request(
+      '/api/admin/sites',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Site Two', code: 'S2' }),
+      },
+      env
+    );
+    const { id: site2Id } = (await s2Res.json()) as { id: string };
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ siteIds: [TEST_SITE.id, site2Id] }),
+      },
+      env
+    );
+
+    const { todayIST } = await import('../src/shared/money');
+    const createRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 100_000,
+          mode: 'cash',
+          txnDate: todayIST(),
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Initial fuel bill',
+        }),
+      },
+      env
+    );
+    const { transaction: tx } = (await createRes.json()) as { transaction: { id: string } };
+
+    // 1. Requires a reason
+    const noReason = await app.request(
+      `/api/ledger/transactions/${tx.id}/correction-requests`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ amountPaise: 120_000, reason: '' }),
+      },
+      env
+    );
+    expect(noReason.status).toBe(400);
+
+    // 2. Create valid request changing amount, mode, and site
+    const req1Res = await app.request(
+      `/api/ledger/transactions/${tx.id}/correction-requests`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          amountPaise: 120_000,
+          mode: 'upi',
+          siteId: site2Id,
+          reason: 'Slip actually ₹1,200 via UPI at Site Two',
+        }),
+      },
+      env
+    );
+    expect(req1Res.status).toBe(201);
+    const { request: req1 } = (await req1Res.json()) as { request: { id: string } };
+
+    // 3. Only ONE open request per entry
+    const dupReq = await app.request(
+      `/api/ledger/transactions/${tx.id}/correction-requests`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ amountPaise: 130_000, reason: 'Another open change' }),
+      },
+      env
+    );
+    expect(dupReq.status).toBe(409);
+
+    // 4. Supervisor CANNOT approve/reject their own request
+    const supApprove = await app.request(
+      `/api/admin/correction-requests/${req1.id}/approve`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+    expect(supApprove.status).toBe(403);
+
+    // 5. Entry & balance remain UNCHANGED while pending
+    const ledgerPending = await app.request(
+      '/api/ledger/transactions',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    const pendingJson = (await ledgerPending.json()) as {
+      summary: { paidPaise: number; balancePaise: number };
+      transactions: Array<{ id: string; amountPaise: number; mode: string; siteId: string }>;
+    };
+    expect(pendingJson.summary.paidPaise).toBe(100_000);
+    expect(pendingJson.summary.balancePaise).toBe(-100_000);
+    expect(pendingJson.transactions[0]?.amountPaise).toBe(100_000);
+
+    // 6. Owner rejects req1 -> entry still unchanged; new request is now allowed
+    const rejRes = await app.request(
+      `/api/admin/correction-requests/${req1.id}/reject`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reviewNote: 'Check pump receipt again' }),
+      },
+      env
+    );
+    expect(rejRes.status).toBe(200);
+
+    const afterRejLedger = await app.request(
+      '/api/ledger/transactions',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(((await afterRejLedger.json()) as { summary: { paidPaise: number } }).summary.paidPaise).toBe(
+      100_000
+    );
+
+    // Submit second correction request (150_000, mode bank, site2Id) and Owner approves
+    const req2Res = await app.request(
+      `/api/ledger/transactions/${tx.id}/correction-requests`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          amountPaise: 150_000,
+          mode: 'bank',
+          siteId: site2Id,
+          reason: 'Verified bank transfer ₹1,500',
+        }),
+      },
+      env
+    );
+    expect(req2Res.status).toBe(201);
+    const { request: req2 } = (await req2Res.json()) as { request: { id: string } };
+
+    const appRes = await app.request(
+      `/api/admin/correction-requests/${req2.id}/approve`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reviewNote: 'Approved after bank check' }),
+      },
+      env
+    );
+    expect(appRes.status).toBe(200);
+
+    // Balance & transaction reflect approved update
+    const afterAppLedger = await app.request(
+      '/api/ledger/transactions',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    const appJson = (await afterAppLedger.json()) as {
+      summary: { paidPaise: number; balancePaise: number };
+      transactions: Array<{ id: string; amountPaise: number; mode: string; siteId: string }>;
+    };
+    expect(appJson.summary.paidPaise).toBe(150_000);
+    expect(appJson.transactions[0]?.mode).toBe('bank');
+    expect(appJson.transactions[0]?.siteId).toBe(site2Id);
+
+    // Both rejected & approved history kept with original, new, reason, who, and when
+    const histRes = await app.request(
+      `/api/ledger/correction-requests?transactionId=${tx.id}`,
+      { headers: { Cookie: supCookie } },
+      env
+    );
+    expect(histRes.status).toBe(200);
+    const histJson = (await histRes.json()) as {
+      requests: Array<{
+        id: string;
+        status: string;
+        origAmountPaise: number;
+        newAmountPaise: number | null;
+        reason: string;
+        requesterName: string;
+        reviewerName: string | null;
+        createdAt: number;
+        reviewedAt: number | null;
+      }>;
+    };
+    expect(histJson.requests.length).toBe(2);
+    const approvedItem = histJson.requests.find((r) => r.id === req2.id)!;
+    expect(approvedItem.status).toBe('approved');
+    expect(approvedItem.origAmountPaise).toBe(100_000);
+    expect(approvedItem.newAmountPaise).toBe(150_000);
+    expect(approvedItem.reason).toBe('Verified bank transfer ₹1,500');
+    expect(approvedItem.requesterName).toBe(TEST_SUPERVISOR.name);
+    expect(approvedItem.reviewerName).toBe(TEST_OWNER.name);
+    expect(approvedItem.reviewedAt).toBeGreaterThan(0);
+  });
 });

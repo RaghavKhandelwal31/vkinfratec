@@ -17,6 +17,7 @@ import { formatINR } from '@shared/money';
 import {
   apiJson,
   type CategoryItem,
+  type CorrectionRequestItem,
   type HeadItem,
   type SiteItem,
   type TransactionItem,
@@ -37,6 +38,7 @@ interface OwnerDashboardProps {
   lang: Lang;
   t: Dict;
   data: TransactionsResponse | null;
+  correctionRequests?: CorrectionRequestItem[];
   loading?: boolean;
   error?: string;
   sites: SiteItem[];
@@ -53,6 +55,7 @@ export function OwnerDashboard({
   lang,
   t,
   data,
+  correctionRequests = [],
   loading = false,
   error = '',
   sites,
@@ -70,6 +73,28 @@ export function OwnerDashboard({
   const [cancellingTx, setCancellingTx] = useState<TransactionItem | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancellingBusy, setCancellingBusy] = useState(false);
+  const [corrBusyId, setCorrBusyId] = useState<string | null>(null);
+
+  const handleReviewCorrection = async (id: string, decision: 'approve' | 'reject') => {
+    const note = window.prompt(
+      lang === 'hi' ? 'टिप (वैकल्पिक):' : 'Review note (optional):',
+      ''
+    );
+    if (note === null) return;
+    setCorrBusyId(id);
+    setActionError('');
+    try {
+      await apiJson(`/api/admin/correction-requests/${id}/${decision}`, {
+        method: 'POST',
+        body: JSON.stringify({ reviewNote: note.trim() }),
+      });
+      onRefresh();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Action failed');
+    } finally {
+      setCorrBusyId(null);
+    }
+  };
 
   const view = data ?? {
     transactions: [],
@@ -236,6 +261,80 @@ export function OwnerDashboard({
             </div>
           </section>
         </div>
+      ) : null}
+
+      {correctionRequests.length > 0 ? (
+        <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
+          <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+            {t.correctionRequestsTitle} ({correctionRequests.filter((r) => r.status === 'pending').length} pending)
+          </h2>
+          <div className="divide-y divide-slate-100 space-y-2 max-h-72 overflow-y-auto">
+            {correctionRequests.map((cr) => {
+              const diffs: string[] = [];
+              if (cr.newAmountPaise !== null) {
+                diffs.push(`${formatINR(cr.origAmountPaise)} -> ${formatINR(cr.newAmountPaise)}`);
+              }
+              if (cr.newType !== null) {
+                diffs.push(`${cr.origType.toUpperCase()} -> ${cr.newType.toUpperCase()}`);
+              }
+              if (cr.newSiteName !== null) {
+                diffs.push(`${cr.origSiteName} -> ${cr.newSiteName}`);
+              }
+              if (cr.newMode !== null) {
+                diffs.push(`${cr.origMode.toUpperCase()} -> ${cr.newMode.toUpperCase()}`);
+              }
+              return (
+                <div key={cr.id} className="pt-2 flex flex-wrap items-start justify-between gap-2 text-xs">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="font-bold text-slate-900">
+                      {cr.requesterName} • {cr.txnDate} • {lang === 'hi' ? cr.headNameHi : cr.headNameEn}
+                    </div>
+                    <div className="font-bold text-amber-900">{diffs.join(' • ')}</div>
+                    <div className="text-slate-600">
+                      {cr.reason} • {new Date(cr.createdAt).toLocaleString('en-IN')}
+                    </div>
+                    {cr.reviewerName && cr.reviewedAt ? (
+                      <div className="text-slate-500">
+                        {cr.status.toUpperCase()} by {cr.reviewerName} ({new Date(cr.reviewedAt).toLocaleString('en-IN')})
+                        {cr.reviewNote ? ` • ${cr.reviewNote}` : ''}
+                      </div>
+                    ) : null}
+                  </div>
+                  {cr.status === 'pending' ? (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={corrBusyId === cr.id}
+                        onClick={() => void handleReviewCorrection(cr.id, 'approve')}
+                        className="min-h-9 px-3 rounded-lg bg-[#047857] text-white font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        {t.approve}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={corrBusyId === cr.id}
+                        onClick={() => void handleReviewCorrection(cr.id, 'reject')}
+                        className="min-h-9 px-3 rounded-lg bg-red-50 border border-red-200 text-red-700 font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        {t.reject}
+                      </button>
+                    </div>
+                  ) : (
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-bold ${
+                        cr.status === 'approved'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-red-100 text-red-800'
+                      }`}
+                    >
+                      {cr.status === 'approved' ? t.correctionApprovedBadge : t.correctionRejectedBadge}
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
       ) : null}
 
       {/* Filter Bar & CSV Export */}

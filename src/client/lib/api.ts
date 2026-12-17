@@ -76,6 +76,33 @@ export interface TransactionItem {
   canEdit: boolean;
 }
 
+export interface CorrectionRequestItem {
+  id: string;
+  transactionId: string;
+  requestedBy: string;
+  requesterName: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  origAmountPaise: number;
+  newAmountPaise: number | null;
+  origType: TxnType;
+  newType: TxnType | null;
+  origSiteId: string;
+  origSiteName: string;
+  newSiteId: string | null;
+  newSiteName: string | null;
+  origMode: PaymentMode;
+  newMode: PaymentMode | null;
+  reviewedBy: string | null;
+  reviewerName: string | null;
+  reviewedAt: number | null;
+  reviewNote: string | null;
+  createdAt: number;
+  txnDate: string;
+  headNameEn: string;
+  headNameHi: string;
+}
+
 export interface TransactionsResponse {
   transactions: TransactionItem[];
   summary: {

@@ -58,6 +58,18 @@ export const CancelTransactionSchema = z.object({
   reason: z.string().trim().min(3, 'Cancellation reason is required (min 3 chars)').max(300),
 });
 
+export const CreateCorrectionRequestSchema = z.object({
+  amountPaise: z.number().int().positive().max(1_000_000_000).optional(),
+  type: z.enum(TXN_TYPES).optional(),
+  siteId: z.string().min(1).optional(),
+  mode: z.enum(PAYMENT_MODES).optional(),
+  reason: z.string().trim().min(3, 'Reason is required (min 3 chars)').max(300),
+});
+
+export const ReviewCorrectionRequestSchema = z.object({
+  reviewNote: z.string().trim().max(300).optional(),
+});
+
 export const CreateUserSchema = z.object({
   name: z.string().trim().min(2).max(80),
   phone: PhoneSchema,

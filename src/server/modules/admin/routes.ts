@@ -1,9 +1,10 @@
 import { Hono } from 'hono';
-import { asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import {
   auditLogs,
   categories,
+  correctionRequests,
   heads,
   sites,
   supervisorSites,
@@ -16,6 +17,7 @@ import {
   CreateSiteSchema,
   CreateUserSchema,
   ResetPinSchema,
+  ReviewCorrectionRequestSchema,
   UpdateUserSchema,
 } from '../../../shared/schemas';
 import { hashPin } from '../../lib/crypto';
@@ -503,4 +505,134 @@ adminRoutes.get('/export.csv', async (c) => {
       'Content-Disposition': 'attachment; filename="vkinfratec-ledger.csv"',
     },
   });
+});
+
+adminRoutes.post('/correction-requests/:id/approve', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const reqId = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = ReviewCorrectionRequestSchema.safeParse(body ?? {});
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+  }
+
+  const now = Date.now();
+  const claimed = await db
+    .update(correctionRequests)
+    .set({
+      status: 'approved',
+      reviewedBy: actor.id,
+      reviewedAt: now,
+      reviewNote: parsed.data.reviewNote?.trim() || null,
+    })
+    .where(and(eq(correctionRequests.id, reqId), eq(correctionRequests.status, 'pending')))
+    .returning();
+
+  const cr = claimed[0];
+  if (!cr) {
+    const exists = await db
+      .select({ id: correctionRequests.id })
+      .from(correctionRequests)
+      .where(eq(correctionRequests.id, reqId))
+      .limit(1);
+    return exists[0]
+      ? c.json({ error: 'Correction request already processed' }, 409)
+      : c.json({ error: 'Correction request not found' }, 404);
+  }
+
+  const txRows = await db
+    .select()
+    .from(transactions)
+    .where(eq(transactions.id, cr.transactionId))
+    .limit(1);
+  const existingTx = txRows[0];
+  if (!existingTx || existingTx.cancelledAt) {
+    return c.json({ error: 'Target transaction missing or cancelled' }, 409);
+  }
+
+  const updatedTx = {
+    ...existingTx,
+    amountPaise: cr.newAmountPaise ?? existingTx.amountPaise,
+    type: cr.newType ?? existingTx.type,
+    siteId: cr.newSiteId ?? existingTx.siteId,
+    mode: cr.newMode ?? existingTx.mode,
+    updatedAt: now,
+  };
+
+  await db
+    .update(transactions)
+    .set({
+      amountPaise: updatedTx.amountPaise,
+      type: updatedTx.type,
+      siteId: updatedTx.siteId,
+      mode: updatedTx.mode,
+      updatedAt: updatedTx.updatedAt,
+    })
+    .where(eq(transactions.id, existingTx.id));
+
+  await Promise.all([
+    recordAudit(db, {
+      entityType: 'correction_request',
+      entityId: cr.id,
+      actorId: actor.id,
+      action: 'approve',
+      after: cr,
+    }),
+    recordAudit(db, {
+      entityType: 'transaction',
+      entityId: existingTx.id,
+      actorId: actor.id,
+      action: 'correction_approved',
+      before: existingTx,
+      after: updatedTx,
+    }),
+  ]);
+
+  return c.json({ ok: true, request: cr, transaction: updatedTx });
+});
+
+adminRoutes.post('/correction-requests/:id/reject', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const reqId = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const parsed = ReviewCorrectionRequestSchema.safeParse(body ?? {});
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+  }
+
+  const now = Date.now();
+  const claimed = await db
+    .update(correctionRequests)
+    .set({
+      status: 'rejected',
+      reviewedBy: actor.id,
+      reviewedAt: now,
+      reviewNote: parsed.data.reviewNote?.trim() || null,
+    })
+    .where(and(eq(correctionRequests.id, reqId), eq(correctionRequests.status, 'pending')))
+    .returning();
+
+  const cr = claimed[0];
+  if (!cr) {
+    const exists = await db
+      .select({ id: correctionRequests.id })
+      .from(correctionRequests)
+      .where(eq(correctionRequests.id, reqId))
+      .limit(1);
+    return exists[0]
+      ? c.json({ error: 'Correction request already processed' }, 409)
+      : c.json({ error: 'Correction request not found' }, 404);
+  }
+
+  await recordAudit(db, {
+    entityType: 'correction_request',
+    entityId: cr.id,
+    actorId: actor.id,
+    action: 'reject',
+    after: cr,
+  });
+
+  return c.json({ ok: true, request: cr });
 });

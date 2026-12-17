@@ -16,6 +16,7 @@ import {
   type AdminOverview,
   type ApiUser,
   type BootstrapPayload,
+  type CorrectionRequestItem,
   type TransactionsResponse,
 } from './lib/api';
 import {
@@ -67,6 +68,7 @@ export function App() {
   const [ledgerData, setLedgerData] = useState<TransactionsResponse | null>(null);
   const [ledgerLoading, setLedgerLoading] = useState(false);
   const [ledgerError, setLedgerError] = useState('');
+  const [correctionRequests, setCorrectionRequests] = useState<CorrectionRequestItem[]>([]);
   const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState('');
@@ -97,6 +99,16 @@ export function App() {
   const refreshOutbox = useCallback(async () => {
     const items = await listOutbox();
     setOutbox(items);
+  }, []);
+
+  const loadCorrectionRequests = useCallback(async () => {
+    if (!navigator.onLine) return;
+    try {
+      const res = await apiJson<{ requests: CorrectionRequestItem[] }>('/api/ledger/correction-requests');
+      setCorrectionRequests(res.requests);
+    } catch {
+      // Ignore offline/transient fetch errors here
+    }
   }, []);
 
   const loadTransactions = useCallback(async (f: FilterState) => {
@@ -257,6 +269,7 @@ export function App() {
 
     if (nonSearchChanged || !filters.q.trim()) {
       void loadTransactions(filters);
+      void loadCorrectionRequests();
       return;
     }
 
@@ -264,7 +277,7 @@ export function App() {
       void loadTransactions(filters);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [bootstrap?.user, filters, loadTransactions]);
+  }, [bootstrap?.user, filters, loadTransactions, loadCorrectionRequests]);
 
   useEffect(() => {
     if (bootstrap?.user.role === 'owner') {
@@ -549,11 +562,15 @@ export function App() {
               onClaimLegacy={(id) => void handleClaimLegacy(id)}
               onDiscardOutbox={(id) => void handleDiscardOutbox(id)}
               data={ledgerData}
+              correctionRequests={correctionRequests}
               sites={bootstrap.sites}
               categories={bootstrap.categories}
               heads={bootstrap.heads}
               onPreviewReceipt={(id) => setPreviewReceiptId(id)}
-              onUpdated={() => void loadTransactions(filters)}
+              onUpdated={() => {
+                void loadTransactions(filters);
+                void loadCorrectionRequests();
+              }}
             />
           </div>
         ) : null}
@@ -581,6 +598,7 @@ export function App() {
               lang={lang}
               t={t}
               data={ledgerData}
+              correctionRequests={correctionRequests}
               loading={ledgerLoading}
               error={ledgerError}
               sites={adminOverview?.sites ?? bootstrap.sites}
@@ -591,6 +609,7 @@ export function App() {
               onFiltersChange={setFilters}
               onRefresh={() => {
                 void loadTransactions(filters);
+                void loadCorrectionRequests();
                 void loadAdminOverview();
               }}
               onPreviewReceipt={(id) => setPreviewReceiptId(id)}

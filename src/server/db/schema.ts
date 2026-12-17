@@ -111,3 +111,36 @@ export const auditLogs = sqliteTable(
   },
   (table) => [index('idx_audit_created').on(table.createdAt)]
 );
+
+export const correctionRequests = sqliteTable(
+  'correction_requests',
+  {
+    id: text('id').primaryKey(),
+    transactionId: text('transaction_id')
+      .notNull()
+      .references(() => transactions.id),
+    requestedBy: text('requested_by')
+      .notNull()
+      .references(() => users.id),
+    reason: text('reason').notNull(),
+    status: text('status', { enum: ['pending', 'approved', 'rejected'] })
+      .notNull()
+      .default('pending'),
+    origAmountPaise: integer('orig_amount_paise').notNull(),
+    newAmountPaise: integer('new_amount_paise'),
+    origType: text('orig_type', { enum: ['received', 'paid'] }).notNull(),
+    newType: text('new_type', { enum: ['received', 'paid'] }),
+    origSiteId: text('orig_site_id').notNull(),
+    newSiteId: text('new_site_id'),
+    origMode: text('orig_mode', { enum: ['cash', 'upi', 'bank'] }).notNull(),
+    newMode: text('new_mode', { enum: ['cash', 'upi', 'bank'] }),
+    reviewedBy: text('reviewed_by').references(() => users.id),
+    reviewedAt: integer('reviewed_at'),
+    reviewNote: text('review_note'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [
+    index('idx_corr_txn').on(table.transactionId, table.createdAt),
+    index('idx_corr_status').on(table.status, table.createdAt),
+  ]
+);

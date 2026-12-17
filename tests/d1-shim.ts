@@ -160,4 +160,24 @@ CREATE TABLE audit_logs (
   after_json TEXT,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE correction_requests (
+  id TEXT PRIMARY KEY NOT NULL,
+  transaction_id TEXT NOT NULL REFERENCES transactions(id),
+  requested_by TEXT NOT NULL REFERENCES users(id),
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  orig_amount_paise INTEGER NOT NULL,
+  new_amount_paise INTEGER,
+  orig_type TEXT NOT NULL,
+  new_type TEXT,
+  orig_site_id TEXT NOT NULL,
+  new_site_id TEXT,
+  orig_mode TEXT NOT NULL,
+  new_mode TEXT,
+  reviewed_by TEXT REFERENCES users(id),
+  reviewed_at INTEGER,
+  review_note TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX idx_corr_one_pending ON correction_requests(transaction_id) WHERE status = 'pending';
 `;

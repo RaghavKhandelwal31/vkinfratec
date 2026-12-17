@@ -1,15 +1,18 @@
 import { Hono } from 'hono';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import type { AppEnv, AppDatabase } from '../../types';
 import {
   categories,
+  correctionRequests,
   heads,
   sites,
   supervisorSites,
   transactions,
+  users,
 } from '../../db/schema';
 import {
   CancelTransactionSchema,
+  CreateCorrectionRequestSchema,
   CreateTransactionSchema,
   UpdateTransactionSchema,
 } from '../../../shared/schemas';
@@ -438,6 +441,170 @@ ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
 
 ledgerRoutes.delete('/transactions/:id/receipt', (c) => {
   return c.json({ error: 'Receipt photos cannot be removed' }, 403);
+});
+
+ledgerRoutes.post('/transactions/:id/correction-requests', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateCorrectionRequestSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid correction request' }, 400);
+  }
+
+  const rows = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
+  const existing = rows[0];
+  if (!existing) return c.json({ error: 'Transaction not found' }, 404);
+  if (existing.cancelledAt) {
+    return c.json({ error: 'Cancelled entries cannot be modified' }, 409);
+  }
+  if (user.role === 'supervisor' && existing.supervisorId !== user.id) {
+    return c.json({ error: 'Cannot request changes on another supervisor entry' }, 403);
+  }
+
+  const input = parsed.data;
+  const newAmount =
+    input.amountPaise !== undefined && input.amountPaise !== existing.amountPaise
+      ? input.amountPaise
+      : null;
+  const newType = input.type !== undefined && input.type !== existing.type ? input.type : null;
+  const newSiteId =
+    input.siteId !== undefined && input.siteId !== existing.siteId ? input.siteId : null;
+  const newMode = input.mode !== undefined && input.mode !== existing.mode ? input.mode : null;
+
+  if (newAmount === null && newType === null && newSiteId === null && newMode === null) {
+    return c.json(
+      { error: 'Specify at least one change to amount, type, site, or payment mode' },
+      400
+    );
+  }
+
+  if (newSiteId) {
+    const allowedIds = await getAllowedSiteIds(db, user.id, user.role);
+    if (allowedIds !== null && !allowedIds.includes(newSiteId)) {
+      return c.json({ error: 'You are not assigned to the requested site' }, 403);
+    }
+    const siteCheck = await db
+      .select({ id: sites.id })
+      .from(sites)
+      .where(and(eq(sites.id, newSiteId), eq(sites.isActive, true)))
+      .limit(1);
+    if (!siteCheck[0]) {
+      return c.json({ error: 'Requested site is inactive or missing' }, 400);
+    }
+  }
+
+  const existingPending = await db
+    .select({ id: correctionRequests.id })
+    .from(correctionRequests)
+    .where(and(eq(correctionRequests.transactionId, id), eq(correctionRequests.status, 'pending')))
+    .limit(1);
+  if (existingPending[0]) {
+    return c.json({ error: 'An open correction request already exists for this entry' }, 409);
+  }
+
+  const reqId = `cr_${crypto.randomUUID()}`;
+  const now = Date.now();
+  const record = {
+    id: reqId,
+    transactionId: id,
+    requestedBy: user.id,
+    reason: input.reason,
+    status: 'pending' as const,
+    origAmountPaise: existing.amountPaise,
+    newAmountPaise: newAmount,
+    origType: existing.type,
+    newType,
+    origSiteId: existing.siteId,
+    newSiteId,
+    origMode: existing.mode,
+    newMode,
+    reviewedBy: null,
+    reviewedAt: null,
+    reviewNote: null,
+    createdAt: now,
+  };
+
+  try {
+    await db.insert(correctionRequests).values(record);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('UNIQUE') || msg.includes('idx_corr_one_pending')) {
+      return c.json({ error: 'An open correction request already exists for this entry' }, 409);
+    }
+    throw err;
+  }
+
+  await recordAudit(db, {
+    entityType: 'correction_request',
+    entityId: reqId,
+    actorId: user.id,
+    action: 'create',
+    after: record,
+  });
+
+  return c.json({ request: record }, 201);
+});
+
+ledgerRoutes.get('/correction-requests', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const txnIdFilter = c.req.query('transactionId')?.trim() || '';
+  const statusFilter = c.req.query('status')?.trim() || '';
+
+  const conds = [];
+  if (user.role === 'supervisor') {
+    conds.push(eq(correctionRequests.requestedBy, user.id));
+  }
+  if (txnIdFilter) {
+    conds.push(eq(correctionRequests.transactionId, txnIdFilter));
+  }
+  if (statusFilter === 'pending' || statusFilter === 'approved' || statusFilter === 'rejected') {
+    conds.push(eq(correctionRequests.status, statusFilter));
+  }
+
+  const rows = await db
+    .select()
+    .from(correctionRequests)
+    .where(conds.length > 0 ? and(...conds) : undefined)
+    .orderBy(desc(correctionRequests.createdAt))
+    .limit(200);
+
+  if (rows.length === 0) {
+    return c.json({ requests: [] });
+  }
+
+  const [allUsers, allSites, allHeads] = await Promise.all([
+    db.select({ id: users.id, name: users.name }).from(users),
+    db.select({ id: sites.id, name: sites.name }).from(sites),
+    db.select({ id: heads.id, nameEn: heads.nameEn, nameHi: heads.nameHi }).from(heads),
+  ]);
+  const userNames = new Map(allUsers.map((u) => [u.id, u.name]));
+  const siteNames = new Map(allSites.map((s) => [s.id, s.name]));
+  const headMap = new Map(allHeads.map((h) => [h.id, h]));
+
+  const txnRows = await db
+    .select({ id: transactions.id, txnDate: transactions.txnDate, headId: transactions.headId })
+    .from(transactions);
+  const txnMap = new Map(txnRows.map((tx) => [tx.id, tx]));
+
+  const enriched = rows.map((r) => {
+    const tx = txnMap.get(r.transactionId);
+    const head = tx ? headMap.get(tx.headId) : undefined;
+    return {
+      ...r,
+      requesterName: userNames.get(r.requestedBy) ?? r.requestedBy,
+      reviewerName: r.reviewedBy ? (userNames.get(r.reviewedBy) ?? r.reviewedBy) : null,
+      origSiteName: siteNames.get(r.origSiteId) ?? r.origSiteId,
+      newSiteName: r.newSiteId ? (siteNames.get(r.newSiteId) ?? r.newSiteId) : null,
+      txnDate: tx?.txnDate ?? '',
+      headNameEn: head?.nameEn ?? '',
+      headNameHi: head?.nameHi ?? '',
+    };
+  });
+
+  return c.json({ requests: enriched });
 });
 
 ledgerRoutes.get('/transactions/:id/receipt', async (c) => {

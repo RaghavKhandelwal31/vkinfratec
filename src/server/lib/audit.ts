@@ -2,7 +2,18 @@ import type { AppDatabase } from '../types';
 import { auditLogs } from '../db/schema';
 
 export interface AuditEntry {
-  entityType: 'transaction' | 'user' | 'site' | 'category' | 'head';
+  entityType:
+    | 'transaction'
+    | 'user'
+    | 'site'
+    | 'category'
+    | 'head'
+    | 'correction_request'
+    | 'cash_handover'
+    | 'cash_count'
+    | 'cash_count_request'
+    | 'app_setting'
+    | 'transaction_review';
   entityId: string;
   actorId: string;
   action: string;

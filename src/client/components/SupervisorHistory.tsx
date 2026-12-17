@@ -11,6 +11,7 @@ import type { Dict, Lang } from '@shared/i18n';
 import { formatINR } from '@shared/money';
 import type {
   CategoryItem,
+  CorrectionRequestItem,
   HeadItem,
   SiteItem,
   TransactionItem,
@@ -20,6 +21,7 @@ import { compressReceiptImage } from '../lib/imageCompress';
 import type { OutboxEntry } from '../lib/offlineQueue';
 import { OutboxQueueSection } from './OutboxQueueSection';
 import { TransactionEditModal } from './TransactionEditModal';
+import { CorrectionRequestModal } from './CorrectionRequestModal';
 
 interface SupervisorHistoryProps {
   lang: Lang;
@@ -32,6 +34,7 @@ interface SupervisorHistoryProps {
   onClaimLegacy: (clientMutationId: string) => void;
   onDiscardOutbox: (clientMutationId: string) => void;
   data: TransactionsResponse | null;
+  correctionRequests: CorrectionRequestItem[];
   sites: SiteItem[];
   categories: CategoryItem[];
   heads: HeadItem[];
@@ -50,6 +53,7 @@ export function SupervisorHistory({
   onClaimLegacy,
   onDiscardOutbox,
   data,
+  correctionRequests,
   sites,
   categories,
   heads,
@@ -57,6 +61,7 @@ export function SupervisorHistory({
   onUpdated,
 }: SupervisorHistoryProps) {
   const [editing, setEditing] = useState<TransactionItem | null>(null);
+  const [requestingTx, setRequestingTx] = useState<TransactionItem | null>(null);
   const [photoUploadingId, setPhotoUploadingId] = useState<string | null>(null);
   const [photoErr, setPhotoErr] = useState('');
 
@@ -155,6 +160,8 @@ export function SupervisorHistory({
           data.transactions.map((tx) => {
             const isReceived = tx.type === 'received';
             const isCancelled = Boolean(tx.cancelledAt);
+            const txCorrections = correctionRequests.filter((r) => r.transactionId === tx.id);
+            const hasPendingCorrection = txCorrections.some((r) => r.status === 'pending');
             return (
               <article
                 key={tx.id}
@@ -253,22 +260,91 @@ export function SupervisorHistory({
                     ) : null}
                   </div>
 
-                  {isCancelled ? null : tx.canEdit ? (
-                    <button
-                      type="button"
-                      onClick={() => setEditing(tx)}
-                      className="min-h-10 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                      <span>{t.edit}</span>
-                    </button>
-                  ) : (
-                    <span className="text-xs text-slate-400 flex items-center gap-1">
-                      <Lock className="w-3.5 h-3.5" />
-                      {t.editWindowExpired}
-                    </span>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isCancelled ? null : tx.canEdit ? (
+                      <button
+                        type="button"
+                        onClick={() => setEditing(tx)}
+                        className="min-h-10 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>{t.edit}</span>
+                      </button>
+                    ) : (
+                      <span className="text-xs text-slate-400 flex items-center gap-1">
+                        <Lock className="w-3.5 h-3.5" />
+                        {t.editWindowExpired}
+                      </span>
+                    )}
+                    {isCancelled ? null : hasPendingCorrection ? (
+                      <span className="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-[11px] font-bold">
+                        {t.correctionPendingBadge}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setRequestingTx(tx)}
+                        className="min-h-10 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                      >
+                        {t.requestChange}
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {txCorrections.length > 0 ? (
+                  <div className="pt-1 space-y-1.5 border-t border-slate-100">
+                    {txCorrections.map((cr) => {
+                      const diffs: string[] = [];
+                      if (cr.newAmountPaise !== null) {
+                        diffs.push(`${formatINR(cr.origAmountPaise)} -> ${formatINR(cr.newAmountPaise)}`);
+                      }
+                      if (cr.newType !== null) {
+                        diffs.push(`${cr.origType.toUpperCase()} -> ${cr.newType.toUpperCase()}`);
+                      }
+                      if (cr.newSiteName !== null) {
+                        diffs.push(`${cr.origSiteName} -> ${cr.newSiteName}`);
+                      }
+                      if (cr.newMode !== null) {
+                        diffs.push(`${cr.origMode.toUpperCase()} -> ${cr.newMode.toUpperCase()}`);
+                      }
+                      return (
+                        <div
+                          key={cr.id}
+                          className="p-2 rounded-lg bg-[#F7F5F0] border border-[#E2DFD7] text-xs space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 font-bold">
+                            <span>{diffs.join(' • ')}</span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] ${
+                                cr.status === 'approved'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : cr.status === 'rejected'
+                                    ? 'bg-red-100 text-red-800'
+                                    : 'bg-amber-100 text-amber-900'
+                              }`}
+                            >
+                              {cr.status === 'approved'
+                                ? t.correctionApprovedBadge
+                                : cr.status === 'rejected'
+                                  ? t.correctionRejectedBadge
+                                  : t.correctionPendingBadge}
+                            </span>
+                          </div>
+                          <div className="text-slate-600">
+                            {cr.reason} — {cr.requesterName} ({new Date(cr.createdAt).toLocaleString('en-IN')})
+                          </div>
+                          {cr.reviewerName && cr.reviewedAt ? (
+                            <div className="text-slate-500">
+                              {cr.reviewerName} ({new Date(cr.reviewedAt).toLocaleString('en-IN')})
+                              {cr.reviewNote ? ` • ${cr.reviewNote}` : ''}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </article>
             );
           })
@@ -285,6 +361,15 @@ export function SupervisorHistory({
         heads={heads}
         onClose={() => setEditing(null)}
         onSaved={onUpdated}
+      />
+
+      <CorrectionRequestModal
+        transaction={requestingTx}
+        lang={lang}
+        t={t}
+        sites={sites}
+        onClose={() => setRequestingTx(null)}
+        onSubmitted={onUpdated}
       />
     </div>
   );
