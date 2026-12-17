@@ -485,44 +485,68 @@ ledgerRoutes.post('/transactions/:id/cancel', async (c) => {
     updatedAt: now,
   };
 
-  await db
-    .update(transactions)
-    .set({
-      cancelledAt: updated.cancelledAt,
-      cancelledBy: updated.cancelledBy,
-      cancelReason: updated.cancelReason,
-      reviewStatus: 'unreviewed',
-      reviewedBy: null,
-      reviewedAt: null,
-      updatedAt: updated.updatedAt,
-    })
-    .where(eq(transactions.id, id));
+  const batchRes = await db.batch([
+    db
+      .update(transactions)
+      .set({
+        cancelledAt: updated.cancelledAt,
+        cancelledBy: updated.cancelledBy,
+        cancelReason: updated.cancelReason,
+        reviewStatus: 'unreviewed',
+        reviewedBy: null,
+        reviewedAt: null,
+        updatedAt: updated.updatedAt,
+      })
+      .where(eq(transactions.id, id)),
+    db.insert(transactionReviews).values({
+      id: `rev_${crypto.randomUUID()}`,
+      transactionId: id,
+      actorId: user.id,
+      actorRole: 'owner',
+      action: 'reopened',
+      note: `Cancelled: ${parsed.data.reason}`,
+      photoKey: null,
+      createdAt: now,
+    }),
+    db
+      .update(correctionRequests)
+      .set({
+        status: 'rejected',
+        reviewedBy: user.id,
+        reviewedAt: now,
+        reviewNote: `Closed: entry cancelled (${parsed.data.reason})`,
+      })
+      .where(and(eq(correctionRequests.transactionId, id), eq(correctionRequests.status, 'pending')))
+      .returning(),
+  ]);
 
-  await db.insert(transactionReviews).values({
-    id: `rev_${crypto.randomUUID()}`,
-    transactionId: id,
-    actorId: user.id,
-    actorRole: 'owner',
-    action: 'reopened',
-    note: `Cancelled: ${parsed.data.reason}`,
-    photoKey: null,
-    createdAt: now,
-  });
+  const closedCorrections = batchRes[2];
 
   if (existing.type === 'paid') {
     await refreshDailyHeadFlags(db, existing.supervisorId, existing.headId, existing.txnDate);
   }
 
-  await recordAudit(db, {
-    entityType: 'transaction',
-    entityId: id,
-    actorId: user.id,
-    action: 'cancel',
-    before: existing,
-    after: updated,
-  });
+  await Promise.all([
+    recordAudit(db, {
+      entityType: 'transaction',
+      entityId: id,
+      actorId: user.id,
+      action: 'cancel',
+      before: existing,
+      after: updated,
+    }),
+    ...closedCorrections.map((cr) =>
+      recordAudit(db, {
+        entityType: 'correction_request',
+        entityId: cr.id,
+        actorId: user.id,
+        action: 'close_on_cancel',
+        after: cr,
+      })
+    ),
+  ]);
 
-  return c.json({ ok: true, transaction: updated });
+  return c.json({ ok: true, transaction: updated, closedCorrectionsCount: closedCorrections.length });
 });
 
 ledgerRoutes.put('/transactions/:id/receipt', async (c) => {

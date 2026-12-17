@@ -3737,4 +3737,74 @@ describe('API integration', () => {
     );
     expect(okCount.status).toBe(201);
   });
+
+  it('cancelling an entry closes its open correction request', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const today = new Date().toISOString().slice(0, 10);
+
+    const txRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 120000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Entry to cancel',
+        }),
+      },
+      env
+    );
+    expect(txRes.status).toBe(201);
+    const tx = ((await txRes.json()) as { transaction: { id: string } }).transaction;
+
+    const crRes = await app.request(
+      `/api/ledger/transactions/${tx.id}/correction-requests`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ amountPaise: 140000, reason: 'Wrong amount' }),
+      },
+      env
+    );
+    expect(crRes.status).toBe(201);
+    const cr = ((await crRes.json()) as { request: { id: string } }).request;
+
+    const sumBefore = await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as { pending: { correctionRequestsCount: number } };
+    expect(sumBefore.pending.correctionRequestsCount).toBe(1);
+
+    const cancelRes = await app.request(
+      `/api/ledger/transactions/${tx.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Duplicate voucher' }),
+      },
+      env
+    );
+    expect(cancelRes.status).toBe(200);
+
+    const crAfter = await db
+      .prepare('SELECT status, reviewed_by, review_note FROM correction_requests WHERE id = ?')
+      .bind(cr.id)
+      .first<{ status: string; reviewed_by: string | null; review_note: string | null }>();
+    expect(crAfter?.status).toBe('rejected');
+    expect(crAfter?.reviewed_by).toBe(TEST_OWNER.id);
+    expect(crAfter?.review_note).toContain('Duplicate voucher');
+
+    const sumAfter = await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as { pending: { correctionRequestsCount: number } };
+    expect(sumAfter.pending.correctionRequestsCount).toBe(0);
+  });
 });
