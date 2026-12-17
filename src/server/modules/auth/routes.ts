@@ -1,11 +1,17 @@
 import { Hono } from 'hono';
-import { deleteCookie, setCookie } from 'hono/cookie';
+import { deleteCookie } from 'hono/cookie';
 import { and, eq, isNull, lte, or, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import { LoginSchema } from '../../../shared/schemas';
 import { users } from '../../db/schema';
 import { signSessionToken, verifyPin } from '../../lib/crypto';
-import { getSessionSecret, requireAuth, SESSION_COOKIE_NAME } from '../../middleware/auth';
+import {
+  getSessionSecret,
+  isHttpsRequest,
+  requireAuth,
+  SESSION_COOKIE_NAME,
+  setSessionCookie,
+} from '../../middleware/auth';
 
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCK_15M_MS = 15 * 60 * 1000;
@@ -118,14 +124,7 @@ authRoutes.post('/login', async (c) => {
     secret
   );
 
-  const isHttps = new URL(c.req.url).protocol === 'https:';
-  setCookie(c, SESSION_COOKIE_NAME, token, {
-    httpOnly: true,
-    sameSite: 'Lax',
-    secure: isHttps,
-    path: '/',
-    maxAge: 60 * 60 * 24 * 14,
-  });
+  setSessionCookie(c, token);
 
   return c.json({
     user: {
@@ -138,7 +137,12 @@ authRoutes.post('/login', async (c) => {
 });
 
 authRoutes.post('/logout', (c) => {
-  deleteCookie(c, SESSION_COOKIE_NAME, { path: '/' });
+  deleteCookie(c, SESSION_COOKIE_NAME, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: isHttpsRequest(c),
+  });
   return c.json({ ok: true });
 });
 

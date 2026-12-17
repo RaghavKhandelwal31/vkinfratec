@@ -1,7 +1,7 @@
 import type { UserRole } from '../../shared/schemas';
 
 const PBKDF2_ITERATIONS = 100_000;
-const SESSION_TTL_SECONDS = 60 * 60 * 24 * 14; // 14 days
+export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 400; // 400 days (browser cookie cap)
 
 export interface SessionTokenPayload {
   sub: string;

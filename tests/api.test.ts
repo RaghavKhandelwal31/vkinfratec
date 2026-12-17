@@ -59,7 +59,7 @@ describe('crypto helpers', () => {
     expect(await verifyPin('0000', salt, hash)).toBe(false);
   });
 
-  it('signs and verifies HMAC session tokens with expiry', async () => {
+  it('signs and verifies HMAC session tokens with 400-day expiry', async () => {
     const secret = 'test-secret-at-least-32-chars-long!';
     const token = await signSessionToken(
       { sub: 'u1', name: 'Ramesh', phone: '9876543210', role: 'supervisor' },
@@ -67,8 +67,10 @@ describe('crypto helpers', () => {
       1000
     );
     expect(await verifySessionToken(token, secret, 1010)).toMatchObject({ sub: 'u1' });
+    // Still valid after 15 days (400-day TTL)
+    expect(await verifySessionToken(token, secret, 1000 + 60 * 60 * 24 * 15)).toMatchObject({ sub: 'u1' });
     expect(await verifySessionToken(token, 'wrong-secret-32-chars-long-1234', 1010)).toBeNull();
-    expect(await verifySessionToken(token, secret, 1000 + 60 * 60 * 24 * 15)).toBeNull();
+    expect(await verifySessionToken(token, secret, 1000 + 60 * 60 * 24 * 401)).toBeNull();
   });
 });
 
@@ -1444,5 +1446,110 @@ describe('API integration', () => {
     );
     const bootJson2 = (await bootAfterEnable.json()) as { sites: Array<{ id: string }> };
     expect(bootJson2.sites.map((s) => s.id).sort()).toEqual([TEST_SITE.id, s2, s3, s4].sort());
+  });
+
+  it('issues 400-day HttpOnly Secure SameSite cookie, upgrades legacy tokens, renews on use, and still revokes on PIN reset or disable (Task 2)', async () => {
+    await seedTestFixtures(db);
+
+    // 1. Login on HTTPS origin sets 400-day HttpOnly, Secure, SameSite=Lax cookie
+    const loginRes = await app.request(
+      'https://vkinfratec.com/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: TEST_SUPERVISOR.phone, pin: TEST_SUPERVISOR.pin }),
+      },
+      env
+    );
+    expect(loginRes.status).toBe(200);
+    const loginCookieHeader = loginRes.headers.get('set-cookie') ?? '';
+    expect(loginCookieHeader).toContain('HttpOnly');
+    expect(loginCookieHeader).toContain('Secure');
+    expect(loginCookieHeader).toContain('SameSite=Lax');
+    expect(loginCookieHeader).toContain('Max-Age=34560000');
+
+    // 2. Legacy token without sv (simulating old 14-day session signed before deploy) upgrades on use
+    const legacyToken = await signSessionToken(
+      {
+        sub: TEST_SUPERVISOR.id,
+        name: TEST_SUPERVISOR.name,
+        phone: TEST_SUPERVISOR.phone,
+        role: 'supervisor',
+      },
+      env.SESSION_SECRET!,
+      Math.floor(Date.now() / 1000) - 60 * 60 * 24 * 5 // issued 5 days ago
+    );
+
+    const sessionRes = await app.request(
+      'https://vkinfratec.com/api/auth/session',
+      { headers: { Cookie: `vk_session=${legacyToken}` } },
+      env
+    );
+    expect(sessionRes.status).toBe(200);
+    const upgradedSetCookie = sessionRes.headers.get('set-cookie') ?? '';
+    expect(upgradedSetCookie).toContain('Max-Age=34560000');
+    expect(upgradedSetCookie).toContain('HttpOnly');
+    expect(upgradedSetCookie).toContain('Secure');
+    expect(upgradedSetCookie).toContain('SameSite=Lax');
+
+    const upgradedToken = upgradedSetCookie.split(';')[0]!.replace(/^vk_session=/, '');
+    const verifiedUpgraded = await verifySessionToken(upgradedToken, env.SESSION_SECRET!);
+    expect(verifiedUpgraded?.sv).toBe(0);
+
+    // 3. Subsequent API call renews cookie on use
+    const bootRes = await app.request(
+      'https://vkinfratec.com/api/ledger/bootstrap',
+      { headers: { Cookie: `vk_session=${upgradedToken}` } },
+      env
+    );
+    expect(bootRes.status).toBe(200);
+    const renewedSetCookie = bootRes.headers.get('set-cookie') ?? '';
+    expect(renewedSetCookie).toContain('Max-Age=34560000');
+
+    // 4. Sign out deletes cookie and does not renew
+    const logoutRes = await app.request(
+      'https://vkinfratec.com/api/auth/logout',
+      { method: 'POST', headers: { Cookie: `vk_session=${upgradedToken}` } },
+      env
+    );
+    expect(logoutRes.status).toBe(200);
+    const logoutCookieHeader = logoutRes.headers.get('set-cookie') ?? '';
+    expect(logoutCookieHeader).toContain('Max-Age=0');
+    expect(logoutCookieHeader).not.toContain('Max-Age=34560000');
+
+    // 5. PIN reset and disabling still sign out the 400-day session
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}/reset-pin`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ pin: '2468' }),
+      },
+      env
+    );
+    const afterReset = await app.request(
+      'https://vkinfratec.com/api/ledger/bootstrap',
+      { headers: { Cookie: `vk_session=${upgradedToken}` } },
+      env
+    );
+    expect(afterReset.status).toBe(401);
+
+    const supNewCookie = await loginCookie(TEST_SUPERVISOR.phone, '2468');
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ isActive: false }),
+      },
+      env
+    );
+    const afterDisable = await app.request(
+      'https://vkinfratec.com/api/ledger/bootstrap',
+      { headers: { Cookie: supNewCookie } },
+      env
+    );
+    expect(afterDisable.status).toBe(401);
   });
 });

@@ -1,11 +1,30 @@
 import type { Context, Next } from 'hono';
-import { getCookie } from 'hono/cookie';
+import { getCookie, setCookie } from 'hono/cookie';
 import { eq } from 'drizzle-orm';
 import type { AppEnv, EnvBindings } from '../types';
 import { users } from '../db/schema';
-import { verifySessionToken } from '../lib/crypto';
+import { SESSION_TTL_SECONDS, signSessionToken, verifySessionToken } from '../lib/crypto';
 
 export const SESSION_COOKIE_NAME = 'vk_session';
+
+export function isHttpsRequest(c: Context<AppEnv>): boolean {
+  try {
+    if (new URL(c.req.url).protocol === 'https:') return true;
+  } catch {
+    // ignore invalid URL
+  }
+  return c.req.header('x-forwarded-proto')?.toLowerCase() === 'https';
+}
+
+export function setSessionCookie(c: Context<AppEnv>, token: string): void {
+  setCookie(c, SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure: isHttpsRequest(c),
+    path: '/',
+    maxAge: SESSION_TTL_SECONDS,
+  });
+}
 
 export function getSessionSecret(env: EnvBindings): string {
   const secret = env.SESSION_SECRET?.trim();
@@ -45,6 +64,19 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             phone: found.phone,
             role: found.role,
           });
+          if (c.req.path !== '/api/auth/logout' && c.req.path !== '/api/auth/login') {
+            const renewedToken = await signSessionToken(
+              {
+                sub: found.id,
+                name: found.name,
+                phone: found.phone,
+                role: found.role,
+                sv: found.sessionVersion,
+              },
+              secret
+            );
+            setSessionCookie(c, renewedToken);
+          }
         }
       }
     } catch {
