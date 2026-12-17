@@ -1,18 +1,33 @@
-import type { CreateTransactionInput } from '@shared/schemas';
-import { ApiError, apiJson, type BootstrapPayload } from './api';
+import { apiJson, type BootstrapPayload } from './api';
+import {
+  assignEntryToUser,
+  createSyncCoordinator,
+  executeOutboxFlush,
+  type FlushResult,
+  type OutboxEntry,
+  SubmissionStageError,
+} from './outboxRules';
+
+export {
+  applySubmitFailureToEntry,
+  assignEntryToUser,
+  classifyOutboxError,
+  getDiscardConfirmMessage,
+  partitionOutboxForUser,
+  performLogoutCleanup,
+  resolveBootstrapOutcome,
+  SignedOutError,
+  SubmissionStageError,
+  type ErrorDisposition,
+  type FlushResult,
+  type OutboxEntry,
+  type OutboxStatus,
+  type RejectionScope,
+} from './outboxRules';
 
 const DB_NAME = 'vk-ledger-offline';
 const STORE_OUTBOX = 'outbox';
 const BOOTSTRAP_CACHE_KEY = 'vk_bootstrap_cache_v1';
-
-export interface OutboxEntry {
-  clientMutationId: string;
-  payload: CreateTransactionInput;
-  receiptBlob?: Blob;
-  receiptContentType?: string;
-  createdAt: number;
-  lastError?: string;
-}
 
 function openOfflineDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -63,6 +78,17 @@ export async function removeOutbox(clientMutationId: string): Promise<void> {
   db.close();
 }
 
+export async function claimLegacyOutboxEntry(
+  clientMutationId: string,
+  userId: string
+): Promise<boolean> {
+  const items = await listOutbox();
+  const found = items.find((item) => item.clientMutationId === clientMutationId && !item.userId);
+  if (!found) return false;
+  await enqueueOutbox(assignEntryToUser(found, userId));
+  return true;
+}
+
 export function saveBootstrapCache(data: BootstrapPayload): void {
   try {
     localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(data));
@@ -90,54 +116,55 @@ export function clearBootstrapCache(): void {
 
 /**
  * Uploads one transaction (step 1: JSON with idempotency key, step 2: receipt photo).
+ * Distinguishes step-2 photo failures so the UI knows the ledger entry itself is already saved.
  */
-export async function submitTransactionToServer(entry: OutboxEntry): Promise<string> {
+export async function submitTransactionToServer(
+  entry: OutboxEntry
+): Promise<{ transactionId: string }> {
   const res = await apiJson<{ transaction: { id: string } }>('/api/ledger/transactions', {
     method: 'POST',
     body: JSON.stringify(entry.payload),
   });
 
   if (entry.receiptBlob) {
-    const uploadRes = await fetch(`/api/ledger/transactions/${res.transaction.id}/receipt`, {
-      method: 'PUT',
-      credentials: 'include',
-      headers: {
-        'Content-Type': entry.receiptContentType || 'image/jpeg',
-      },
-      body: entry.receiptBlob,
-    });
+    let uploadRes: Response;
+    try {
+      uploadRes = await fetch(`/api/ledger/transactions/${res.transaction.id}/receipt`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: {
+          'Content-Type': entry.receiptContentType || 'image/jpeg',
+        },
+        body: entry.receiptBlob,
+      });
+    } catch (err) {
+      throw new SubmissionStageError(err instanceof Error ? err.message : 'Receipt upload failed', {
+        entrySavedOnServer: true,
+        serverTransactionId: res.transaction.id,
+      });
+    }
     if (!uploadRes.ok) {
       const errData = (await uploadRes.json().catch(() => ({}))) as { error?: string };
-      throw new ApiError(errData.error ?? 'Receipt upload failed', uploadRes.status);
+      throw new SubmissionStageError(errData.error ?? 'Receipt upload failed', {
+        status: uploadRes.status,
+        entrySavedOnServer: true,
+        serverTransactionId: res.transaction.id,
+      });
     }
   }
 
-  return res.transaction.id;
+  return { transactionId: res.transaction.id };
 }
 
-export async function flushOutbox(): Promise<{ synced: number; failed: number; authError: boolean }> {
-  const items = await listOutbox();
-  let synced = 0;
-  let failed = 0;
-  let authError = false;
+const syncCoordinator = createSyncCoordinator((userId) =>
+  executeOutboxFlush(userId, {
+    list: listOutbox,
+    put: enqueueOutbox,
+    remove: removeOutbox,
+    submit: submitTransactionToServer,
+  })
+);
 
-  for (const item of items) {
-    try {
-      await submitTransactionToServer(item);
-      await removeOutbox(item.clientMutationId);
-      synced += 1;
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        authError = true;
-        break;
-      }
-      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
-        // Validation error won't succeed on retry; record error and keep for inspection
-        await enqueueOutbox({ ...item, lastError: err.message });
-      }
-      failed += 1;
-    }
-  }
-
-  return { synced, failed, authError };
+export function flushOutbox(userId: string): Promise<FlushResult> {
+  return syncCoordinator.run(userId);
 }

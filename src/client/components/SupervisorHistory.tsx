@@ -2,11 +2,9 @@ import { useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
-  Clock,
   FileImage,
   Lock,
   Pencil,
-  RefreshCw,
 } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
 import { formatINR } from '@shared/money';
@@ -18,14 +16,18 @@ import type {
   TransactionsResponse,
 } from '../lib/api';
 import type { OutboxEntry } from '../lib/offlineQueue';
+import { OutboxQueueSection } from './OutboxQueueSection';
 import { TransactionEditModal } from './TransactionEditModal';
 
 interface SupervisorHistoryProps {
   lang: Lang;
   t: Dict;
+  currentUserId: string;
   outbox: OutboxEntry[];
   syncing: boolean;
   onSyncNow: () => void;
+  onClaimLegacy: (clientMutationId: string) => void;
+  onDiscardOutbox: (clientMutationId: string) => void;
   data: TransactionsResponse | null;
   sites: SiteItem[];
   categories: CategoryItem[];
@@ -37,9 +39,12 @@ interface SupervisorHistoryProps {
 export function SupervisorHistory({
   lang,
   t,
+  currentUserId,
   outbox,
   syncing,
   onSyncNow,
+  onClaimLegacy,
+  onDiscardOutbox,
   data,
   sites,
   categories,
@@ -50,8 +55,6 @@ export function SupervisorHistory({
   const [editing, setEditing] = useState<TransactionItem | null>(null);
 
   const summary = data?.summary ?? { receivedPaise: 0, paidPaise: 0, balancePaise: 0, count: 0 };
-  const siteMap = new Map(sites.map((s) => [s.id, s.name]));
-  const headMap = new Map(heads.map((h) => [h.id, lang === 'hi' ? h.nameHi : h.nameEn]));
 
   return (
     <div className="space-y-4 pb-10">
@@ -80,56 +83,18 @@ export function SupervisorHistory({
       </div>
 
       {/* Offline Outbox Queue */}
-      {outbox.length > 0 ? (
-        <section className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-amber-950 font-bold text-sm">
-              <Clock className="w-4 h-4" />
-              <span>
-                {outbox.length} {t.syncPending}
-              </span>
-            </div>
-            <button
-              type="button"
-              disabled={syncing}
-              onClick={onSyncNow}
-              className="min-h-10 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-              <span>{syncing ? t.syncing : t.syncNow}</span>
-            </button>
-          </div>
-          <div className="space-y-2">
-            {outbox.map((item) => (
-              <div
-                key={item.clientMutationId}
-                className="bg-white rounded-xl p-3 border border-amber-200 flex items-center justify-between gap-2 text-sm"
-              >
-                <div className="min-w-0">
-                  <div className="font-bold text-slate-900 truncate">
-                    {headMap.get(item.payload.headId) ?? 'Entry'} •{' '}
-                    {siteMap.get(item.payload.siteId) ?? ''}
-                  </div>
-                  <div className="text-xs text-slate-600 truncate">
-                    {item.payload.txnDate} {item.payload.details ? `• ${item.payload.details}` : ''}
-                  </div>
-                  {item.lastError ? (
-                    <div className="text-xs text-red-700 font-medium mt-0.5">{item.lastError}</div>
-                  ) : null}
-                </div>
-                <div
-                  className={`font-mono-num font-bold shrink-0 ${
-                    item.payload.type === 'received' ? 'text-[#047857]' : 'text-[#B91C1C]'
-                  }`}
-                >
-                  {item.payload.type === 'received' ? '+' : '-'}
-                  {formatINR(item.payload.amountPaise)}
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
+      <OutboxQueueSection
+        lang={lang}
+        t={t}
+        currentUserId={currentUserId}
+        entries={outbox}
+        syncing={syncing}
+        sites={sites}
+        heads={heads}
+        onSyncNow={onSyncNow}
+        onClaimLegacy={onClaimLegacy}
+        onDiscard={onDiscardOutbox}
+      />
 
       {/* Synced Transactions */}
       <section className="space-y-2.5">

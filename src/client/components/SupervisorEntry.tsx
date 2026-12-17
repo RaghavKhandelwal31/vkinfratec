@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
@@ -32,15 +33,23 @@ import { formatINR, rupeesToPaise, todayIST } from '@shared/money';
 import type { CreateTransactionInput, PaymentMode, TxnType } from '@shared/schemas';
 import type { CategoryItem, HeadItem, SiteItem } from '../lib/api';
 import { compressReceiptImage } from '../lib/imageCompress';
-import { enqueueOutbox, removeOutbox, submitTransactionToServer } from '../lib/offlineQueue';
+import {
+  applySubmitFailureToEntry,
+  enqueueOutbox,
+  removeOutbox,
+  submitTransactionToServer,
+  type OutboxEntry,
+} from '../lib/offlineQueue';
 
 interface SupervisorEntryProps {
   lang: Lang;
   t: Dict;
+  currentUserId: string;
   sites: SiteItem[];
   categories: CategoryItem[];
   heads: HeadItem[];
-  onSaved: (mode: 'online' | 'offline') => void;
+  onSaved: (mode: 'online' | 'offline' | 'rejected' | 'partial') => void;
+  onAuthExpired?: () => void;
 }
 
 const MODE_OPTIONS: Array<{ value: PaymentMode; Icon: typeof Banknote }> = [
@@ -70,10 +79,12 @@ const HEAD_ICON_MAP = new Map<string, LucideIcon>([
 export function SupervisorEntry({
   lang,
   t,
+  currentUserId,
   sites,
   categories,
   heads,
   onSaved,
+  onAuthExpired,
 }: SupervisorEntryProps) {
   const [txnDate, setTxnDate] = useState(() => todayIST());
   const [siteId, setSiteId] = useState(() => sites[0]?.id ?? '');
@@ -88,7 +99,7 @@ export function SupervisorEntry({
   const [confirmType, setConfirmType] = useState<TxnType | null>(null);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [banner, setBanner] = useState<{ kind: 'online' | 'offline'; text: string } | null>(null);
+  const [banner, setBanner] = useState<{ kind: 'online' | 'offline' | 'rejected'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -167,25 +178,53 @@ export function SupervisorEntry({
       details: details.trim(),
     };
 
-    const outboxEntry = {
+    const outboxEntry: OutboxEntry = {
       clientMutationId: payload.clientMutationId,
+      userId: currentUserId,
       payload,
       receiptBlob: photoFile?.blob,
       receiptContentType: photoFile?.contentType,
       createdAt: Date.now(),
+      status: 'pending',
     };
 
     // Always persist to IndexedDB first so flaky networks never lose data
     await enqueueOutbox(outboxEntry);
 
-    let savedMode: 'online' | 'offline' = 'offline';
+    let savedMode: 'online' | 'offline' | 'rejected' | 'partial' = 'offline';
+    let bannerKind: 'online' | 'offline' | 'rejected' = 'offline';
+    let bannerText: string = t.savedOffline;
+
     if (navigator.onLine) {
       try {
         await submitTransactionToServer(outboxEntry);
         await removeOutbox(outboxEntry.clientMutationId);
         savedMode = 'online';
-      } catch {
-        savedMode = 'offline';
+        bannerKind = 'online';
+        bannerText = t.savedOnline;
+      } catch (err) {
+        const outcome = applySubmitFailureToEntry(outboxEntry, err);
+        await enqueueOutbox(outcome.updatedEntry);
+
+        if (outcome.disposition === 'auth') {
+          savedMode = 'offline';
+          bannerKind = 'rejected';
+          bannerText = t.sessionExpiredKeptOffline;
+          onAuthExpired?.();
+        } else if (outcome.disposition === 'rejected') {
+          savedMode = outcome.updatedEntry.entrySavedOnServer ? 'partial' : 'rejected';
+          bannerKind = 'rejected';
+          bannerText =
+            outcome.rejectionScope === 'receipt'
+              ? `${t.entrySavedPhotoRejectedPrefix}: ${outcome.message}`
+              : `${t.entryRejectedPrefix}: ${outcome.message}`;
+        } else {
+          savedMode = outcome.updatedEntry.entrySavedOnServer ? 'partial' : 'offline';
+          bannerKind = 'offline';
+          bannerText = outcome.updatedEntry.entrySavedOnServer
+            ? t.entrySavedPhotoPending
+            : t.savedOffline;
+        }
       }
     }
 
@@ -199,8 +238,8 @@ export function SupervisorEntry({
     if (fileInputRef.current) fileInputRef.current.value = '';
 
     setBanner({
-      kind: savedMode,
-      text: savedMode === 'online' ? t.savedOnline : t.savedOffline,
+      kind: bannerKind,
+      text: bannerText,
     });
     setSaving(false);
     onSaved(savedMode);
@@ -212,14 +251,20 @@ export function SupervisorEntry({
     <div className="pb-32 space-y-4">
       {banner ? (
         <div
-          role="status"
+          role={banner.kind === 'rejected' ? 'alert' : 'status'}
           className={`p-3.5 rounded-xl border-2 font-semibold text-sm flex items-center gap-2.5 ${
             banner.kind === 'online'
               ? 'bg-emerald-50 border-emerald-400 text-emerald-900'
-              : 'bg-amber-50 border-amber-400 text-amber-900'
+              : banner.kind === 'rejected'
+                ? 'bg-red-50 border-red-400 text-red-950'
+                : 'bg-amber-50 border-amber-400 text-amber-900'
           }`}
         >
-          <Check className="w-5 h-5 shrink-0" />
+          {banner.kind === 'rejected' ? (
+            <AlertTriangle className="w-5 h-5 shrink-0" />
+          ) : (
+            <Check className="w-5 h-5 shrink-0" />
+          )}
           <span>{banner.text}</span>
         </div>
       ) : null}

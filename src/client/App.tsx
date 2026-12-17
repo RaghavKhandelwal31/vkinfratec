@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { STRINGS, type Lang } from '@shared/i18n';
 import {
+  ApiError,
   apiJson,
   type AdminOverview,
   type ApiUser,
@@ -18,16 +19,23 @@ import {
   type TransactionsResponse,
 } from './lib/api';
 import {
+  claimLegacyOutboxEntry,
   clearBootstrapCache,
   flushOutbox,
   listOutbox,
   loadBootstrapCache,
+  partitionOutboxForUser,
+  performLogoutCleanup,
+  removeOutbox,
+  resolveBootstrapOutcome,
   saveBootstrapCache,
+  SignedOutError,
   type OutboxEntry,
 } from './lib/offlineQueue';
 import { PinLogin } from './components/PinLogin';
 import { SupervisorEntry } from './components/SupervisorEntry';
 import { SupervisorHistory } from './components/SupervisorHistory';
+import { OutboxQueueSection } from './components/OutboxQueueSection';
 import { ReceiptModal } from './components/ReceiptModal';
 import { OwnerDashboard, type FilterState } from './components/OwnerDashboard';
 import { OwnerAdmin } from './components/OwnerAdmin';
@@ -46,6 +54,7 @@ export function App() {
   );
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [online, setOnline] = useState(() => navigator.onLine);
+  const [serverReachable, setServerReachable] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>('entry');
   const [outbox, setOutbox] = useState<OutboxEntry[]>([]);
   const [syncing, setSyncing] = useState(false);
@@ -66,6 +75,10 @@ export function App() {
   });
   const txnReqIdRef = useRef(0);
   const lastNonSearchFiltersRef = useRef('');
+  const bootstrapUserIdRef = useRef<string | null>(bootstrap?.user.id ?? null);
+  bootstrapUserIdRef.current = bootstrap?.user.id ?? null;
+  const filtersRef = useRef(filters);
+  filtersRef.current = filters;
 
   const toggleLang = () => {
     setLang((prev) => {
@@ -78,36 +91,6 @@ export function App() {
   const refreshOutbox = useCallback(async () => {
     const items = await listOutbox();
     setOutbox(items);
-  }, []);
-
-  const loadBootstrap = useCallback(async (skipSessionCheck = false) => {
-    try {
-      if (!skipSessionCheck) {
-        const sess = await apiJson<{ user: ApiUser | null }>('/api/auth/session');
-        if (!sess.user) {
-          clearBootstrapCache();
-          setBootstrap(null);
-          return null;
-        }
-      }
-      const data = await apiJson<BootstrapPayload>('/api/ledger/bootstrap');
-      setBootstrap(data);
-      saveBootstrapCache(data);
-      if (data.user.role === 'owner') {
-        setActiveTab((prev) => (prev === 'entry' ? 'audit' : prev));
-      }
-      return data;
-    } catch {
-      const cached = loadBootstrapCache();
-      if (!navigator.onLine && cached) {
-        setBootstrap(cached);
-        return cached;
-      }
-      setBootstrap(null);
-      return null;
-    } finally {
-      setCheckingAuth(false);
-    }
   }, []);
 
   const loadTransactions = useCallback(async (f: FilterState) => {
@@ -127,9 +110,15 @@ export function App() {
         `/api/ledger/transactions${params.toString() ? `?${params.toString()}` : ''}`
       );
       if (reqId === txnReqIdRef.current) {
+        setServerReachable(true);
         setLedgerData(res);
       }
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        performLogoutCleanup({ clearBootstrapCache });
+        setBootstrap(null);
+        return;
+      }
       if (reqId === txnReqIdRef.current) {
         setLedgerError(err instanceof Error ? err.message : 'Failed to load transactions');
       }
@@ -148,25 +137,86 @@ export function App() {
       const data = await apiJson<AdminOverview>('/api/admin/overview');
       setAdminOverview(data);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        performLogoutCleanup({ clearBootstrapCache });
+        setBootstrap(null);
+        return;
+      }
       setAdminError(err instanceof Error ? err.message : 'Failed to load admin overview');
     } finally {
       setAdminLoading(false);
     }
   }, []);
 
-  const runSync = useCallback(async () => {
-    if (!navigator.onLine || syncing) return;
-    setSyncing(true);
-    try {
-      const res = await flushOutbox();
-      await refreshOutbox();
-      if (res.synced > 0) {
-        await loadTransactions(filters);
+  const runSync = useCallback(
+    async (targetUserId?: string) => {
+      const uid = targetUserId ?? bootstrapUserIdRef.current;
+      if (!uid || !navigator.onLine) return;
+      setSyncing(true);
+      try {
+        const res = await flushOutbox(uid);
+        await refreshOutbox();
+        if (res.authError) {
+          performLogoutCleanup({ clearBootstrapCache });
+          setBootstrap(null);
+          return;
+        }
+        if (res.synced > 0) {
+          setServerReachable(true);
+          await loadTransactions(filtersRef.current);
+        }
+      } finally {
+        setSyncing(false);
       }
-    } finally {
-      setSyncing(false);
-    }
-  }, [filters, loadTransactions, refreshOutbox, syncing]);
+    },
+    [loadTransactions, refreshOutbox]
+  );
+
+  const loadBootstrap = useCallback(
+    async (skipSessionCheck = false) => {
+      try {
+        if (!skipSessionCheck) {
+          const sess = await apiJson<{ user: ApiUser | null }>('/api/auth/session', {
+            signal:
+              typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+                ? AbortSignal.timeout(5_000)
+                : undefined,
+          });
+          if (!sess.user) {
+            throw new SignedOutError();
+          }
+        }
+        const data = await apiJson<BootstrapPayload>('/api/ledger/bootstrap');
+        setServerReachable(true);
+        setBootstrap(data);
+        saveBootstrapCache(data);
+        if (data.user.role === 'owner') {
+          setActiveTab((prev) => (prev === 'entry' ? 'audit' : prev));
+        }
+        // App start (and fresh login) syncs pending entries for this user
+        void runSync(data.user.id);
+        return data;
+      } catch (err) {
+        const outcome = resolveBootstrapOutcome(err, loadBootstrapCache());
+        if (outcome.action === 'use-cache') {
+          setServerReachable(false);
+          setBootstrap(outcome.bootstrap);
+          if (outcome.bootstrap.user.role === 'owner') {
+            setActiveTab((prev) => (prev === 'entry' ? 'audit' : prev));
+          }
+          return outcome.bootstrap;
+        }
+        if (outcome.clearCache) {
+          clearBootstrapCache();
+        }
+        setBootstrap(null);
+        return null;
+      } finally {
+        setCheckingAuth(false);
+      }
+    },
+    [runSync]
+  );
 
   useEffect(() => {
     void loadBootstrap();
@@ -222,7 +272,7 @@ export function App() {
     const data = await loadBootstrap(true);
     if (data) {
       setActiveTab(data.user.role === 'owner' ? 'audit' : 'entry');
-      await runSync();
+      await runSync(data.user.id);
     }
   };
 
@@ -232,10 +282,22 @@ export function App() {
     } catch {
       // Ignore offline logout error
     }
-    clearBootstrapCache();
+    performLogoutCleanup({ clearBootstrapCache });
     setBootstrap(null);
     setLedgerData(null);
     setAdminOverview(null);
+  };
+
+  const handleClaimLegacy = async (clientMutationId: string) => {
+    if (!bootstrap?.user) return;
+    await claimLegacyOutboxEntry(clientMutationId, bootstrap.user.id);
+    await refreshOutbox();
+    await runSync(bootstrap.user.id);
+  };
+
+  const handleDiscardOutbox = async (clientMutationId: string) => {
+    await removeOutbox(clientMutationId);
+    await refreshOutbox();
   };
 
   if (checkingAuth && !bootstrap) {
@@ -258,6 +320,12 @@ export function App() {
   }
 
   const isOwner = bootstrap.user.role === 'owner';
+  const outboxParts = partitionOutboxForUser(outbox, bootstrap.user.id);
+  const visibleOutbox = [
+    ...outboxParts.pending,
+    ...outboxParts.rejected,
+    ...outboxParts.untaggedLegacy,
+  ];
   const supervisorsForFilter = adminOverview
     ? adminOverview.users
         .filter((u) => u.role === 'supervisor' || u.role === 'owner')
@@ -357,9 +425,9 @@ export function App() {
             >
               <ClipboardList className="w-4 h-4" />
               {t.tabHistory}
-              {outbox.length > 0 ? (
+              {visibleOutbox.length > 0 ? (
                 <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">
-                  {outbox.length}
+                  {visibleOutbox.length}
                 </span>
               ) : null}
             </button>
@@ -386,6 +454,10 @@ export function App() {
         <div className="bg-amber-100 border-b border-amber-300 text-amber-950 text-xs font-bold px-4 py-2 text-center">
           {t.offlineBanner}
         </div>
+      ) : !serverReachable ? (
+        <div className="bg-amber-100 border-b border-amber-300 text-amber-950 text-xs font-bold px-4 py-2 text-center">
+          {t.serverUnreachableBanner}
+        </div>
       ) : null}
 
       <main className={`mx-auto px-3 sm:px-5 pt-4 ${isOwner && activeTab !== 'entry' ? 'max-w-5xl' : 'max-w-xl'}`}>
@@ -393,15 +465,20 @@ export function App() {
           <SupervisorEntry
             lang={lang}
             t={t}
+            currentUserId={bootstrap.user.id}
             sites={bootstrap.sites}
             categories={bootstrap.categories}
             heads={bootstrap.heads}
             onSaved={(mode) => {
               void refreshOutbox();
-              if (mode === 'online') {
+              if (mode === 'online' || mode === 'partial') {
                 void loadTransactions(filters);
                 if (isOwner) void loadAdminOverview();
               }
+            }}
+            onAuthExpired={() => {
+              performLogoutCleanup({ clearBootstrapCache });
+              setBootstrap(null);
             }}
           />
         </div>
@@ -411,9 +488,12 @@ export function App() {
             <SupervisorHistory
               lang={lang}
               t={t}
-              outbox={outbox}
+              currentUserId={bootstrap.user.id}
+              outbox={visibleOutbox}
               syncing={syncing}
-              onSyncNow={() => void runSync()}
+              onSyncNow={() => void runSync(bootstrap.user.id)}
+              onClaimLegacy={(id) => void handleClaimLegacy(id)}
+              onDiscardOutbox={(id) => void handleDiscardOutbox(id)}
               data={ledgerData}
               sites={bootstrap.sites}
               categories={bootstrap.categories}
@@ -426,6 +506,22 @@ export function App() {
 
         {isOwner ? (
           <div className={activeTab === 'audit' ? '' : 'hidden'}>
+            {visibleOutbox.length > 0 ? (
+              <div className="mb-4">
+                <OutboxQueueSection
+                  lang={lang}
+                  t={t}
+                  currentUserId={bootstrap.user.id}
+                  entries={visibleOutbox}
+                  syncing={syncing}
+                  sites={bootstrap.sites}
+                  heads={bootstrap.heads}
+                  onSyncNow={() => void runSync(bootstrap.user.id)}
+                  onClaimLegacy={(id) => void handleClaimLegacy(id)}
+                  onDiscard={(id) => void handleDiscardOutbox(id)}
+                />
+              </div>
+            ) : null}
             <OwnerDashboard
               lang={lang}
               t={t}
