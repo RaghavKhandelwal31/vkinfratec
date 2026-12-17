@@ -17,10 +17,6 @@ export interface LedgerFilterActor {
   role: 'owner' | 'supervisor';
 }
 
-export function escapeLikePattern(term: string): string {
-  return term.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-}
-
 export function buildLedgerFilter(
   query: LedgerFilterInput,
   actor: LedgerFilterActor
@@ -45,13 +41,12 @@ export function buildLedgerFilter(
 
   const searchNeedle = query.q?.trim() ?? '';
   if (searchNeedle) {
-    const pattern = `%${escapeLikePattern(searchNeedle)}%`;
     const searchCond = or(
-      sql`${transactions.details} LIKE ${pattern} ESCAPE '\\'`,
-      sql`COALESCE(${heads.nameEn}, '') LIKE ${pattern} ESCAPE '\\'`,
-      sql`COALESCE(${heads.nameHi}, '') LIKE ${pattern} ESCAPE '\\'`,
-      sql`COALESCE(${sites.name}, '') LIKE ${pattern} ESCAPE '\\'`,
-      sql`COALESCE(${users.name}, '') LIKE ${pattern} ESCAPE '\\'`
+      sql`instr(lower(${transactions.details}), lower(${searchNeedle})) > 0`,
+      sql`instr(lower(COALESCE(${heads.nameEn}, '')), lower(${searchNeedle})) > 0`,
+      sql`instr(lower(COALESCE(${heads.nameHi}, '')), lower(${searchNeedle})) > 0`,
+      sql`instr(lower(COALESCE(${sites.name}, '')), lower(${searchNeedle})) > 0`,
+      sql`instr(lower(COALESCE(${users.name}, '')), lower(${searchNeedle})) > 0`
     );
     if (searchCond) conditions.push(searchCond);
   }

@@ -833,5 +833,72 @@ describe('API integration', () => {
       count: 10,
     });
     expect(undSearch.csvTotals).toEqual(undSearch.screen.summary);
+
+    // 4. Long searches (>50-byte Hindi and >60-char English) work without D1's LIKE limit on screen & CSV
+    const longHindiText = 'हाईवे निर्माण कार्य मशीनरी डीजल और मरम्मत भुगतान विवरण';
+    expect(Buffer.byteLength(longHindiText, 'utf8')).toBeGreaterThan(50);
+
+    const longEnglishText =
+      'Long_English_Search_Phrase_Exceeding_Sixty_Characters_With_100%_Match_Target';
+    expect(longEnglishText.length).toBeGreaterThan(60);
+
+    await stmt
+      .bind(
+        'txn_long_hi_1',
+        crypto.randomUUID(),
+        TEST_SUPERVISOR.id,
+        'site_1',
+        'paid',
+        12_500,
+        'cash',
+        '2026-12-21',
+        'cat_fuel',
+        'hd_diesel',
+        longHindiText,
+        1_700_000_400_000,
+        1_700_000_400_000
+      )
+      .run();
+
+    await stmt
+      .bind(
+        'txn_long_en_1',
+        crypto.randomUUID(),
+        TEST_SUPERVISOR.id,
+        'site_1',
+        'received',
+        45_000,
+        'upi',
+        '2026-12-22',
+        'cat_fuel',
+        'hd_petrol',
+        longEnglishText,
+        1_700_000_400_001,
+        1_700_000_400_001
+      )
+      .run();
+
+    const longHindiRes = await fetchScreenAndCsv(`q=${encodeURIComponent(longHindiText)}`);
+    expect(longHindiRes.screen.summary).toEqual({
+      receivedPaise: 0,
+      paidPaise: 12_500,
+      balancePaise: -12_500,
+      count: 1,
+    });
+    expect(longHindiRes.screen.transactions.map((t) => t.id)).toEqual(['txn_long_hi_1']);
+    expect(longHindiRes.csvTotals).toEqual(longHindiRes.screen.summary);
+
+    // Query with differing ASCII case to verify lower() case-insensitivity on >60-char search
+    const longEnglishRes = await fetchScreenAndCsv(
+      `q=${encodeURIComponent(longEnglishText.toLowerCase())}`
+    );
+    expect(longEnglishRes.screen.summary).toEqual({
+      receivedPaise: 45_000,
+      paidPaise: 0,
+      balancePaise: 45_000,
+      count: 1,
+    });
+    expect(longEnglishRes.screen.transactions.map((t) => t.id)).toEqual(['txn_long_en_1']);
+    expect(longEnglishRes.csvTotals).toEqual(longEnglishRes.screen.summary);
   });
 });
