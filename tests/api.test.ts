@@ -9,6 +9,7 @@ import {
   buildFirstOwnerInsertSql,
   buildWranglerD1Args,
   createOwnerRecord,
+  extractWranglerError,
   parseOwnerCliArgs,
 } from '../scripts/create-owner';
 
@@ -409,6 +410,12 @@ describe('API integration', () => {
 
     expect(buildWranglerD1Args('local', { file: '/tmp/o.sql' })).toContain('--local');
     expect(buildWranglerD1Args('remote', { file: '/tmp/o.sql' })).toContain('--remote');
+    expect(
+      extractWranglerError({
+        stdout: JSON.stringify({ error: { text: 'no such table: users: SQLITE_ERROR' } }),
+        stderr: '',
+      })
+    ).toContain('no such table: users');
 
     const chosenPin = '7391';
     const chosenPhone = '9811223344';

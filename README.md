@@ -12,6 +12,8 @@ Mobile-first daily cash/payment ledger for **VK Infratec**, built on a minimal-c
 
 ## Initial Setup & First Owner Account
 
+**Requirements:** Node.js **>= 22.19.0** (`npm run owner:create` uses Node's native TypeScript execution, enabled by default in Node `22.18.0+` / `23.6.0+` / `24+`, and Wrangler requires `>= 22.19.0`).
+
 No default login accounts or PINs are seeded automatically. Categories and expense heads are created by D1 migration `0001_standard_heads.sql`.
 
 Create the first Owner account interactively (the 4-digit PIN is read from a hidden prompt and never passed on the command line or stored in git):

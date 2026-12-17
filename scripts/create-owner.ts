@@ -154,6 +154,32 @@ function resolveWranglerBin(): string {
   return resolve(scriptDir, '..', 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 }
 
+export function extractWranglerError(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const parts: string[] = [];
+    if ('stderr' in err && typeof err.stderr === 'string' && err.stderr.trim()) {
+      parts.push(err.stderr.trim());
+    }
+    if ('stdout' in err && typeof err.stdout === 'string' && err.stdout.trim()) {
+      const stdoutText = err.stdout.trim();
+      try {
+        const parsed = JSON.parse(stdoutText) as { error?: { text?: string } };
+        if (parsed?.error?.text) {
+          parts.push(parsed.error.text);
+        } else {
+          parts.push(stdoutText);
+        }
+      } catch {
+        parts.push(stdoutText);
+      }
+    }
+    if (parts.length > 0) {
+      return parts.join('\n');
+    }
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
 function runWranglerD1(
   target: DbTarget,
   mode: { command: string } | { file: string },
@@ -167,12 +193,7 @@ function runWranglerD1(
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   } catch (err) {
-    const detail =
-      err && typeof err === 'object' && 'stderr' in err && typeof err.stderr === 'string'
-        ? err.stderr.trim()
-        : err instanceof Error
-          ? err.message
-          : String(err);
+    const detail = extractWranglerError(err);
     if (detail.includes('no such table: users')) {
       const migrateScript = target === 'remote' ? 'npm run db:migrate:remote' : 'npm run db:migrate:local';
       throw new Error(`Database schema is not initialized yet. Run "${migrateScript}" first.`);
@@ -225,6 +246,9 @@ async function promptHiddenPin(label: string): Promise<string> {
 
     const onData = (chunk: Buffer | string) => {
       const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      if (text.startsWith('\u001b')) {
+        return;
+      }
       for (const ch of text) {
         if (ch === '\u0003') {
           cleanup();
