@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, or } from 'drizzle-orm';
 import type { AppEnv, AppDatabase } from '../../types';
 import {
   cashCountRequests,
@@ -839,6 +839,7 @@ ledgerRoutes.post('/handovers/:id/confirm', async (c) => {
   const db = c.get('db');
   const id = c.req.param('id');
   const now = Date.now();
+  const mutationId = `handover:${id}`;
 
   const existingRows = await db
     .select()
@@ -854,100 +855,146 @@ ledgerRoutes.post('/handovers/:id/confirm', async (c) => {
     return c.json({ error: 'Disputed handover cannot be confirmed' }, 409);
   }
 
-  const claimed = await db
-    .update(cashHandovers)
-    .set({ status: 'confirmed', respondedAt: now })
-    .where(
-      and(
-        eq(cashHandovers.id, id),
-        eq(cashHandovers.supervisorId, user.id),
-        eq(cashHandovers.status, 'pending')
-      )
-    )
-    .returning();
+  const findExistingTx = async (txId: string | null) => {
+    const cond = txId
+      ? or(eq(transactions.id, txId), eq(transactions.clientMutationId, mutationId))
+      : eq(transactions.clientMutationId, mutationId);
+    const rows = await db.select().from(transactions).where(cond).limit(1);
+    return rows[0] ?? null;
+  };
 
-  const won = claimed[0];
-  const mutationId = `handover:${id}`;
-
-  if (!won) {
-    // Lost double-tap race: fetch already-created transaction cleanly
-    for (let i = 0; i < 6; i += 1) {
-      const txRows = await db
-        .select()
-        .from(transactions)
-        .where(eq(transactions.clientMutationId, mutationId))
-        .limit(1);
-      if (txRows[0]) {
-        const latestHandover = (
-          await db.select().from(cashHandovers).where(eq(cashHandovers.id, id)).limit(1)
-        )[0];
-        return c.json({ handover: latestHandover ?? existing, transaction: txRows[0], idempotent: true });
+  if (existing.status === 'confirmed') {
+    const existingTx = await findExistingTx(existing.transactionId);
+    if (existingTx) {
+      if (existing.transactionId !== existingTx.id) {
+        await db
+          .update(cashHandovers)
+          .set({ transactionId: existingTx.id })
+          .where(eq(cashHandovers.id, id));
       }
-      await new Promise((r) => setTimeout(r, 15));
+      return c.json({
+        handover: { ...existing, transactionId: existingTx.id },
+        transaction: existingTx,
+        idempotent: true,
+      });
     }
-    return c.json({ handover: existing, transaction: null, idempotent: true });
   }
 
   const ownerRow = (
-    await db.select({ name: users.name }).from(users).where(eq(users.id, won.ownerId)).limit(1)
+    await db.select({ name: users.name }).from(users).where(eq(users.id, existing.ownerId)).limit(1)
   )[0];
   const txnId = `txn_hnd_${id}`;
+  const txnCreatedAt = existing.respondedAt ?? now;
   const txnRecord = {
     id: txnId,
     clientMutationId: mutationId,
-    supervisorId: won.supervisorId,
-    siteId: won.siteId,
+    supervisorId: existing.supervisorId,
+    siteId: existing.siteId,
     type: 'received' as const,
-    amountPaise: won.amountPaise,
-    mode: won.mode,
-    txnDate: won.handoverDate,
+    amountPaise: existing.amountPaise,
+    mode: existing.mode,
+    txnDate: existing.handoverDate,
     categoryId: 'cat_party',
     headId: 'hd_transfer',
-    details: won.note ? `From Owner: ${won.note}` : 'Cash handover from Owner',
+    details: existing.note ? `From Owner: ${existing.note}` : 'Cash handover from Owner',
     receiptKey: null,
     receivedSource: 'owner_handover' as const,
     payerName: ownerRow?.name ?? 'Owner',
     verificationStatus: 'verified' as const,
-    verifiedBy: won.ownerId,
-    verifiedAt: now,
+    verifiedBy: existing.ownerId,
+    verifiedAt: txnCreatedAt,
     cancelledAt: null,
     cancelledBy: null,
     cancelReason: null,
-    createdAt: now,
+    createdAt: txnCreatedAt,
     updatedAt: now,
   };
 
-  await db
-    .insert(transactions)
-    .values(txnRecord)
-    .onConflictDoNothing({ target: transactions.clientMutationId });
+  if (existing.status === 'pending') {
+    const batchRes = await db.batch([
+      db
+        .insert(transactions)
+        .values(txnRecord)
+        .onConflictDoNothing({ target: transactions.clientMutationId }),
+      db
+        .update(cashHandovers)
+        .set({ status: 'confirmed', respondedAt: now, transactionId: txnId })
+        .where(
+          and(
+            eq(cashHandovers.id, id),
+            eq(cashHandovers.supervisorId, user.id),
+            eq(cashHandovers.status, 'pending')
+          )
+        )
+        .returning(),
+    ]);
 
-  await db
-    .update(cashHandovers)
-    .set({ transactionId: txnId })
-    .where(eq(cashHandovers.id, id));
+    const won = batchRes[1][0];
+    if (!won) {
+      const latestHandover = (
+        await db.select().from(cashHandovers).where(eq(cashHandovers.id, id)).limit(1)
+      )[0];
+      const latestTx = await findExistingTx(latestHandover?.transactionId ?? null);
+      return c.json({
+        handover: latestHandover ?? existing,
+        transaction: latestTx,
+        idempotent: true,
+      });
+    }
 
-  await Promise.all([
-    recordAudit(db, {
-      entityType: 'cash_handover',
-      entityId: id,
-      actorId: user.id,
-      action: 'confirm',
-      after: { ...won, transactionId: txnId },
-    }),
-    recordAudit(db, {
-      entityType: 'transaction',
-      entityId: txnId,
-      actorId: user.id,
-      action: 'create',
-      after: txnRecord,
-    }),
+    const savedTx = (await findExistingTx(txnId)) ?? txnRecord;
+    await Promise.all([
+      recordAudit(db, {
+        entityType: 'cash_handover',
+        entityId: id,
+        actorId: user.id,
+        action: 'confirm',
+        after: won,
+      }),
+      recordAudit(db, {
+        entityType: 'transaction',
+        entityId: savedTx.id,
+        actorId: user.id,
+        action: 'create',
+        after: savedTx,
+      }),
+    ]);
+
+    return c.json({
+      handover: won,
+      transaction: savedTx,
+      idempotent: false,
+    });
+  }
+
+  // Confirmed handover missing its transaction entry: repair atomically on retry
+  const repairRes = await db.batch([
+    db
+      .insert(transactions)
+      .values(txnRecord)
+      .onConflictDoNothing({ target: transactions.clientMutationId }),
+    db
+      .update(cashHandovers)
+      .set({ transactionId: txnId, respondedAt: txnCreatedAt })
+      .where(and(eq(cashHandovers.id, id), eq(cashHandovers.status, 'confirmed')))
+      .returning(),
   ]);
+  const repairedHandover = repairRes[1][0] ?? { ...existing, transactionId: txnId, respondedAt: txnCreatedAt };
+  const repairedTx = (await findExistingTx(txnId)) ?? txnRecord;
+
+  await recordAudit(db, {
+    entityType: 'cash_handover',
+    entityId: id,
+    actorId: user.id,
+    action: 'confirm_repair',
+    after: { handover: repairedHandover, transactionId: repairedTx.id },
+  });
 
   return c.json({
-    handover: { ...won, transactionId: txnId },
-    transaction: txnRecord,
+    handover: repairedHandover,
+    transaction: repairedTx,
     idempotent: false,
+    repaired: true,
   });
 });
 
@@ -1073,12 +1120,16 @@ ledgerRoutes.post('/cash-counts', async (c) => {
     createdAt: now,
   };
 
-  await db.insert(cashCounts).values(record);
   if (pendingReq) {
-    await db
-      .update(cashCountRequests)
-      .set({ status: 'submitted', cashCountId: id, submittedAt: now })
-      .where(eq(cashCountRequests.id, pendingReq.id));
+    await db.batch([
+      db.insert(cashCounts).values(record),
+      db
+        .update(cashCountRequests)
+        .set({ status: 'submitted', cashCountId: id, submittedAt: now })
+        .where(and(eq(cashCountRequests.id, pendingReq.id), eq(cashCountRequests.status, 'pending'))),
+    ]);
+  } else {
+    await db.insert(cashCounts).values(record);
   }
 
   await recordAudit(db, {

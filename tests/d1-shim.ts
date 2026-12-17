@@ -47,6 +47,22 @@ export function createMemoryD1(): D1Database {
         }
       },
       async run(): Promise<D1Result> {
+        if (/\breturning\b|^\s*(select|pragma|with)\b/i.test(sql)) {
+          const results = stmt.all(...bindValues) as Record<string, unknown>[];
+          return {
+            results,
+            success: true,
+            meta: {
+              duration: 0,
+              size_after: 0,
+              rows_read: results.length,
+              rows_written: results.length,
+              last_row_id: 0,
+              changed_db: results.length > 0,
+              changes: results.length,
+            },
+          };
+        }
         const info = stmt.run(...bindValues);
         return {
           results: [],
@@ -75,10 +91,21 @@ export function createMemoryD1(): D1Database {
     },
     async batch(statements: D1PreparedStatement[]) {
       const out: D1Result[] = [];
-      for (const s of statements) {
-        out.push(await s.run());
+      sqlite.exec('BEGIN IMMEDIATE');
+      try {
+        for (const s of statements) {
+          out.push(await s.run());
+        }
+        sqlite.exec('COMMIT');
+        return out;
+      } catch (err) {
+        try {
+          sqlite.exec('ROLLBACK');
+        } catch {
+          // ignore if already rolled back
+        }
+        throw err;
       }
-      return out;
     },
     async dump() {
       return new ArrayBuffer(0);

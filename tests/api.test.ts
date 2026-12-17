@@ -3534,4 +3534,207 @@ describe('API integration', () => {
     expect(count2.expectedPaise).toBe(700000);
     expect(count2.differencePaise).toBe(0);
   });
+
+  it('uses atomic batch for handover confirm (with retry repair), correction approval, and cash count submission', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const today = new Date().toISOString().slice(0, 10);
+
+    // 1. Handover confirm atomicity + repair on retry
+    const hoRes = await app.request(
+      '/api/admin/handovers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          supervisorId: TEST_SUPERVISOR.id,
+          siteId: TEST_SITE.id,
+          amountPaise: 400000,
+          handoverDate: today,
+          mode: 'cash',
+          note: 'Atomic batch test',
+        }),
+      },
+      env
+    );
+    expect(hoRes.status).toBe(201);
+    const ho = ((await hoRes.json()) as { handover: { id: string } }).handover;
+
+    await db.exec(`
+      CREATE TRIGGER fail_handover_tx_update
+      BEFORE UPDATE ON cash_handovers
+      WHEN NEW.transaction_id IS NOT NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated handover failure');
+      END;
+    `);
+    const failConfirm = await app.request(
+      `/api/ledger/handovers/${ho.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+    expect(failConfirm.status).toBe(500);
+
+    // Both status and transaction must be rolled back (status remains pending, 0 transactions created)
+    const hoAfterFail = await db
+      .prepare('SELECT status, transaction_id FROM cash_handovers WHERE id = ?')
+      .bind(ho.id)
+      .first<{ status: string; transaction_id: string | null }>();
+    expect(hoAfterFail).toEqual({ status: 'pending', transaction_id: null });
+    const txCountAfterFail = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM transactions WHERE client_mutation_id = ?')
+      .bind(`handover:${ho.id}`)
+      .first<{ cnt: number }>();
+    expect(txCountAfterFail?.cnt).toBe(0);
+
+    await db.exec('DROP TRIGGER fail_handover_tx_update;');
+
+    // Simulate broken pre-fix row: confirmed handover with no transaction -> retry must repair it
+    await db
+      .prepare("UPDATE cash_handovers SET status = 'confirmed', responded_at = ? WHERE id = ?")
+      .bind(Date.now(), ho.id)
+      .run();
+
+    const repairRes = await app.request(
+      `/api/ledger/handovers/${ho.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+    expect(repairRes.status).toBe(200);
+    const repairBody = (await repairRes.json()) as {
+      handover: { status: string; transactionId: string | null };
+      transaction: { id: string; amountPaise: number } | null;
+    };
+    expect(repairBody.handover.status).toBe('confirmed');
+    expect(repairBody.handover.transactionId).toBeTruthy();
+    expect(repairBody.transaction?.amountPaise).toBe(400000);
+
+    const txCountAfterRepair = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM transactions WHERE client_mutation_id = ?')
+      .bind(`handover:${ho.id}`)
+      .first<{ cnt: number }>();
+    expect(txCountAfterRepair?.cnt).toBe(1);
+
+    // 2. Correction approval atomicity
+    const txCreate = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 100000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Correction atomicity',
+        }),
+      },
+      env
+    );
+    expect(txCreate.status).toBe(201);
+    const txn = ((await txCreate.json()) as { transaction: { id: string } }).transaction;
+
+    const crCreate = await app.request(
+      `/api/ledger/transactions/${txn.id}/correction-requests`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ amountPaise: 150000, reason: 'Typo in bill' }),
+      },
+      env
+    );
+    expect(crCreate.status).toBe(201);
+    const cr = ((await crCreate.json()) as { request: { id: string } }).request;
+
+    await db.exec(`
+      CREATE TRIGGER fail_review_insert
+      BEFORE INSERT ON transaction_reviews
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated review failure');
+      END;
+    `);
+    const failApprove = await app.request(
+      `/api/admin/correction-requests/${cr.id}/approve`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie }, body: '{}' },
+      env
+    );
+    expect(failApprove.status).toBe(500);
+
+    const crAfterFail = await db
+      .prepare('SELECT status FROM correction_requests WHERE id = ?')
+      .bind(cr.id)
+      .first<{ status: string }>();
+    expect(crAfterFail?.status).toBe('pending');
+    const txAfterFail = await db
+      .prepare('SELECT amount_paise FROM transactions WHERE id = ?')
+      .bind(txn.id)
+      .first<{ amount_paise: number }>();
+    expect(txAfterFail?.amount_paise).toBe(100000);
+
+    await db.exec('DROP TRIGGER fail_review_insert;');
+    const okApprove = await app.request(
+      `/api/admin/correction-requests/${cr.id}/approve`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie }, body: '{}' },
+      env
+    );
+    expect(okApprove.status).toBe(200);
+
+    // 3. Cash count + surprise request atomicity
+    const reqRes = await app.request(
+      '/api/admin/cash-counts/request',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ supervisorId: TEST_SUPERVISOR.id, note: 'Atomic count' }),
+      },
+      env
+    );
+    expect(reqRes.status).toBe(201);
+
+    await db.exec(`
+      CREATE TRIGGER fail_req_update
+      BEFORE UPDATE ON cash_count_requests
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated req failure');
+      END;
+    `);
+    const failCount = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 250000 }),
+      },
+      env
+    );
+    expect(failCount.status).toBe(500);
+
+    const cntRowsAfterFail = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM cash_counts WHERE supervisor_id = ?')
+      .bind(TEST_SUPERVISOR.id)
+      .first<{ cnt: number }>();
+    expect(cntRowsAfterFail?.cnt).toBe(0);
+    const reqAfterFail = await db
+      .prepare('SELECT status FROM cash_count_requests WHERE supervisor_id = ?')
+      .bind(TEST_SUPERVISOR.id)
+      .first<{ status: string }>();
+    expect(reqAfterFail?.status).toBe('pending');
+
+    await db.exec('DROP TRIGGER fail_req_update;');
+    const okCount = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 250000 }),
+      },
+      env
+    );
+    expect(okCount.status).toBe(201);
+  });
 });

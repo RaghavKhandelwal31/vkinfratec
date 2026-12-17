@@ -587,33 +587,23 @@ adminRoutes.post('/correction-requests/:id/approve', async (c) => {
   }
 
   const now = Date.now();
-  const claimed = await db
-    .update(correctionRequests)
-    .set({
-      status: 'approved',
-      reviewedBy: actor.id,
-      reviewedAt: now,
-      reviewNote: parsed.data.reviewNote?.trim() || null,
-    })
-    .where(and(eq(correctionRequests.id, reqId), eq(correctionRequests.status, 'pending')))
-    .returning();
-
-  const cr = claimed[0];
-  if (!cr) {
-    const exists = await db
-      .select({ id: correctionRequests.id })
-      .from(correctionRequests)
-      .where(eq(correctionRequests.id, reqId))
-      .limit(1);
-    return exists[0]
-      ? c.json({ error: 'Correction request already processed' }, 409)
-      : c.json({ error: 'Correction request not found' }, 404);
+  const crRows = await db
+    .select()
+    .from(correctionRequests)
+    .where(eq(correctionRequests.id, reqId))
+    .limit(1);
+  const existingCr = crRows[0];
+  if (!existingCr) {
+    return c.json({ error: 'Correction request not found' }, 404);
+  }
+  if (existingCr.status !== 'pending') {
+    return c.json({ error: 'Correction request already processed' }, 409);
   }
 
   const txRows = await db
     .select()
     .from(transactions)
-    .where(eq(transactions.id, cr.transactionId))
+    .where(eq(transactions.id, existingCr.transactionId))
     .limit(1);
   const existingTx = txRows[0];
   if (!existingTx || existingTx.cancelledAt) {
@@ -622,37 +612,53 @@ adminRoutes.post('/correction-requests/:id/approve', async (c) => {
 
   const updatedTx = {
     ...existingTx,
-    amountPaise: cr.newAmountPaise ?? existingTx.amountPaise,
-    type: cr.newType ?? existingTx.type,
-    siteId: cr.newSiteId ?? existingTx.siteId,
-    mode: cr.newMode ?? existingTx.mode,
+    amountPaise: existingCr.newAmountPaise ?? existingTx.amountPaise,
+    type: existingCr.newType ?? existingTx.type,
+    siteId: existingCr.newSiteId ?? existingTx.siteId,
+    mode: existingCr.newMode ?? existingTx.mode,
     updatedAt: now,
   };
 
-  await db
-    .update(transactions)
-    .set({
-      amountPaise: updatedTx.amountPaise,
-      type: updatedTx.type,
-      siteId: updatedTx.siteId,
-      mode: updatedTx.mode,
-      reviewStatus: 'unreviewed',
-      reviewedBy: null,
-      reviewedAt: null,
-      updatedAt: updatedTx.updatedAt,
-    })
-    .where(eq(transactions.id, existingTx.id));
+  const batchRes = await db.batch([
+    db
+      .update(correctionRequests)
+      .set({
+        status: 'approved',
+        reviewedBy: actor.id,
+        reviewedAt: now,
+        reviewNote: parsed.data.reviewNote?.trim() || null,
+      })
+      .where(and(eq(correctionRequests.id, reqId), eq(correctionRequests.status, 'pending')))
+      .returning(),
+    db
+      .update(transactions)
+      .set({
+        amountPaise: updatedTx.amountPaise,
+        type: updatedTx.type,
+        siteId: updatedTx.siteId,
+        mode: updatedTx.mode,
+        reviewStatus: 'unreviewed',
+        reviewedBy: null,
+        reviewedAt: null,
+        updatedAt: updatedTx.updatedAt,
+      })
+      .where(eq(transactions.id, existingTx.id)),
+    db.insert(transactionReviews).values({
+      id: `rev_${crypto.randomUUID()}`,
+      transactionId: existingTx.id,
+      actorId: actor.id,
+      actorRole: 'owner',
+      action: 'reopened',
+      note: `Correction approved: ${existingCr.reason}`,
+      photoKey: null,
+      createdAt: now,
+    }),
+  ]);
 
-  await db.insert(transactionReviews).values({
-    id: `rev_${crypto.randomUUID()}`,
-    transactionId: existingTx.id,
-    actorId: actor.id,
-    actorRole: 'owner',
-    action: 'reopened',
-    note: `Correction approved: ${cr.reason}`,
-    photoKey: null,
-    createdAt: now,
-  });
+  const cr = batchRes[0][0];
+  if (!cr) {
+    return c.json({ error: 'Correction request already processed' }, 409);
+  }
 
   await refreshDailyHeadFlags(db, existingTx.supervisorId, existingTx.headId, existingTx.txnDate);
 
