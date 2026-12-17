@@ -13,6 +13,13 @@ export type DbTarget = 'local' | 'remote';
 export interface ParsedOwnerCliArgs {
   target: DbTarget;
   help: boolean;
+  resetPin: boolean;
+}
+
+export interface OwnerPinResetRecord {
+  phone: string;
+  pinHash: string;
+  pinSalt: string;
 }
 
 export interface FirstOwnerRecord {
@@ -38,6 +45,7 @@ export function parseOwnerCliArgs(argv: readonly string[]): ParsedOwnerCliArgs {
   let seenLocal = false;
   let seenRemote = false;
   let help = false;
+  let resetPin = false;
 
   for (const arg of argv) {
     if (arg === '--help' || arg === '-h') {
@@ -52,6 +60,10 @@ export function parseOwnerCliArgs(argv: readonly string[]): ParsedOwnerCliArgs {
       seenRemote = true;
       continue;
     }
+    if (arg === '--reset-pin') {
+      resetPin = true;
+      continue;
+    }
     if (
       arg === '--pin' ||
       arg === '-p' ||
@@ -63,7 +75,7 @@ export function parseOwnerCliArgs(argv: readonly string[]): ParsedOwnerCliArgs {
       );
     }
     throw new Error(
-      `Unsupported argument "${arg}". Only --local (default), --remote, or --help is allowed.`
+      `Unsupported argument "${arg}". Only --local (default), --remote, --reset-pin, or --help is allowed.`
     );
   }
 
@@ -74,6 +86,7 @@ export function parseOwnerCliArgs(argv: readonly string[]): ParsedOwnerCliArgs {
   return {
     target: seenRemote ? 'remote' : 'local',
     help,
+    resetPin,
   };
 }
 
@@ -129,6 +142,42 @@ export function buildFirstOwnerInsertSql(record: FirstOwnerRecord): string {
     'INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, failed_attempts, locked_until, is_active, created_at)',
     `SELECT ${sqlLiteral(record.id)}, ${sqlLiteral(record.name)}, ${sqlLiteral(record.phone)}, ${sqlLiteral(record.pinHash)}, ${sqlLiteral(record.pinSalt)}, 'owner', 0, NULL, 1, ${Math.trunc(record.createdAt)}`,
     "WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'owner');",
+  ].join('\n');
+}
+
+export async function createOwnerPinResetRecord(input: {
+  phone: string;
+  pin: string;
+}): Promise<OwnerPinResetRecord> {
+  const parsedPhone = PhoneSchema.safeParse(input.phone);
+  if (!parsedPhone.success) {
+    throw new Error(parsedPhone.error.issues[0]?.message ?? 'Invalid phone number');
+  }
+
+  const parsedPin = PinSchema.safeParse(input.pin);
+  if (!parsedPin.success) {
+    throw new Error(parsedPin.error.issues[0]?.message ?? 'PIN must be exactly 4 digits');
+  }
+
+  const { hash, salt } = await hashPin(parsedPin.data);
+  return {
+    phone: parsedPhone.data,
+    pinHash: hash,
+    pinSalt: salt,
+  };
+}
+
+export function buildOwnerResetPinSql(record: OwnerPinResetRecord): string {
+  return [
+    'UPDATE users',
+    `SET pin_hash = ${sqlLiteral(record.pinHash)},`,
+    `    pin_salt = ${sqlLiteral(record.pinSalt)},`,
+    '    failed_attempts = 0,',
+    '    locked_until = NULL,',
+    '    lockout_count = 0,',
+    '    session_version = session_version + 1',
+    `WHERE phone = ${sqlLiteral(record.phone)}`,
+    "  AND role = 'owner';",
   ].join('\n');
 }
 
@@ -283,19 +332,40 @@ async function promptHiddenPin(label: string): Promise<string> {
 function printHelp(): void {
   console.log(
     [
-      'Create the first Owner account in VK Infratec D1.',
+      'Create the first Owner or reset an Owner PIN in VK Infratec D1.',
       '',
       'Usage:',
-      '  npm run owner:create              Create Owner in local D1 (default)',
-      '  npm run owner:create -- --remote  Create Owner in remote D1 (requires confirmation)',
+      '  npm run owner:create                 Create first Owner in local D1 (default)',
+      '  npm run owner:create -- --remote     Create first Owner in remote D1 (requires confirmation)',
+      '  npm run owner:reset-pin              Reset existing Owner PIN in local D1 (default)',
+      '  npm run owner:reset-pin -- --remote  Reset existing Owner PIN in remote D1 (requires confirmation)',
       '',
       'Note: Phone and 4-digit PIN are prompted interactively (PIN input is hidden).',
     ].join('\n')
   );
 }
 
+function executeSqlFile(target: DbTarget, sql: string): void {
+  const tmpSqlPath = join(tmpdir(), `vk-owner-${randomUUID()}.sql`);
+  try {
+    writeFileSync(tmpSqlPath, sql, { encoding: 'utf8', mode: 0o600 });
+    try {
+      chmodSync(tmpSqlPath, 0o600);
+    } catch {
+      // Best-effort on Windows
+    }
+    runWranglerD1(target, { file: tmpSqlPath }, false);
+  } finally {
+    try {
+      unlinkSync(tmpSqlPath);
+    } catch {
+      // Ignore cleanup error if file was not written
+    }
+  }
+}
+
 async function main(): Promise<void> {
-  const { target, help } = parseOwnerCliArgs(process.argv.slice(2));
+  const { target, help, resetPin } = parseOwnerCliArgs(process.argv.slice(2));
   if (help) {
     printHelp();
     return;
@@ -316,14 +386,51 @@ async function main(): Promise<void> {
       )
     ).trim();
     if (confirmRemote !== 'remote') {
-      throw new Error('Aborted remote owner creation.');
+      throw new Error('Aborted remote owner operation.');
     }
+  }
+
+  if (resetPin) {
+    const rawPhone = await promptVisible('Existing Owner 10-digit Mobile Phone: ');
+    const phoneCheck = PhoneSchema.safeParse(rawPhone);
+    if (!phoneCheck.success) {
+      throw new Error(phoneCheck.error.issues[0]?.message ?? 'Invalid phone number');
+    }
+
+    const ownerMatch = queryCount(
+      target,
+      `SELECT COUNT(*) AS cnt FROM users WHERE phone = ${sqlLiteral(phoneCheck.data)} AND role = 'owner'`
+    );
+    if (ownerMatch !== 1) {
+      throw new Error(`No Owner account found with phone ${phoneCheck.data} in ${target} D1.`);
+    }
+
+    const newPin = await promptHiddenPin('New 4-digit PIN (hidden): ');
+    const pinCheck = PinSchema.safeParse(newPin);
+    if (!pinCheck.success) {
+      throw new Error(pinCheck.error.issues[0]?.message ?? 'PIN must be exactly 4 digits');
+    }
+
+    const confirmNewPin = await promptHiddenPin('Confirm new 4-digit PIN (hidden): ');
+    if (confirmNewPin !== pinCheck.data) {
+      throw new Error('PIN confirmation did not match.');
+    }
+
+    const resetRecord = await createOwnerPinResetRecord({
+      phone: phoneCheck.data,
+      pin: pinCheck.data,
+    });
+    executeSqlFile(target, buildOwnerResetPinSql(resetRecord));
+    console.log(
+      `Reset PIN, cleared lockouts, and signed out existing sessions for Owner (${resetRecord.phone}) in ${target} D1 (${DB_NAME}).`
+    );
+    return;
   }
 
   const existingOwners = queryCount(target, "SELECT COUNT(*) AS cnt FROM users WHERE role = 'owner'");
   if (existingOwners > 0) {
     throw new Error(
-      'An Owner account already exists in this database. Use the Manage tab in the app to manage users or reset PINs.'
+      'An Owner account already exists in this database. Use the Manage tab in the app or "npm run owner:reset-pin".'
     );
   }
 
@@ -348,24 +455,7 @@ async function main(): Promise<void> {
   }
 
   const record = await createOwnerRecord({ name, phone: phoneCheck.data, pin: pinCheck.data });
-  const sql = buildFirstOwnerInsertSql(record);
-
-  const tmpSqlPath = join(tmpdir(), `vk-create-owner-${randomUUID()}.sql`);
-  try {
-    writeFileSync(tmpSqlPath, sql, { encoding: 'utf8', mode: 0o600 });
-    try {
-      chmodSync(tmpSqlPath, 0o600);
-    } catch {
-      // Best-effort on Windows
-    }
-    runWranglerD1(target, { file: tmpSqlPath }, false);
-  } finally {
-    try {
-      unlinkSync(tmpSqlPath);
-    } catch {
-      // Ignore cleanup error if file was not written
-    }
-  }
+  executeSqlFile(target, buildFirstOwnerInsertSql(record));
 
   const matchingOwners = queryCount(
     target,

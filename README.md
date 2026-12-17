@@ -26,7 +26,7 @@ npm run owner:create
 npm run dev
 ```
 
-`npm run owner:create` targets the local D1 database (`vkinfratec-db`) by default. Pass `-- --remote` only when explicitly creating the first Owner on the remote database after running remote migrations.
+`npm run owner:create` targets the local D1 database (`vkinfratec-db`) by default. Pass `-- --remote` only when explicitly creating the first Owner on the remote database after running remote migrations. To reset an Owner PIN interactively without logging it, run `npm run owner:reset-pin` (or `npm run owner:reset-pin -- --remote`).
 
 ## Production Deployment on Your Cloudflare Domain
 

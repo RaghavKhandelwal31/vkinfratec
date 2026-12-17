@@ -13,6 +13,7 @@
     "db:migrate:local": "wrangler d1 migrations apply vkinfratec-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply vkinfratec-db --remote",
     "owner:create": "node scripts/create-owner.ts",
+    "owner:reset-pin": "node scripts/create-owner.ts --reset-pin",
     "deploy": "vite build && wrangler deploy"
   },
   "dependencies": {

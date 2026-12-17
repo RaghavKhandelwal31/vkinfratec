@@ -9,7 +9,9 @@ import { seedTestFixtures, TEST_OWNER, TEST_SUPERVISOR } from './fixtures';
 import {
   assertNoEnvPin,
   buildFirstOwnerInsertSql,
+  buildOwnerResetPinSql,
   buildWranglerD1Args,
+  createOwnerPinResetRecord,
   createOwnerRecord,
   extractWranglerError,
   parseOwnerCliArgs,
@@ -613,8 +615,9 @@ describe('API integration', () => {
   });
 
   it('creates first Owner securely via CLI helpers without touching categories/heads or exposing PIN', async () => {
-    expect(parseOwnerCliArgs([])).toEqual({ target: 'local', help: false });
-    expect(parseOwnerCliArgs(['--remote'])).toEqual({ target: 'remote', help: false });
+    expect(parseOwnerCliArgs([])).toEqual({ target: 'local', help: false, resetPin: false });
+    expect(parseOwnerCliArgs(['--remote'])).toEqual({ target: 'remote', help: false, resetPin: false });
+    expect(parseOwnerCliArgs(['--reset-pin'])).toEqual({ target: 'local', help: false, resetPin: true });
     expect(() => parseOwnerCliArgs(['--pin', '4321'])).toThrow(/command arguments/i);
     expect(() => parseOwnerCliArgs(['-p', '4321'])).toThrow(/command arguments/i);
     expect(() => parseOwnerCliArgs(['--local', '--remote'])).toThrow(/both/i);
@@ -665,6 +668,21 @@ describe('API integration', () => {
       .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'owner'")
       .first<{ cnt: number }>();
     expect(ownerCnt?.cnt).toBe(1);
+
+    // Owner PIN reset helper updates hash/salt, clears lockouts, increments session_version, without logging PIN
+    const nextPin = '9182';
+    const resetRec = await createOwnerPinResetRecord({ phone: chosenPhone, pin: nextPin });
+    expect(JSON.stringify(resetRec)).not.toContain(nextPin);
+    const resetSql = buildOwnerResetPinSql(resetRec);
+    expect(resetSql).not.toContain(nextPin);
+    await db.exec(resetSql);
+
+    // Old session cookie invalidated, old PIN fails, new PIN logs in
+    expect(
+      (await app.request('/api/ledger/bootstrap', { headers: { Cookie: cookie } }, env)).status
+    ).toBe(401);
+    const newCookie = await loginCookie(chosenPhone, nextPin);
+    expect(newCookie).toContain('vk_session=');
   });
 
   it('preserves duplicate column names in d1-shim raw() JOIN queries', async () => {
