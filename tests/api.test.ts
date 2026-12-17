@@ -2455,4 +2455,150 @@ describe('API integration', () => {
     expect(supSummary?.lastCount?.countedPaise).toBe(700_000);
     expect(supSummary?.lastCount?.differencePaise).toBe(0);
   });
+
+  it('flags large expenses above Owner limit (default ₹5,000), catches split same-day same-head totals across any mode, and preserves historical limit-in-force (Task 7)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const { todayIST } = await import('../src/shared/money');
+    const today = todayIST();
+
+    // 1. Default limit starts at ₹5,000 (500,000 paise)
+    const overviewRes = await app.request('/api/admin/overview', { headers: { Cookie: ownerCookie } }, env);
+    const overviewJson = (await overviewRes.json()) as { largeExpenseLimitPaise?: number };
+    expect(overviewJson.largeExpenseLimitPaise).toBe(500_000);
+
+    // Supervisor cannot change limit
+    const supLimit = await app.request(
+      '/api/admin/settings',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ largeExpenseLimitPaise: 900_000 }),
+      },
+      env
+    );
+    expect(supLimit.status).toBe(403);
+
+    // 2. Single paid UPI entry of ₹6,000 (600,000 paise) saves normally (201) AND is flagged
+    const bigRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 600_000,
+          mode: 'upi',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_diesel',
+          details: 'Bulk diesel UPI',
+        }),
+      },
+      env
+    );
+    expect(bigRes.status).toBe(201);
+    const bigJson = (await bigRes.json()) as {
+      transaction: { id: string; isLargeFlagged: boolean; limitAtSavePaise: number };
+    };
+    expect(bigJson.transaction.isLargeFlagged).toBe(true);
+    expect(bigJson.transaction.limitAtSavePaise).toBe(500_000);
+
+    // 3. Split same-day same-head payments: ₹3,000 cash + ₹3,000 bank = ₹6,000 > ₹5,000 -> both flagged!
+    const p1Res = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 300_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_labor',
+          headId: 'hd_labour',
+          details: 'Labour batch 1',
+        }),
+      },
+      env
+    );
+    expect(p1Res.status).toBe(201);
+    const p1Json = (await p1Res.json()) as { transaction: { id: string; isLargeFlagged: boolean } };
+    expect(p1Json.transaction.isLargeFlagged).toBe(false);
+
+    const p2Res = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 300_000,
+          mode: 'bank',
+          txnDate: today,
+          categoryId: 'cat_labor',
+          headId: 'hd_labour',
+          details: 'Labour batch 2',
+        }),
+      },
+      env
+    );
+    expect(p2Res.status).toBe(201);
+    const p2Json = (await p2Res.json()) as { transaction: { id: string; isLargeFlagged: boolean } };
+    expect(p2Json.transaction.isLargeFlagged).toBe(true);
+
+    // 4. Raise limit to ₹10,000 (1,000,000 paise): old ₹6,000 stays flagged, new ₹6,000 on fresh head is NOT flagged
+    const raiseRes = await app.request(
+      '/api/admin/settings',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ largeExpenseLimitPaise: 1_000_000 }),
+      },
+      env
+    );
+    expect(raiseRes.status).toBe(200);
+
+    const afterRaiseRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 600_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Petrol under 10k limit',
+        }),
+      },
+      env
+    );
+    expect(afterRaiseRes.status).toBe(201);
+    const afterRaiseJson = (await afterRaiseRes.json()) as {
+      transaction: { id: string; isLargeFlagged: boolean; limitAtSavePaise: number };
+    };
+    expect(afterRaiseJson.transaction.limitAtSavePaise).toBe(1_000_000);
+    expect(afterRaiseJson.transaction.isLargeFlagged).toBe(false);
+
+    // Verify all flags persisted on list query (including split p1 updated to true)
+    const listRes = await app.request('/api/ledger/transactions', { headers: { Cookie: ownerCookie } }, env);
+    const listJson = (await listRes.json()) as {
+      transactions: Array<{ id: string; isLargeFlagged: boolean; limitAtSavePaise: number }>;
+    };
+    expect(listJson.transactions.find((t) => t.id === bigJson.transaction.id)?.isLargeFlagged).toBe(true);
+    expect(listJson.transactions.find((t) => t.id === p1Json.transaction.id)?.isLargeFlagged).toBe(true);
+    expect(listJson.transactions.find((t) => t.id === p2Json.transaction.id)?.isLargeFlagged).toBe(true);
+  });
 });

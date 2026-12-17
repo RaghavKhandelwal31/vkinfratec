@@ -72,6 +72,9 @@ export interface TransactionItem {
   payerName?: string | null;
   verificationStatus?: 'verified' | 'unverified' | null;
   verifiedAt?: number | null;
+  limitAtSavePaise?: number;
+  isLargeFlagged?: boolean;
+  flagReason?: string | null;
   cancelledAt: number | null;
   cancelledBy: string | null;
   cancelReason: string | null;
@@ -209,6 +212,7 @@ export interface AdminOverview {
   sites: SiteItem[];
   categories: CategoryItem[];
   heads: HeadItem[];
+  largeExpenseLimitPaise: number;
   auditLogs: Array<{
     id: string;
     entityType: string;

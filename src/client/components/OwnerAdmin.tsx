@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
+import { paiseToRupeesInput, rupeesToPaise } from '@shared/money';
 import { ApiError, apiJson, type AdminOverview } from '../lib/api';
 
 interface OwnerAdminProps {
@@ -66,6 +67,7 @@ export function OwnerAdmin({
   const [headCatId, setHeadCatId] = useState('');
   const [headEn, setHeadEn] = useState('');
   const [headHi, setHeadHi] = useState('');
+  const [limitInput, setLimitInput] = useState('5000');
 
   useEffect(() => {
     if (!overview) return;
@@ -73,6 +75,9 @@ export function OwnerAdmin({
     setSupSites((prev) =>
       prev.length > 0 ? prev : overview.sites.filter((s) => s.isActive).map((s) => s.id)
     );
+    if (overview.largeExpenseLimitPaise) {
+      setLimitInput(paiseToRupeesInput(overview.largeExpenseLimitPaise));
+    }
   }, [overview]);
 
   const flash = (msg: string) => {
@@ -296,6 +301,25 @@ export function OwnerAdmin({
     }
   };
 
+  const handleSaveLimit = async (e: FormEvent) => {
+    e.preventDefault();
+    const paise = rupeesToPaise(limitInput);
+    if (!paise) {
+      setActionError('Enter a valid expense limit in ₹');
+      return;
+    }
+    try {
+      await apiJson('/api/admin/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({ largeExpenseLimitPaise: paise }),
+      });
+      flash(`Updated large expense flag limit to ₹${paiseToRupeesInput(paise)}`);
+      await onReload();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to save limit');
+    }
+  };
+
   const now = Date.now();
   const siteMap = new Map((overview?.sites ?? []).map((s) => [s.id, s]));
   const error = actionError || loadError;
@@ -360,6 +384,27 @@ export function OwnerAdmin({
           {notice}
         </div>
       ) : null}
+
+      {/* Large Expense Flag Limit Setting */}
+      <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
+        <h2 className="text-base font-extrabold text-slate-900">{t.largeExpenseLimitTitle}</h2>
+        <form onSubmit={handleSaveLimit} className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            inputMode="decimal"
+            aria-label={t.largeExpenseLimitTitle}
+            value={limitInput}
+            onChange={(e) => setLimitInput(e.target.value.replace(/[^0-9.]/g, ''))}
+            className="w-40 min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] font-mono-num font-bold text-base"
+          />
+          <button
+            type="submit"
+            className="min-h-11 px-4 rounded-xl bg-[#1E293B] text-white text-sm font-bold cursor-pointer"
+          >
+            {t.saveChanges}
+          </button>
+        </form>
+      </section>
 
       {/* Supervisors */}
       <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-4">

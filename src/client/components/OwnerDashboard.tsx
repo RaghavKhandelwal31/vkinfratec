@@ -494,6 +494,11 @@ export function OwnerDashboard({
                             {t.unverifiedBadge}
                           </span>
                         ) : null}
+                        {tx.isLargeFlagged && !isCancelled ? (
+                          <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-900 text-[10px] font-extrabold uppercase">
+                            {t.flaggedBadge}
+                          </span>
+                        ) : null}
                         {isCancelled ? (
                           <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-extrabold uppercase">
                             {t.cancelledBadge}
@@ -596,6 +601,11 @@ export function OwnerDashboard({
                       {tx.verificationStatus === 'unverified' && !isCancelled ? (
                         <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">
                           {t.unverifiedBadge}
+                        </span>
+                      ) : null}
+                      {tx.isLargeFlagged && !isCancelled ? (
+                        <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-900 text-[10px] font-extrabold uppercase">
+                          {t.flaggedBadge}
                         </span>
                       ) : null}
                       {isCancelled ? (

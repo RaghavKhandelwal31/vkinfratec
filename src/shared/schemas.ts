@@ -91,6 +91,10 @@ export const CreateCashCountSchema = z.object({
   hasUnsynced: z.boolean().optional(),
 });
 
+export const UpdateSettingsSchema = z.object({
+  largeExpenseLimitPaise: z.number().int().positive('Limit must be greater than 0').max(1_000_000_000),
+});
+
 export const CreateUserSchema = z.object({
   name: z.string().trim().min(2).max(80),
   phone: PhoneSchema,

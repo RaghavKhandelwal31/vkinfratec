@@ -21,6 +21,7 @@ import {
   UpdateTransactionSchema,
 } from '../../../shared/schemas';
 import { computeExpectedCashBalance, getSupervisorCashCountMeta } from './cashCount';
+import { getLargeExpenseLimitPaise, refreshDailyHeadFlags } from './flags';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 import { requireAuth } from '../../middleware/auth';
 import { recordAudit } from '../../lib/audit';
@@ -111,6 +112,9 @@ ledgerRoutes.get('/transactions', async (c) => {
     verificationStatus: tx.verificationStatus ?? null,
     verifiedBy: tx.verifiedBy ?? null,
     verifiedAt: tx.verifiedAt ?? null,
+    limitAtSavePaise: tx.limitAtSavePaise ?? 500_000,
+    isLargeFlagged: Boolean(tx.isLargeFlagged),
+    flagReason: tx.flagReason ?? null,
     cancelledAt: tx.cancelledAt ?? null,
     cancelledBy: tx.cancelledBy ?? null,
     cancelReason: tx.cancelReason ?? null,
@@ -229,7 +233,9 @@ ledgerRoutes.post('/transactions', async (c) => {
       ? { txnDate: input.txnDate, adjusted: false as const }
       : resolveSupervisorTxnDate(input.txnDate, todayIST(new Date(now)));
 
+  const limitAtSavePaise = await getLargeExpenseLimitPaise(db);
   const id = `txn_${crypto.randomUUID()}`;
+  const initialFlagged = input.type === 'paid' && input.amountPaise > limitAtSavePaise;
   const record = {
     id,
     clientMutationId: input.clientMutationId,
@@ -248,6 +254,9 @@ ledgerRoutes.post('/transactions', async (c) => {
     verificationStatus,
     verifiedBy,
     verifiedAt,
+    limitAtSavePaise,
+    isLargeFlagged: initialFlagged,
+    flagReason: initialFlagged ? 'single_over_limit' : null,
     cancelledAt: null,
     cancelledBy: null,
     cancelReason: null,
@@ -256,17 +265,21 @@ ledgerRoutes.post('/transactions', async (c) => {
   };
 
   await db.insert(transactions).values(record);
+  if (record.type === 'paid') {
+    await refreshDailyHeadFlags(db, record.supervisorId, record.headId, record.txnDate);
+  }
+  const fresh = (await db.select().from(transactions).where(eq(transactions.id, id)).limit(1))[0] ?? record;
   await recordAudit(db, {
     entityType: 'transaction',
     entityId: id,
     actorId: user.id,
     action: 'create',
     after: dateResolution.adjusted
-      ? { ...record, claimedTxnDate: dateResolution.claimedTxnDate, dateAdjusted: true }
-      : record,
+      ? { ...fresh, claimedTxnDate: dateResolution.claimedTxnDate, dateAdjusted: true }
+      : fresh,
   });
 
-  return c.json({ transaction: record, idempotent: false, dateAdjusted: dateResolution.adjusted }, 201);
+  return c.json({ transaction: fresh, idempotent: false, dateAdjusted: dateResolution.adjusted }, 201);
 });
 
 ledgerRoutes.patch('/transactions/:id', async (c) => {
@@ -354,6 +367,11 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
     })
     .where(eq(transactions.id, id));
 
+  await refreshDailyHeadFlags(db, existing.supervisorId, existing.headId, existing.txnDate);
+  if (updated.headId !== existing.headId || updated.txnDate !== existing.txnDate) {
+    await refreshDailyHeadFlags(db, updated.supervisorId, updated.headId, updated.txnDate);
+  }
+
   await recordAudit(db, {
     entityType: 'transaction',
     entityId: id,
@@ -412,6 +430,10 @@ ledgerRoutes.post('/transactions/:id/cancel', async (c) => {
       updatedAt: updated.updatedAt,
     })
     .where(eq(transactions.id, id));
+
+  if (existing.type === 'paid') {
+    await refreshDailyHeadFlags(db, existing.supervisorId, existing.headId, existing.txnDate);
+  }
 
   await recordAudit(db, {
     entityType: 'transaction',

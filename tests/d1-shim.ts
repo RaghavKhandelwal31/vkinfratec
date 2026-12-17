@@ -149,6 +149,9 @@ CREATE TABLE transactions (
   verification_status TEXT,
   verified_by TEXT REFERENCES users(id),
   verified_at INTEGER,
+  limit_at_save_paise INTEGER NOT NULL DEFAULT 500000,
+  is_large_flagged INTEGER NOT NULL DEFAULT 0,
+  flag_reason TEXT,
   cancelled_at INTEGER,
   cancelled_by TEXT REFERENCES users(id),
   cancel_reason TEXT,
@@ -212,5 +215,11 @@ CREATE TABLE cash_counts (
   accepted_by TEXT REFERENCES users(id),
   accepted_at INTEGER,
   created_at INTEGER NOT NULL
+);
+CREATE TABLE app_settings (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT REFERENCES users(id)
 );
 `;

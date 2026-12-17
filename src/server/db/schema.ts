@@ -89,6 +89,9 @@ export const transactions = sqliteTable(
     verificationStatus: text('verification_status', { enum: ['verified', 'unverified'] }),
     verifiedBy: text('verified_by').references(() => users.id),
     verifiedAt: integer('verified_at'),
+    limitAtSavePaise: integer('limit_at_save_paise').notNull().default(500_000),
+    isLargeFlagged: integer('is_large_flagged', { mode: 'boolean' }).notNull().default(false),
+    flagReason: text('flag_reason'),
     cancelledAt: integer('cancelled_at'),
     cancelledBy: text('cancelled_by').references(() => users.id),
     cancelReason: text('cancel_reason'),
@@ -203,3 +206,10 @@ export const cashCounts = sqliteTable(
   },
   (table) => [index('idx_cash_counts_sup_created').on(table.supervisorId, table.createdAt)]
 );
+
+export const appSettings = sqliteTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+  updatedBy: text('updated_by').references(() => users.id),
+});

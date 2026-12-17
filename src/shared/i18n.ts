@@ -130,6 +130,8 @@ export const STRINGS = {
     countExpected: 'Expected Cash',
     countCounted: 'Counted',
     countOverdueBadge: 'Overdue (7d+)',
+    largeExpenseLimitTitle: 'Large Expense Review Limit (₹)',
+    flaggedBadge: 'Flagged',
   },
   hi: {
     appTitle: 'VK इंफ्राटेक',
@@ -260,6 +262,8 @@ export const STRINGS = {
     countExpected: 'हिसाब के अनुसार नकद',
     countCounted: 'गिना गया नकद',
     countOverdueBadge: '7+ दिन से बाकी',
+    largeExpenseLimitTitle: 'बड़ी खर्च जाँच सीमा (₹)',
+    flaggedBadge: 'जाँच फ्लैग',
   },
 } as const;
 

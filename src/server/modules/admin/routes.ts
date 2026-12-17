@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import {
+  appSettings,
   auditLogs,
   cashCounts,
   cashHandovers,
@@ -15,6 +16,11 @@ import {
 } from '../../db/schema';
 import { computeExpectedCashBalance, getSupervisorCashCountMeta } from '../ledger/cashCount';
 import {
+  getLargeExpenseLimitPaise,
+  LARGE_EXPENSE_LIMIT_KEY,
+  refreshDailyHeadFlags,
+} from '../ledger/flags';
+import {
   CreateCategorySchema,
   CreateHandoverSchema,
   CreateHeadSchema,
@@ -22,6 +28,7 @@ import {
   CreateUserSchema,
   ResetPinSchema,
   ReviewCorrectionRequestSchema,
+  UpdateSettingsSchema,
   UpdateUserSchema,
 } from '../../../shared/schemas';
 import { hashPin } from '../../lib/crypto';
@@ -44,26 +51,28 @@ function csvCell(value: string | number | null | undefined): string {
 adminRoutes.get('/overview', async (c) => {
   const db = c.get('db');
 
-  const [userRows, assignmentRows, siteRows, catRows, headRows, logs] = await Promise.all([
-    db
-      .select({
-        id: users.id,
-        name: users.name,
-        phone: users.phone,
-        role: users.role,
-        failedAttempts: users.failedAttempts,
-        lockedUntil: users.lockedUntil,
-        isActive: users.isActive,
-        createdAt: users.createdAt,
-      })
-      .from(users)
-      .orderBy(asc(users.role), asc(users.name)),
-    db.select().from(supervisorSites),
-    db.select().from(sites).orderBy(asc(sites.name)),
-    db.select().from(categories).orderBy(asc(categories.sortOrder)),
-    db.select().from(heads).orderBy(asc(heads.sortOrder)),
-    db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(100),
-  ]);
+  const [userRows, assignmentRows, siteRows, catRows, headRows, logs, largeExpenseLimitPaise] =
+    await Promise.all([
+      db
+        .select({
+          id: users.id,
+          name: users.name,
+          phone: users.phone,
+          role: users.role,
+          failedAttempts: users.failedAttempts,
+          lockedUntil: users.lockedUntil,
+          isActive: users.isActive,
+          createdAt: users.createdAt,
+        })
+        .from(users)
+        .orderBy(asc(users.role), asc(users.name)),
+      db.select().from(supervisorSites),
+      db.select().from(sites).orderBy(asc(sites.name)),
+      db.select().from(categories).orderBy(asc(categories.sortOrder)),
+      db.select().from(heads).orderBy(asc(heads.sortOrder)),
+      db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(100),
+      getLargeExpenseLimitPaise(db),
+    ]);
 
   const userNameMap = new Map(userRows.map((u) => [u.id, u.name]));
   const siteMap = new Map<string, string[]>();
@@ -81,11 +90,54 @@ adminRoutes.get('/overview', async (c) => {
     sites: siteRows,
     categories: catRows,
     heads: headRows,
+    largeExpenseLimitPaise,
     auditLogs: logs.map((l) => ({
       ...l,
       actorName: userNameMap.get(l.actorId) ?? l.actorId,
     })),
   });
+});
+
+adminRoutes.patch('/settings', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const body = await c.req.json().catch(() => null);
+  const parsed = UpdateSettingsSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid settings' }, 400);
+  }
+
+  const prev = await getLargeExpenseLimitPaise(db);
+  const next = parsed.data.largeExpenseLimitPaise;
+  const now = Date.now();
+
+  await db
+    .insert(appSettings)
+    .values({
+      key: LARGE_EXPENSE_LIMIT_KEY,
+      value: String(next),
+      updatedAt: now,
+      updatedBy: actor.id,
+    })
+    .onConflictDoUpdate({
+      target: appSettings.key,
+      set: {
+        value: String(next),
+        updatedAt: now,
+        updatedBy: actor.id,
+      },
+    });
+
+  await recordAudit(db, {
+    entityType: 'app_setting',
+    entityId: LARGE_EXPENSE_LIMIT_KEY,
+    actorId: actor.id,
+    action: 'update',
+    before: { largeExpenseLimitPaise: prev },
+    after: { largeExpenseLimitPaise: next },
+  });
+
+  return c.json({ ok: true, largeExpenseLimitPaise: next });
 });
 
 adminRoutes.post('/users', async (c) => {
@@ -578,6 +630,8 @@ adminRoutes.post('/correction-requests/:id/approve', async (c) => {
       updatedAt: updatedTx.updatedAt,
     })
     .where(eq(transactions.id, existingTx.id));
+
+  await refreshDailyHeadFlags(db, existingTx.supervisorId, existingTx.headId, existingTx.txnDate);
 
   await Promise.all([
     recordAudit(db, {
