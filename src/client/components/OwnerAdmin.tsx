@@ -36,6 +36,12 @@ export function OwnerAdmin({
 }: OwnerAdminProps) {
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
+  const [disableOffer, setDisableOffer] = useState<{
+    kind: 'user' | 'site';
+    id: string;
+    name: string;
+    message: string;
+  } | null>(null);
 
   // New Supervisor form
   const [supName, setSupName] = useState('');
@@ -72,6 +78,25 @@ export function OwnerAdmin({
   const flash = (msg: string) => {
     setNotice(msg);
     setActionError('');
+    setDisableOffer(null);
+  };
+
+  const handleDisableFromOffer = async () => {
+    if (!disableOffer) return;
+    const { kind, id, name } = disableOffer;
+    setActionError('');
+    try {
+      const path = kind === 'user' ? `/api/admin/users/${id}` : `/api/admin/sites/${id}`;
+      await apiJson(path, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: false }),
+      });
+      flash(`Disabled ${name} / ${name} को बंद किया गया`);
+      await onReload();
+      onMasterDataChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Disable failed');
+    }
   };
 
   const handleCreateUser = async (e: FormEvent) => {
@@ -159,6 +184,7 @@ export function OwnerAdmin({
   const handleDeleteUser = async (userId: string, name: string) => {
     if (!window.confirm(`Delete supervisor "${name}"?`)) return;
     setActionError('');
+    setDisableOffer(null);
     try {
       await apiJson(`/api/admin/users/${userId}`, { method: 'DELETE' });
       flash(`Removed ${name}`);
@@ -166,18 +192,7 @@ export function OwnerAdmin({
       onMasterDataChanged();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        if (window.confirm(`${err.message}\n\nPermanently delete "${name}" AND all their transactions?`)) {
-          try {
-            await apiJson(`/api/admin/users/${userId}?force=true`, { method: 'DELETE' });
-            flash(`Deleted ${name} and their transactions`);
-            await onReload();
-            onMasterDataChanged();
-            return;
-          } catch (forceErr) {
-            setActionError(forceErr instanceof Error ? forceErr.message : 'Delete failed');
-            return;
-          }
-        }
+        setDisableOffer({ kind: 'user', id: userId, name, message: err.message });
         return;
       }
       setActionError(err instanceof Error ? err.message : 'Delete failed');
@@ -233,6 +248,7 @@ export function OwnerAdmin({
   const handleDeleteSite = async (siteId: string, name: string) => {
     if (!window.confirm(`Remove site "${name}"?`)) return;
     setActionError('');
+    setDisableOffer(null);
     try {
       await apiJson(`/api/admin/sites/${siteId}`, { method: 'DELETE' });
       flash(`Removed site ${name}`);
@@ -240,18 +256,7 @@ export function OwnerAdmin({
       onMasterDataChanged();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        if (window.confirm(`${err.message}\n\nPermanently delete site "${name}" AND all its transactions?`)) {
-          try {
-            await apiJson(`/api/admin/sites/${siteId}?force=true`, { method: 'DELETE' });
-            flash(`Removed site ${name} and its transactions`);
-            await onReload();
-            onMasterDataChanged();
-            return;
-          } catch (forceErr) {
-            setActionError(forceErr instanceof Error ? forceErr.message : 'Remove site failed');
-            return;
-          }
-        }
+        setDisableOffer({ kind: 'site', id: siteId, name, message: err.message });
         return;
       }
       setActionError(err instanceof Error ? err.message : 'Remove site failed');
@@ -314,6 +319,30 @@ export function OwnerAdmin({
         </button>
       </div>
 
+      {disableOffer ? (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-amber-50 border-2 border-amber-400 text-amber-950 text-sm font-bold flex flex-wrap items-center justify-between gap-3"
+        >
+          <span>{disableOffer.message}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleDisableFromOffer()}
+              className="min-h-9 px-3 rounded-lg bg-[#1E293B] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+            >
+              Disable {disableOffer.name} / बंद करें
+            </button>
+            <button
+              type="button"
+              onClick={() => setDisableOffer(null)}
+              className="min-h-9 px-2.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-xs font-bold cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      ) : null}
       {error ? (
         <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-sm font-bold flex items-center justify-between gap-3">
           <span>{error}</span>

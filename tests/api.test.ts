@@ -502,13 +502,112 @@ describe('API integration', () => {
     );
     expect(ownerDelTxn.status).toBe(200);
 
-    // After deleting transaction, supervisor can be force-deleted cleanly (preserving audit log)
+    // Even after deleting their transaction, supervisor with audit history cannot be deleted (even with ?force=true)
+    const delSupWithAudit = await app.request(
+      '/api/admin/users/usr_sup_1?force=true',
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(delSupWithAudit.status).toBe(409);
+    const delSupAuditBody = (await delSupWithAudit.json()) as { error: string; canDisable?: boolean };
+    expect(delSupAuditBody.canDisable).toBe(true);
+    expect(delSupAuditBody.error).toMatch(/disable/i);
+    expect(delSupAuditBody.error).toMatch(/ऑडिट|बंद/);
+
+    const supAuditRows = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM audit_logs WHERE actor_id = ?')
+      .bind('usr_sup_1')
+      .first<{ cnt: number }>();
+    expect(supAuditRows?.cnt).toBeGreaterThanOrEqual(2);
+  });
+
+  it('refuses permanent deletion of supervisor or site with transactions even with ?force=true, leaves data untouched, and offers disable in EN and HI', async () => {
+    await seedTestFixtures(db);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+
+    // Create a real transaction under usr_sup_1 and site_1
+    const createRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: 'site_1',
+          type: 'paid',
+          amountPaise: 75_000,
+          mode: 'cash',
+          txnDate: '2026-12-17',
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'History protected txn',
+        }),
+      },
+      env
+    );
+    expect(createRes.status).toBe(201);
+
+    const txnBefore = await db.prepare('SELECT COUNT(*) AS cnt FROM transactions').first<{ cnt: number }>();
+    const auditBefore = await db
+      .prepare('SELECT id, actor_id FROM audit_logs ORDER BY created_at ASC')
+      .all<{ id: string; actor_id: string }>();
+
+    // Force-deleting supervisor with transactions must return 409, bilingual error, canDisable: true
     const forceDelSup = await app.request(
       '/api/admin/users/usr_sup_1?force=true',
       { method: 'DELETE', headers: { Cookie: ownerCookie } },
       env
     );
-    expect(forceDelSup.status).toBe(200);
+    expect(forceDelSup.status).toBe(409);
+    const supErr = (await forceDelSup.json()) as { error: string; canDisable?: boolean };
+    expect(supErr.canDisable).toBe(true);
+    expect(supErr.error).toMatch(/disable/i);
+    expect(supErr.error).toMatch(/लेन-देन|बंद/);
+
+    // Force-deleting site with transactions must return 409, bilingual error, canDisable: true
+    const forceDelSite = await app.request(
+      '/api/admin/sites/site_1?force=true',
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(forceDelSite.status).toBe(409);
+    const siteErr = (await forceDelSite.json()) as { error: string; canDisable?: boolean };
+    expect(siteErr.canDisable).toBe(true);
+    expect(siteErr.error).toMatch(/disable/i);
+    expect(siteErr.error).toMatch(/लेन-देन|बंद/);
+
+    // Transactions and audit_logs (including actor_id) must be completely unchanged
+    const txnAfter = await db.prepare('SELECT COUNT(*) AS cnt FROM transactions').first<{ cnt: number }>();
+    const auditAfter = await db
+      .prepare('SELECT id, actor_id FROM audit_logs ORDER BY created_at ASC')
+      .all<{ id: string; actor_id: string }>();
+    expect(txnAfter?.cnt).toBe(txnBefore?.cnt);
+    expect(auditAfter.results).toEqual(auditBefore.results);
+    expect(auditAfter.results.some((a) => a.actor_id === 'usr_sup_1')).toBe(true);
+
+    // Owner can still disable both supervisor and site cleanly
+    const disableSup = await app.request(
+      '/api/admin/users/usr_sup_1',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ isActive: false }),
+      },
+      env
+    );
+    expect(disableSup.status).toBe(200);
+
+    const disableSite = await app.request(
+      '/api/admin/sites/site_1',
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ isActive: false }),
+      },
+      env
+    );
+    expect(disableSite.status).toBe(200);
   });
 
   it('creates first Owner securely via CLI helpers without touching categories/heads or exposing PIN', async () => {

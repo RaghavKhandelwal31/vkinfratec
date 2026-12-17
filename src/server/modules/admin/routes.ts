@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { asc, desc, eq } from 'drizzle-orm';
+import { asc, desc, eq, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import {
   auditLogs,
@@ -206,7 +206,6 @@ adminRoutes.delete('/users/:id', async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
   const id = c.req.param('id');
-  const force = c.req.query('force') === 'true';
 
   if (id === actor.id) {
     return c.json({ error: 'Cannot delete your own account' }, 400);
@@ -219,32 +218,37 @@ adminRoutes.delete('/users/:id', async (c) => {
     return c.json({ error: 'Cannot delete an Owner account' }, 403);
   }
 
-  const supTxns = await db
-    .select({ id: transactions.id, receiptKey: transactions.receiptKey })
-    .from(transactions)
-    .where(eq(transactions.supervisorId, id));
+  const [txnCountRow, auditCountRow] = await Promise.all([
+    db
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(transactions)
+      .where(eq(transactions.supervisorId, id)),
+    db
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(auditLogs)
+      .where(eq(auditLogs.actorId, id)),
+  ]);
 
-  if (supTxns.length > 0 && !force) {
+  const supTxnCount = Number(txnCountRow[0]?.count ?? 0);
+  const supAuditCount = Number(auditCountRow[0]?.count ?? 0);
+
+  if (supTxnCount > 0 || supAuditCount > 0) {
+    const error =
+      supTxnCount > 0
+        ? `Cannot permanently delete supervisor with ${supTxnCount} transaction(s). Disable instead. / इस सुपरवाइज़र के ${supTxnCount} लेन-देन दर्ज हैं, इसलिए स्थायी रूप से नहीं हटाया जा सकता। कृपया खाता बंद (Disable) करें।`
+        : 'Cannot permanently delete user with audit history. Disable instead. / इस उपयोगकर्ता का ऑडिट इतिहास मौजूद है, इसलिए स्थायी रूप से नहीं हटाया जा सकता। कृपया खाता बंद (Disable) करें।';
     return c.json(
       {
-        error: `Supervisor has ${supTxns.length} transaction(s). Confirm force delete or disable instead.`,
-        transactionCount: supTxns.length,
+        error,
+        code: 'HISTORY_PROTECTED',
+        canDisable: true,
+        transactionCount: supTxnCount,
+        auditCount: supAuditCount,
       },
       409
     );
   }
 
-  for (const tx of supTxns) {
-    if (tx.receiptKey) {
-      await c.env.RECEIPTS.delete(tx.receiptKey).catch(() => undefined);
-    }
-  }
-  if (supTxns.length > 0) {
-    await db.delete(transactions).where(eq(transactions.supervisorId, id));
-  }
-
-  // Reassign any historical audit log FK references so audit trail stays intact
-  await db.update(auditLogs).set({ actorId: actor.id }).where(eq(auditLogs.actorId, id));
   await db.delete(supervisorSites).where(eq(supervisorSites.supervisorId, id));
   await db.delete(users).where(eq(users.id, id));
 
@@ -258,7 +262,6 @@ adminRoutes.delete('/users/:id', async (c) => {
       name: existing.name,
       phone: existing.phone,
       role: existing.role,
-      deletedTransactions: supTxns.length,
     },
   });
 
@@ -343,34 +346,27 @@ adminRoutes.delete('/sites/:id', async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
   const id = c.req.param('id');
-  const force = c.req.query('force') === 'true';
 
   const rows = await db.select().from(sites).where(eq(sites.id, id)).limit(1);
   const existing = rows[0];
   if (!existing) return c.json({ error: 'Site not found' }, 404);
 
-  const siteTxns = await db
-    .select({ id: transactions.id, receiptKey: transactions.receiptKey })
+  const txnCountRow = await db
+    .select({ count: sql<number>`COUNT(*)` })
     .from(transactions)
     .where(eq(transactions.siteId, id));
 
-  if (siteTxns.length > 0 && !force) {
+  const siteTxnCount = Number(txnCountRow[0]?.count ?? 0);
+  if (siteTxnCount > 0) {
     return c.json(
       {
-        error: `Site has ${siteTxns.length} transaction(s). Confirm force delete or disable instead.`,
-        transactionCount: siteTxns.length,
+        error: `Cannot permanently delete site with ${siteTxnCount} transaction(s). Disable instead. / इस साइट पर ${siteTxnCount} लेन-देन दर्ज हैं, इसलिए स्थायी रूप से नहीं हटाया जा सकता। कृपया साइट बंद (Disable) करें।`,
+        code: 'HISTORY_PROTECTED',
+        canDisable: true,
+        transactionCount: siteTxnCount,
       },
       409
     );
-  }
-
-  for (const tx of siteTxns) {
-    if (tx.receiptKey) {
-      await c.env.RECEIPTS.delete(tx.receiptKey).catch(() => undefined);
-    }
-  }
-  if (siteTxns.length > 0) {
-    await db.delete(transactions).where(eq(transactions.siteId, id));
   }
 
   await db.delete(supervisorSites).where(eq(supervisorSites.siteId, id));
@@ -381,7 +377,7 @@ adminRoutes.delete('/sites/:id', async (c) => {
     entityId: id,
     actorId: actor.id,
     action: 'delete',
-    before: { id: existing.id, name: existing.name, code: existing.code, deletedTransactions: siteTxns.length },
+    before: { id: existing.id, name: existing.name, code: existing.code },
   });
 
   return c.json({ ok: true });
