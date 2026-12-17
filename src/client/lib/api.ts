@@ -79,6 +79,9 @@ export interface TransactionsResponse {
     balancePaise: number;
     count: number;
   };
+  totalCount: number;
+  limit: number;
+  isTruncated: boolean;
   bySupervisor: Array<{
     supervisorId: string;
     supervisorName: string;

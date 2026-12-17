@@ -1,0 +1,180 @@
+import { and, asc, desc, eq, gte, lte, or, sql, type SQL } from 'drizzle-orm';
+import type { AppDatabase } from '../../types';
+import { categories, heads, sites, transactions, users } from '../../db/schema';
+
+export interface LedgerFilterInput {
+  siteId?: string;
+  supervisorId?: string;
+  type?: string;
+  mode?: string;
+  from?: string;
+  to?: string;
+  q?: string;
+}
+
+export interface LedgerFilterActor {
+  id: string;
+  role: 'owner' | 'supervisor';
+}
+
+export function escapeLikePattern(term: string): string {
+  return term.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+export function buildLedgerFilter(
+  query: LedgerFilterInput,
+  actor: LedgerFilterActor
+): { whereClause: SQL | undefined; searchNeedle: string } {
+  const conditions: SQL[] = [];
+
+  if (actor.role === 'supervisor') {
+    conditions.push(eq(transactions.supervisorId, actor.id));
+  } else if (query.supervisorId) {
+    conditions.push(eq(transactions.supervisorId, query.supervisorId));
+  }
+
+  if (query.siteId) conditions.push(eq(transactions.siteId, query.siteId));
+  if (query.type === 'received' || query.type === 'paid') {
+    conditions.push(eq(transactions.type, query.type));
+  }
+  if (query.mode === 'cash' || query.mode === 'upi' || query.mode === 'bank') {
+    conditions.push(eq(transactions.mode, query.mode));
+  }
+  if (query.from) conditions.push(gte(transactions.txnDate, query.from));
+  if (query.to) conditions.push(lte(transactions.txnDate, query.to));
+
+  const searchNeedle = query.q?.trim() ?? '';
+  if (searchNeedle) {
+    const pattern = `%${escapeLikePattern(searchNeedle)}%`;
+    const searchCond = or(
+      sql`${transactions.details} LIKE ${pattern} ESCAPE '\\'`,
+      sql`COALESCE(${heads.nameEn}, '') LIKE ${pattern} ESCAPE '\\'`,
+      sql`COALESCE(${heads.nameHi}, '') LIKE ${pattern} ESCAPE '\\'`,
+      sql`COALESCE(${sites.name}, '') LIKE ${pattern} ESCAPE '\\'`,
+      sql`COALESCE(${users.name}, '') LIKE ${pattern} ESCAPE '\\'`
+    );
+    if (searchCond) conditions.push(searchCond);
+  }
+
+  return {
+    whereClause: conditions.length > 0 ? and(...conditions) : undefined,
+    searchNeedle,
+  };
+}
+
+export async function queryLedgerSummary(db: AppDatabase, whereClause: SQL | undefined) {
+  const rows = await db
+    .select({
+      receivedPaise: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+      paidPaise: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'paid' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+      count: sql<number>`COUNT(*)`,
+    })
+    .from(transactions)
+    .leftJoin(users, eq(transactions.supervisorId, users.id))
+    .leftJoin(sites, eq(transactions.siteId, sites.id))
+    .leftJoin(heads, eq(transactions.headId, heads.id))
+    .where(whereClause);
+
+  const row = rows[0];
+  const receivedPaise = Number(row?.receivedPaise ?? 0);
+  const paidPaise = Number(row?.paidPaise ?? 0);
+  const count = Number(row?.count ?? 0);
+  return {
+    receivedPaise,
+    paidPaise,
+    balancePaise: receivedPaise - paidPaise,
+    count,
+  };
+}
+
+export async function queryLedgerBySupervisor(db: AppDatabase, whereClause: SQL | undefined) {
+  const rows = await db
+    .select({
+      supervisorId: transactions.supervisorId,
+      supervisorName: sql<string>`COALESCE(${users.name}, 'Unknown')`,
+      receivedPaise: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+      paidPaise: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'paid' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+      count: sql<number>`COUNT(*)`,
+    })
+    .from(transactions)
+    .leftJoin(users, eq(transactions.supervisorId, users.id))
+    .leftJoin(sites, eq(transactions.siteId, sites.id))
+    .leftJoin(heads, eq(transactions.headId, heads.id))
+    .where(whereClause)
+    .groupBy(transactions.supervisorId, users.name)
+    .orderBy(asc(users.name));
+
+  return rows.map((r) => ({
+    supervisorId: r.supervisorId,
+    supervisorName: r.supervisorName,
+    receivedPaise: Number(r.receivedPaise ?? 0),
+    paidPaise: Number(r.paidPaise ?? 0),
+    count: Number(r.count ?? 0),
+  }));
+}
+
+export async function queryLedgerBySite(db: AppDatabase, whereClause: SQL | undefined) {
+  const rows = await db
+    .select({
+      siteId: transactions.siteId,
+      siteName: sql<string>`COALESCE(${sites.name}, 'Unknown')`,
+      receivedPaise: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+      paidPaise: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'paid' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+      count: sql<number>`COUNT(*)`,
+    })
+    .from(transactions)
+    .leftJoin(users, eq(transactions.supervisorId, users.id))
+    .leftJoin(sites, eq(transactions.siteId, sites.id))
+    .leftJoin(heads, eq(transactions.headId, heads.id))
+    .where(whereClause)
+    .groupBy(transactions.siteId, sites.name)
+    .orderBy(asc(sites.name));
+
+  return rows.map((r) => ({
+    siteId: r.siteId,
+    siteName: r.siteName,
+    receivedPaise: Number(r.receivedPaise ?? 0),
+    paidPaise: Number(r.paidPaise ?? 0),
+    count: Number(r.count ?? 0),
+  }));
+}
+
+export async function queryFilteredTransactions(
+  db: AppDatabase,
+  whereClause: SQL | undefined,
+  limit?: number
+) {
+  const base = db
+    .select({
+      id: transactions.id,
+      clientMutationId: transactions.clientMutationId,
+      supervisorId: transactions.supervisorId,
+      siteId: transactions.siteId,
+      type: transactions.type,
+      amountPaise: transactions.amountPaise,
+      mode: transactions.mode,
+      txnDate: transactions.txnDate,
+      categoryId: transactions.categoryId,
+      headId: transactions.headId,
+      details: transactions.details,
+      receiptKey: transactions.receiptKey,
+      createdAt: transactions.createdAt,
+      updatedAt: transactions.updatedAt,
+      supervisorName: users.name,
+      siteName: sites.name,
+      siteCode: sites.code,
+      categoryNameEn: categories.nameEn,
+      categoryNameHi: categories.nameHi,
+      headNameEn: heads.nameEn,
+      headNameHi: heads.nameHi,
+    })
+    .from(transactions)
+    .leftJoin(users, eq(transactions.supervisorId, users.id))
+    .leftJoin(sites, eq(transactions.siteId, sites.id))
+    .leftJoin(categories, eq(transactions.categoryId, categories.id))
+    .leftJoin(heads, eq(transactions.headId, heads.id))
+    .where(whereClause)
+    .orderBy(desc(transactions.txnDate), desc(transactions.createdAt));
+
+  return limit !== undefined ? await base.limit(limit) : await base;
+}

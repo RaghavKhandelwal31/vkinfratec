@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -69,82 +69,16 @@ export function OwnerDashboard({
   const [actionError, setActionError] = useState('');
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  // Instant client-side text search so typing causes zero server lag
-  const view = useMemo(() => {
-    const allTxns = data?.transactions ?? [];
-    const needle = filters.q.trim().toLowerCase();
-    const filteredTxns = needle
-      ? allTxns.filter(
-          (tx) =>
-            tx.details.toLowerCase().includes(needle) ||
-            tx.headNameEn.toLowerCase().includes(needle) ||
-            tx.headNameHi.toLowerCase().includes(needle) ||
-            tx.siteName.toLowerCase().includes(needle) ||
-            tx.supervisorName.toLowerCase().includes(needle)
-        )
-      : allTxns;
-
-    if (!needle && data) {
-      return {
-        transactions: filteredTxns,
-        summary: data.summary,
-        bySupervisor: data.bySupervisor,
-        bySite: data.bySite,
-      };
-    }
-
-    let receivedPaise = 0;
-    let paidPaise = 0;
-    const supMap = new Map<
-      string,
-      { supervisorId: string; supervisorName: string; receivedPaise: number; paidPaise: number; count: number }
-    >();
-    const siteMap = new Map<
-      string,
-      { siteId: string; siteName: string; receivedPaise: number; paidPaise: number; count: number }
-    >();
-
-    for (const tx of filteredTxns) {
-      if (tx.type === 'received') receivedPaise += tx.amountPaise;
-      else paidPaise += tx.amountPaise;
-
-      const sAcc = supMap.get(tx.supervisorId) ?? {
-        supervisorId: tx.supervisorId,
-        supervisorName: tx.supervisorName,
-        receivedPaise: 0,
-        paidPaise: 0,
-        count: 0,
-      };
-      if (tx.type === 'received') sAcc.receivedPaise += tx.amountPaise;
-      else sAcc.paidPaise += tx.amountPaise;
-      sAcc.count += 1;
-      supMap.set(tx.supervisorId, sAcc);
-
-      const siteAcc = siteMap.get(tx.siteId) ?? {
-        siteId: tx.siteId,
-        siteName: tx.siteName,
-        receivedPaise: 0,
-        paidPaise: 0,
-        count: 0,
-      };
-      if (tx.type === 'received') siteAcc.receivedPaise += tx.amountPaise;
-      else siteAcc.paidPaise += tx.amountPaise;
-      siteAcc.count += 1;
-      siteMap.set(tx.siteId, siteAcc);
-    }
-
-    return {
-      transactions: filteredTxns,
-      summary: {
-        receivedPaise,
-        paidPaise,
-        balancePaise: receivedPaise - paidPaise,
-        count: filteredTxns.length,
-      },
-      bySupervisor: Array.from(supMap.values()),
-      bySite: Array.from(siteMap.values()),
-    };
-  }, [data, filters.q]);
+  const view = data ?? {
+    transactions: [],
+    summary: { receivedPaise: 0, paidPaise: 0, balancePaise: 0, count: 0 },
+    totalCount: 0,
+    limit: 200,
+    isTruncated: false,
+    bySupervisor: [],
+    bySite: [],
+  };
+  const isTruncated = view.isTruncated || view.summary.count > view.transactions.length;
 
   const handleDelete = async (tx: TransactionItem) => {
     const label = `${formatINR(tx.amountPaise)} (${tx.headNameEn})`;
@@ -167,6 +101,7 @@ export function OwnerDashboard({
   if (filters.type) exportParams.set('type', filters.type);
   if (filters.from) exportParams.set('from', filters.from);
   if (filters.to) exportParams.set('to', filters.to);
+  if (filters.q.trim()) exportParams.set('q', filters.q.trim());
   const exportHref = `/api/admin/export.csv${exportParams.toString() ? `?${exportParams.toString()}` : ''}`;
 
   const combinedError = actionError || error;
@@ -387,6 +322,14 @@ export function OwnerDashboard({
 
       {/* Audit Ledger Table (Desktop) / Cards (Mobile) */}
       <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
+        {isTruncated ? (
+          <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 text-xs font-semibold text-amber-950 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {t.showingLatest} {view.transactions.length} / {view.summary.count} {t.entriesWord}
+            </span>
+            <span className="text-amber-800">{t.totalsAllMatchNote}</span>
+          </div>
+        ) : null}
         <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse text-sm">
             <thead>

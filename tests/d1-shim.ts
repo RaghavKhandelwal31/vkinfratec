@@ -39,8 +39,12 @@ export function createMemoryD1(): D1Database {
         };
       },
       async raw<T = unknown[]>(): Promise<T[]> {
-        const rows = stmt.all(...bindValues) as Array<Record<string, unknown>>;
-        return rows.map((r) => Object.values(r)) as T[];
+        stmt.setReturnArrays(true);
+        try {
+          return stmt.all(...bindValues) as T[];
+        } finally {
+          stmt.setReturnArrays(false);
+        }
       },
       async run(): Promise<D1Result> {
         const info = stmt.run(...bindValues);

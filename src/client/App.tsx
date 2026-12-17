@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ClipboardList,
   HardHat,
@@ -64,6 +64,8 @@ export function App() {
     to: '',
     q: '',
   });
+  const txnReqIdRef = useRef(0);
+  const lastNonSearchFiltersRef = useRef('');
 
   const toggleLang = () => {
     setLang((prev) => {
@@ -108,30 +110,35 @@ export function App() {
     }
   }, []);
 
-  const loadTransactions = useCallback(
-    async (f: Pick<FilterState, 'siteId' | 'supervisorId' | 'type' | 'from' | 'to'>) => {
-      if (!navigator.onLine) return;
-      setLedgerLoading(true);
-      setLedgerError('');
-      const params = new URLSearchParams();
-      if (f.siteId) params.set('siteId', f.siteId);
-      if (f.supervisorId) params.set('supervisorId', f.supervisorId);
-      if (f.type) params.set('type', f.type);
-      if (f.from) params.set('from', f.from);
-      if (f.to) params.set('to', f.to);
-      try {
-        const res = await apiJson<TransactionsResponse>(
-          `/api/ledger/transactions${params.toString() ? `?${params.toString()}` : ''}`
-        );
+  const loadTransactions = useCallback(async (f: FilterState) => {
+    if (!navigator.onLine) return;
+    const reqId = ++txnReqIdRef.current;
+    setLedgerLoading(true);
+    setLedgerError('');
+    const params = new URLSearchParams();
+    if (f.siteId) params.set('siteId', f.siteId);
+    if (f.supervisorId) params.set('supervisorId', f.supervisorId);
+    if (f.type) params.set('type', f.type);
+    if (f.from) params.set('from', f.from);
+    if (f.to) params.set('to', f.to);
+    if (f.q.trim()) params.set('q', f.q.trim());
+    try {
+      const res = await apiJson<TransactionsResponse>(
+        `/api/ledger/transactions${params.toString() ? `?${params.toString()}` : ''}`
+      );
+      if (reqId === txnReqIdRef.current) {
         setLedgerData(res);
-      } catch (err) {
+      }
+    } catch (err) {
+      if (reqId === txnReqIdRef.current) {
         setLedgerError(err instanceof Error ? err.message : 'Failed to load transactions');
-      } finally {
+      }
+    } finally {
+      if (reqId === txnReqIdRef.current) {
         setLedgerLoading(false);
       }
-    },
-    []
-  );
+    }
+  }, []);
 
   const loadAdminOverview = useCallback(async () => {
     if (!navigator.onLine) return;
@@ -166,25 +173,30 @@ export function App() {
     void refreshOutbox();
   }, [loadBootstrap, refreshOutbox]);
 
-  // Preload transactions (and admin overview for Owner) on server filter change
+  // Load transactions from server on filter change (debouncing text search q)
   useEffect(() => {
     if (!bootstrap?.user) return;
-    void loadTransactions({
-      siteId: filters.siteId,
-      supervisorId: filters.supervisorId,
-      type: filters.type,
-      from: filters.from,
-      to: filters.to,
-    });
-  }, [
-    bootstrap?.user,
-    filters.siteId,
-    filters.supervisorId,
-    filters.type,
-    filters.from,
-    filters.to,
-    loadTransactions,
-  ]);
+    const nonSearchKey = JSON.stringify([
+      bootstrap.user.id,
+      filters.siteId,
+      filters.supervisorId,
+      filters.type,
+      filters.from,
+      filters.to,
+    ]);
+    const nonSearchChanged = lastNonSearchFiltersRef.current !== nonSearchKey;
+    lastNonSearchFiltersRef.current = nonSearchKey;
+
+    if (nonSearchChanged || !filters.q.trim()) {
+      void loadTransactions(filters);
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void loadTransactions(filters);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [bootstrap?.user, filters, loadTransactions]);
 
   useEffect(() => {
     if (bootstrap?.user.role === 'owner') {

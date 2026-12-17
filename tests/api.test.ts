@@ -565,4 +565,273 @@ describe('API integration', () => {
       .first<{ cnt: number }>();
     expect(ownerCnt?.cnt).toBe(1);
   });
+
+  it('preserves duplicate column names in d1-shim raw() JOIN queries', async () => {
+    await seedTestFixtures(db);
+    const rows = await db
+      .prepare(
+        'SELECT u.id, s.id FROM users u JOIN supervisor_sites ss ON ss.supervisor_id = u.id JOIN sites s ON s.id = ss.site_id'
+      )
+      .raw<[string, string]>();
+    expect(rows).toEqual([[TEST_SUPERVISOR.id, 'site_1']]);
+  });
+
+  it('computes SQL totals, server search with escaped wildcards, truncation metadata, and CSV parity over >500 entries including Hindi search', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const { hash: sup2Hash, salt: sup2Salt } = await hashPin('6789');
+
+    const now = Date.now();
+    await db
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, failed_attempts, locked_until, is_active, created_at)
+         VALUES ('usr_sup_2', 'Suresh Patel', '9800000002', ?, ?, 'supervisor', 0, NULL, 1, ?)`
+      )
+      .bind(sup2Hash, sup2Salt, now)
+      .run();
+    await db
+      .prepare(`INSERT INTO sites (id, name, code, is_active, created_at) VALUES ('site_2', 'Raipur Bypass', 'RPR-2', 1, ?)`)
+      .bind(now)
+      .run();
+
+    // Seed 520 entries:
+    // - 300 older (rank > 200): usr_sup_2 / site_2 / received 50_000 / hd_petrol ('पेट्रोल') / 'plain entry'
+    // - 10 older (rank > 200): usr_sup_1 / site_1 / paid 20_000 / hd_maintenance / '100% tank' (literal %)
+    // - 10 older (rank > 200): usr_sup_1 / site_1 / paid 30_000 / hd_maintenance / 'pump_check' (literal _)
+    // - 200 newest (latest 200 returned by default): usr_sup_1 / site_1 / paid 10_000 / hd_diesel ('डीज़ल') / 'latest diesel'
+    const stmt = db.prepare(
+      `INSERT INTO transactions
+       (id, client_mutation_id, supervisor_id, site_id, type, amount_paise, mode, txn_date, category_id, head_id, details, receipt_key, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
+    );
+
+    const inserts: Array<{
+      id: string;
+      supId: string;
+      siteId: string;
+      type: 'received' | 'paid';
+      amount: number;
+      mode: 'cash' | 'upi';
+      date: string;
+      headId: string;
+      details: string;
+      ts: number;
+    }> = [];
+
+    for (let i = 0; i < 300; i += 1) {
+      inserts.push({
+        id: `txn_old_pet_${i}`,
+        supId: 'usr_sup_2',
+        siteId: 'site_2',
+        type: 'received',
+        amount: 50_000,
+        mode: 'bank' as unknown as 'cash',
+        date: '2026-12-01',
+        headId: 'hd_petrol',
+        details: 'plain fill',
+        ts: 1_700_000_000_000 + i,
+      });
+    }
+    for (let i = 0; i < 10; i += 1) {
+      inserts.push({
+        id: `txn_old_pct_${i}`,
+        supId: TEST_SUPERVISOR.id,
+        siteId: 'site_1',
+        type: 'paid',
+        amount: 20_000,
+        mode: 'upi',
+        date: '2026-12-05',
+        headId: 'hd_maintenance',
+        details: '100% tank work',
+        ts: 1_700_000_100_000 + i,
+      });
+    }
+    for (let i = 0; i < 10; i += 1) {
+      inserts.push({
+        id: `txn_old_und_${i}`,
+        supId: TEST_SUPERVISOR.id,
+        siteId: 'site_1',
+        type: 'paid',
+        amount: 30_000,
+        mode: 'upi',
+        date: '2026-12-06',
+        headId: 'hd_maintenance',
+        details: 'pump_check repair',
+        ts: 1_700_000_200_000 + i,
+      });
+    }
+    for (let i = 0; i < 200; i += 1) {
+      inserts.push({
+        id: `txn_new_dsl_${i}`,
+        supId: TEST_SUPERVISOR.id,
+        siteId: 'site_1',
+        type: 'paid',
+        amount: 10_000,
+        mode: 'cash',
+        date: '2026-12-20',
+        headId: 'hd_diesel',
+        details: 'latest diesel',
+        ts: 1_700_000_300_000 + i,
+      });
+    }
+
+    for (const row of inserts) {
+      await stmt
+        .bind(
+          row.id,
+          crypto.randomUUID(),
+          row.supId,
+          row.siteId,
+          row.type,
+          row.amount,
+          row.mode,
+          row.date,
+          'cat_fuel',
+          row.headId,
+          row.details,
+          row.ts,
+          row.ts
+        )
+        .run();
+    }
+
+    const expectedAllReceived = 300 * 50_000;
+    const expectedAllPaid = 10 * 20_000 + 10 * 30_000 + 200 * 10_000;
+
+    type LedgerPayload = {
+      transactions: Array<{ id: string; details: string }>;
+      summary: { receivedPaise: number; paidPaise: number; balancePaise: number; count: number };
+      totalCount?: number;
+      isTruncated?: boolean;
+      bySupervisor: Array<{
+        supervisorId: string;
+        receivedPaise: number;
+        paidPaise: number;
+        count: number;
+      }>;
+      bySite: Array<{ siteId: string; receivedPaise: number; paidPaise: number; count: number }>;
+    };
+
+    const parseCsvTotals = (csvText: string) => {
+      const clean = csvText.replace(/^\uFEFF/, '');
+      const lines = clean.split(/\r?\n/).filter((l) => l.length > 0);
+      const parseLine = (line: string): string[] => {
+        const cols: string[] = [];
+        let cur = '';
+        let inQuotes = false;
+        for (let i = 0; i < line.length; i += 1) {
+          const ch = line[i]!;
+          if (inQuotes) {
+            if (ch === '"' && line[i + 1] === '"') {
+              cur += '"';
+              i += 1;
+            } else if (ch === '"') {
+              inQuotes = false;
+            } else {
+              cur += ch;
+            }
+          } else if (ch === '"') {
+            inQuotes = true;
+          } else if (ch === ',') {
+            cols.push(cur);
+            cur = '';
+          } else {
+            cur += ch;
+          }
+        }
+        cols.push(cur);
+        return cols;
+      };
+
+      const dataLines = lines.slice(1); // skip header
+      let receivedPaise = 0;
+      let paidPaise = 0;
+      for (const line of dataLines) {
+        const cols = parseLine(line);
+        receivedPaise += Math.round(Number(cols[4] ?? 0) * 100);
+        paidPaise += Math.round(Number(cols[5] ?? 0) * 100);
+      }
+      return {
+        count: dataLines.length,
+        receivedPaise,
+        paidPaise,
+        balancePaise: receivedPaise - paidPaise,
+      };
+    };
+
+    const fetchScreenAndCsv = async (qs: string) => {
+      const suffix = qs ? `?${qs}` : '';
+      const [screenRes, csvRes] = await Promise.all([
+        app.request(`/api/ledger/transactions${suffix}`, { headers: { Cookie: ownerCookie } }, env),
+        app.request(`/api/admin/export.csv${suffix}`, { headers: { Cookie: ownerCookie } }, env),
+      ]);
+      expect(screenRes.status).toBe(200);
+      expect(csvRes.status).toBe(200);
+      const screen = (await screenRes.json()) as LedgerPayload;
+      const csvTotals = parseCsvTotals(await csvRes.text());
+      return { screen, csvTotals };
+    };
+
+    // 1. Default 520 entries: list shows latest 200, totals/breakdowns cover ALL 520, matches CSV
+    const all = await fetchScreenAndCsv('');
+    expect(all.screen.transactions).toHaveLength(200);
+    expect(all.screen.isTruncated).toBe(true);
+    expect(all.screen.totalCount).toBe(520);
+    expect(all.screen.summary).toEqual({
+      receivedPaise: expectedAllReceived,
+      paidPaise: expectedAllPaid,
+      balancePaise: expectedAllReceived - expectedAllPaid,
+      count: 520,
+    });
+    expect(all.screen.bySupervisor.find((s) => s.supervisorId === 'usr_sup_2')).toMatchObject({
+      receivedPaise: expectedAllReceived,
+      paidPaise: 0,
+      count: 300,
+    });
+    expect(all.screen.bySite.find((s) => s.siteId === 'site_2')).toMatchObject({
+      receivedPaise: expectedAllReceived,
+      paidPaise: 0,
+      count: 300,
+    });
+    expect(all.csvTotals).toEqual(all.screen.summary);
+
+    // 2. Server text search covers rows beyond latest 200, including Hindi head search, and CSV matches screen
+    const hindiSearch = await fetchScreenAndCsv(`q=${encodeURIComponent('पेट्रोल')}`);
+    expect(hindiSearch.screen.summary).toEqual({
+      receivedPaise: expectedAllReceived,
+      paidPaise: 0,
+      balancePaise: expectedAllReceived,
+      count: 300,
+    });
+    expect(hindiSearch.screen.transactions).toHaveLength(200);
+    expect(hindiSearch.screen.isTruncated).toBe(true);
+    expect(hindiSearch.csvTotals).toEqual(hindiSearch.screen.summary);
+
+    const hindiFiltered = await fetchScreenAndCsv(
+      `siteId=site_1&type=paid&q=${encodeURIComponent('डीज़ल')}`
+    );
+    expect(hindiFiltered.screen.summary.count).toBe(200);
+    expect(hindiFiltered.screen.summary.paidPaise).toBe(200 * 10_000);
+    expect(hindiFiltered.screen.isTruncated).toBe(false);
+    expect(hindiFiltered.csvTotals).toEqual(hindiFiltered.screen.summary);
+
+    // 3. Search escapes SQL LIKE wildcards % and _ cleanly
+    const pctSearch = await fetchScreenAndCsv(`q=${encodeURIComponent('%')}`);
+    expect(pctSearch.screen.summary).toEqual({
+      receivedPaise: 0,
+      paidPaise: 10 * 20_000,
+      balancePaise: -(10 * 20_000),
+      count: 10,
+    });
+    expect(pctSearch.csvTotals).toEqual(pctSearch.screen.summary);
+
+    const undSearch = await fetchScreenAndCsv(`q=${encodeURIComponent('_')}`);
+    expect(undSearch.screen.summary).toEqual({
+      receivedPaise: 0,
+      paidPaise: 10 * 30_000,
+      balancePaise: -(10 * 30_000),
+      count: 10,
+    });
+    expect(undSearch.csvTotals).toEqual(undSearch.screen.summary);
+  });
 });

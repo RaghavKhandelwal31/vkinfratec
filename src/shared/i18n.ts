@@ -73,6 +73,9 @@ export const STRINGS = {
     active: 'Active',
     inactive: 'Disabled',
     locked: 'PIN Locked',
+    showingLatest: 'Showing latest',
+    entriesWord: 'entries',
+    totalsAllMatchNote: 'Totals and CSV export include all matching entries.',
   },
   hi: {
     appTitle: 'VK इंफ्राटेक',
@@ -146,6 +149,9 @@ export const STRINGS = {
     active: 'सक्रिय',
     inactive: 'बंद',
     locked: 'पिन लॉक',
+    showingLatest: 'ताज़ा',
+    entriesWord: 'एंट्री दिख रही हैं',
+    totalsAllMatchNote: 'कुल हिसाब और CSV डाउनलोड में सभी एंट्री शामिल हैं।',
   },
 } as const;
 

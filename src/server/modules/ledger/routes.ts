@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, desc, eq, gte, inArray, lte, type SQL } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import type { AppEnv, AppDatabase } from '../../types';
 import {
   categories,
@@ -7,11 +7,17 @@ import {
   sites,
   supervisorSites,
   transactions,
-  users,
 } from '../../db/schema';
 import { CreateTransactionSchema, UpdateTransactionSchema } from '../../../shared/schemas';
 import { requireAuth } from '../../middleware/auth';
 import { recordAudit } from '../../lib/audit';
+import {
+  buildLedgerFilter,
+  queryFilteredTransactions,
+  queryLedgerBySite,
+  queryLedgerBySupervisor,
+  queryLedgerSummary,
+} from './filters';
 
 export const SUPERVISOR_EDIT_WINDOW_MS = 30 * 60 * 1000;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
@@ -61,130 +67,52 @@ ledgerRoutes.get('/transactions', async (c) => {
   const db = c.get('db');
   const query = c.req.query();
 
-  const conditions: SQL[] = [];
-  if (user.role === 'supervisor') {
-    conditions.push(eq(transactions.supervisorId, user.id));
-  } else if (query.supervisorId) {
-    conditions.push(eq(transactions.supervisorId, query.supervisorId));
-  }
-
-  if (query.siteId) conditions.push(eq(transactions.siteId, query.siteId));
-  if (query.type === 'received' || query.type === 'paid') {
-    conditions.push(eq(transactions.type, query.type));
-  }
-  if (query.mode === 'cash' || query.mode === 'upi' || query.mode === 'bank') {
-    conditions.push(eq(transactions.mode, query.mode));
-  }
-  if (query.from) conditions.push(gte(transactions.txnDate, query.from));
-  if (query.to) conditions.push(lte(transactions.txnDate, query.to));
-
+  const { whereClause } = buildLedgerFilter(query, user);
   const limit = Math.min(Math.max(Number(query.limit ?? 200) || 200, 1), 500);
-  const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-  const [rows, userRows, siteRows, categoryRows, headRows] = await Promise.all([
-    db
-      .select()
-      .from(transactions)
-      .where(whereClause)
-      .orderBy(desc(transactions.txnDate), desc(transactions.createdAt))
-      .limit(limit),
-    db.select({ id: users.id, name: users.name, phone: users.phone }).from(users),
-    db.select({ id: sites.id, name: sites.name, code: sites.code }).from(sites),
-    db.select().from(categories),
-    db.select().from(heads),
+  const [rows, summary, bySupervisor, bySite] = await Promise.all([
+    queryFilteredTransactions(db, whereClause, limit),
+    queryLedgerSummary(db, whereClause),
+    queryLedgerBySupervisor(db, whereClause),
+    queryLedgerBySite(db, whereClause),
   ]);
 
-  const userMap = new Map(userRows.map((u) => [u.id, u]));
-  const siteMap = new Map(siteRows.map((s) => [s.id, s]));
-  const catMap = new Map(categoryRows.map((cat) => [cat.id, cat]));
-  const headMap = new Map(headRows.map((h) => [h.id, h]));
-
-  const searchNeedle = query.q?.trim().toLowerCase() ?? '';
   const now = Date.now();
-
-  const enriched = rows
-    .map((tx) => {
-      const sup = userMap.get(tx.supervisorId);
-      const site = siteMap.get(tx.siteId);
-      const cat = catMap.get(tx.categoryId);
-      const head = headMap.get(tx.headId);
-      const canEdit =
-        user.role === 'owner' ||
-        (tx.supervisorId === user.id && now - tx.createdAt <= SUPERVISOR_EDIT_WINDOW_MS);
-
-      return {
-        ...tx,
-        supervisorName: sup?.name ?? 'Unknown',
-        siteName: site?.name ?? 'Unknown',
-        siteCode: site?.code ?? '',
-        categoryNameEn: cat?.nameEn ?? '',
-        categoryNameHi: cat?.nameHi ?? '',
-        headNameEn: head?.nameEn ?? '',
-        headNameHi: head?.nameHi ?? '',
-        canEdit,
-      };
-    })
-    .filter((tx) => {
-      if (!searchNeedle) return true;
-      return (
-        tx.details.toLowerCase().includes(searchNeedle) ||
-        tx.headNameEn.toLowerCase().includes(searchNeedle) ||
-        tx.headNameHi.toLowerCase().includes(searchNeedle) ||
-        tx.siteName.toLowerCase().includes(searchNeedle) ||
-        tx.supervisorName.toLowerCase().includes(searchNeedle)
-      );
-    });
-
-  let receivedPaise = 0;
-  let paidPaise = 0;
-  const bySupervisorMap = new Map<
-    string,
-    { supervisorId: string; supervisorName: string; receivedPaise: number; paidPaise: number; count: number }
-  >();
-  const bySiteMap = new Map<
-    string,
-    { siteId: string; siteName: string; receivedPaise: number; paidPaise: number; count: number }
-  >();
-
-  for (const tx of enriched) {
-    if (tx.type === 'received') receivedPaise += tx.amountPaise;
-    else paidPaise += tx.amountPaise;
-
-    const supAcc = bySupervisorMap.get(tx.supervisorId) ?? {
-      supervisorId: tx.supervisorId,
-      supervisorName: tx.supervisorName,
-      receivedPaise: 0,
-      paidPaise: 0,
-      count: 0,
-    };
-    if (tx.type === 'received') supAcc.receivedPaise += tx.amountPaise;
-    else supAcc.paidPaise += tx.amountPaise;
-    supAcc.count += 1;
-    bySupervisorMap.set(tx.supervisorId, supAcc);
-
-    const siteAcc = bySiteMap.get(tx.siteId) ?? {
-      siteId: tx.siteId,
-      siteName: tx.siteName,
-      receivedPaise: 0,
-      paidPaise: 0,
-      count: 0,
-    };
-    if (tx.type === 'received') siteAcc.receivedPaise += tx.amountPaise;
-    else siteAcc.paidPaise += tx.amountPaise;
-    siteAcc.count += 1;
-    bySiteMap.set(tx.siteId, siteAcc);
-  }
+  const enriched = rows.map((tx) => ({
+    id: tx.id,
+    clientMutationId: tx.clientMutationId,
+    supervisorId: tx.supervisorId,
+    siteId: tx.siteId,
+    type: tx.type,
+    amountPaise: tx.amountPaise,
+    mode: tx.mode,
+    txnDate: tx.txnDate,
+    categoryId: tx.categoryId,
+    headId: tx.headId,
+    details: tx.details,
+    receiptKey: tx.receiptKey,
+    createdAt: tx.createdAt,
+    updatedAt: tx.updatedAt,
+    supervisorName: tx.supervisorName ?? 'Unknown',
+    siteName: tx.siteName ?? 'Unknown',
+    siteCode: tx.siteCode ?? '',
+    categoryNameEn: tx.categoryNameEn ?? '',
+    categoryNameHi: tx.categoryNameHi ?? '',
+    headNameEn: tx.headNameEn ?? '',
+    headNameHi: tx.headNameHi ?? '',
+    canEdit:
+      user.role === 'owner' ||
+      (tx.supervisorId === user.id && now - tx.createdAt <= SUPERVISOR_EDIT_WINDOW_MS),
+  }));
 
   return c.json({
     transactions: enriched,
-    summary: {
-      receivedPaise,
-      paidPaise,
-      balancePaise: receivedPaise - paidPaise,
-      count: enriched.length,
-    },
-    bySupervisor: Array.from(bySupervisorMap.values()),
-    bySite: Array.from(bySiteMap.values()),
+    summary,
+    totalCount: summary.count,
+    limit,
+    isTruncated: summary.count > enriched.length,
+    bySupervisor,
+    bySite,
   });
 });
 
@@ -434,6 +362,3 @@ ledgerRoutes.get('/transactions/:id/receipt', async (c) => {
     },
   });
 });
-
-// Unused import guard for inArray if needed later
-void inArray;

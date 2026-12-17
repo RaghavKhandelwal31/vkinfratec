@@ -133,9 +133,17 @@ export function SupervisorHistory({
 
       {/* Synced Transactions */}
       <section className="space-y-2.5">
-        <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600 px-1">
-          {t.recentTitle} ({data?.transactions.length ?? 0})
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600">
+            {t.recentTitle} ({data?.transactions.length ?? 0}
+            {data && data.summary.count > data.transactions.length ? ` / ${data.summary.count}` : ''})
+          </h2>
+          {data && (data.isTruncated || data.summary.count > data.transactions.length) ? (
+            <span className="text-xs font-semibold text-amber-900 bg-amber-100 px-2.5 py-0.5 rounded-full">
+              {t.showingLatest} {data.transactions.length} / {data.summary.count}
+            </span>
+          ) : null}
+        </div>
 
         {!data || data.transactions.length === 0 ? (
           <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-6 text-center text-slate-500 font-medium">

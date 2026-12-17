@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, desc, eq, gte, lte, type SQL } from 'drizzle-orm';
+import { asc, desc, eq } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import {
   auditLogs,
@@ -21,6 +21,7 @@ import {
 import { hashPin } from '../../lib/crypto';
 import { recordAudit } from '../../lib/audit';
 import { requireOwner } from '../../middleware/auth';
+import { buildLedgerFilter, queryFilteredTransactions } from '../ledger/filters';
 
 export const adminRoutes = new Hono<AppEnv>();
 adminRoutes.use('*', requireOwner);
@@ -437,33 +438,10 @@ adminRoutes.delete('/heads/:id', async (c) => {
 });
 
 adminRoutes.get('/export.csv', async (c) => {
+  const actor = c.get('user')!;
   const db = c.get('db');
-  const query = c.req.query();
-  const conditions: SQL[] = [];
-  if (query.siteId) conditions.push(eq(transactions.siteId, query.siteId));
-  if (query.supervisorId) conditions.push(eq(transactions.supervisorId, query.supervisorId));
-  if (query.type === 'received' || query.type === 'paid') {
-    conditions.push(eq(transactions.type, query.type));
-  }
-  if (query.from) conditions.push(gte(transactions.txnDate, query.from));
-  if (query.to) conditions.push(lte(transactions.txnDate, query.to));
-
-  const [rows, userRows, siteRows, catRows, headRows] = await Promise.all([
-    db
-      .select()
-      .from(transactions)
-      .where(conditions.length ? and(...conditions) : undefined)
-      .orderBy(desc(transactions.txnDate), desc(transactions.createdAt)),
-    db.select({ id: users.id, name: users.name }).from(users),
-    db.select({ id: sites.id, name: sites.name, code: sites.code }).from(sites),
-    db.select().from(categories),
-    db.select().from(heads),
-  ]);
-
-  const userMap = new Map(userRows.map((u) => [u.id, u.name]));
-  const siteMap = new Map(siteRows.map((s) => [s.id, `${s.name} (${s.code})`]));
-  const catMap = new Map(catRows.map((cat) => [cat.id, cat.nameEn]));
-  const headMap = new Map(headRows.map((h) => [h.id, h.nameEn]));
+  const { whereClause } = buildLedgerFilter(c.req.query(), actor);
+  const rows = await queryFilteredTransactions(db, whereClause);
 
   const headers = [
     'Date',
@@ -483,17 +461,22 @@ adminRoutes.get('/export.csv', async (c) => {
   const lines = [headers.map(csvCell).join(',')];
   for (const tx of rows) {
     const rupees = (tx.amountPaise / 100).toFixed(2);
+    const siteLabel = tx.siteName
+      ? tx.siteCode
+        ? `${tx.siteName} (${tx.siteCode})`
+        : tx.siteName
+      : tx.siteId;
     lines.push(
       [
         tx.txnDate,
-        userMap.get(tx.supervisorId) ?? tx.supervisorId,
-        siteMap.get(tx.siteId) ?? tx.siteId,
+        tx.supervisorName ?? tx.supervisorId,
+        siteLabel,
         tx.type.toUpperCase(),
         tx.type === 'received' ? rupees : '0.00',
         tx.type === 'paid' ? rupees : '0.00',
         tx.mode.toUpperCase(),
-        catMap.get(tx.categoryId) ?? tx.categoryId,
-        headMap.get(tx.headId) ?? tx.headId,
+        tx.categoryNameEn || tx.categoryId,
+        tx.headNameEn || tx.headId,
         tx.details,
         tx.receiptKey ? 'Yes' : 'No',
         tx.id,
