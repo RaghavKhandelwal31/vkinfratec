@@ -8,6 +8,7 @@ export interface SessionTokenPayload {
   name: string;
   phone: string;
   role: UserRole;
+  sv?: number;
   exp: number;
 }
 
@@ -123,6 +124,12 @@ export async function verifySessionToken(
       new TextDecoder().decode(fromBase64Url(encodedPayload))
     ) as SessionTokenPayload;
     if (!payload.sub || !payload.role || typeof payload.exp !== 'number') return null;
+    if (
+      payload.sv !== undefined &&
+      (typeof payload.sv !== 'number' || !Number.isInteger(payload.sv) || payload.sv < 0)
+    ) {
+      return null;
+    }
     if (payload.exp <= nowSec) return null;
     return payload;
   } catch {

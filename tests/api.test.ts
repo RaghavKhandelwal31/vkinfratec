@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/server/index';
 import type { EnvBindings } from '../src/server/types';
@@ -1077,5 +1079,242 @@ describe('API integration', () => {
       .bind(created.transaction.id)
       .first<{ receipt_key: string | null }>();
     expect(txnRow?.receipt_key).toBeNull();
+  });
+
+  it('invalidates existing sessions on PIN reset and user disable, while accepting legacy tokens without sv', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+
+    // Pre-deploy token without sv must still authenticate as version 0
+    const legacyToken = await signSessionToken(
+      {
+        sub: TEST_SUPERVISOR.id,
+        name: TEST_SUPERVISOR.name,
+        phone: TEST_SUPERVISOR.phone,
+        role: 'supervisor',
+      },
+      env.SESSION_SECRET!
+    );
+    const legacyBoot = await app.request(
+      '/api/ledger/bootstrap',
+      { headers: { Cookie: `vk_session=${legacyToken}` } },
+      env
+    );
+    expect(legacyBoot.status).toBe(200);
+
+    // Resetting PIN must immediately invalidate both current and legacy supervisor sessions
+    const resetRes = await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}/reset-pin`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ pin: '8888' }),
+      },
+      env
+    );
+    expect(resetRes.status).toBe(200);
+
+    expect(
+      (await app.request('/api/ledger/bootstrap', { headers: { Cookie: supCookie } }, env)).status
+    ).toBe(401);
+    expect(
+      (
+        await app.request(
+          '/api/ledger/bootstrap',
+          { headers: { Cookie: `vk_session=${legacyToken}` } },
+          env
+        )
+      ).status
+    ).toBe(401);
+
+    // Re-login with new PIN succeeds, and disabling user also increments session version permanently
+    const freshCookie = await loginCookie(TEST_SUPERVISOR.phone, '8888');
+    expect(
+      (await app.request('/api/ledger/bootstrap', { headers: { Cookie: freshCookie } }, env)).status
+    ).toBe(200);
+
+    const disableRes = await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ isActive: false }),
+      },
+      env
+    );
+    expect(disableRes.status).toBe(200);
+    expect(
+      (await app.request('/api/ledger/bootstrap', { headers: { Cookie: freshCookie } }, env)).status
+    ).toBe(401);
+
+    // Even after re-enabling, the pre-disable session remains signed out
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ isActive: true }),
+      },
+      env
+    );
+    expect(
+      (await app.request('/api/ledger/bootstrap', { headers: { Cookie: freshCookie } }, env)).status
+    ).toBe(401);
+  });
+
+  it('escalates repeated lockouts (15m -> 1h -> 24h) and resets lockout_count on login, unlock, and PIN reset', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+
+    const failFiveTimes = async () => {
+      for (let i = 0; i < 5; i += 1) {
+        const res = await app.request(
+          '/api/auth/login',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone: TEST_SUPERVISOR.phone, pin: '9999' }),
+          },
+          env
+        );
+        expect(res.status).toBe(401);
+      }
+    };
+
+    const getLockState = async () =>
+      await db
+        .prepare('SELECT failed_attempts, locked_until, lockout_count FROM users WHERE id = ?')
+        .bind(TEST_SUPERVISOR.id)
+        .first<{ failed_attempts: number; locked_until: number | null; lockout_count: number }>();
+
+    // Lockout 1: 15 minutes
+    const t1 = Date.now();
+    await failFiveTimes();
+    const s1 = await getLockState();
+    expect(s1?.lockout_count).toBe(1);
+    expect(s1!.locked_until! - t1).toBeGreaterThanOrEqual(14 * 60_000);
+    expect(s1!.locked_until! - t1).toBeLessThanOrEqual(15 * 60_000 + 10_000);
+
+    // Expire lock -> Lockout 2: 1 hour
+    await db
+      .prepare('UPDATE users SET locked_until = ? WHERE id = ?')
+      .bind(Date.now() - 1_000, TEST_SUPERVISOR.id)
+      .run();
+    const t2 = Date.now();
+    await failFiveTimes();
+    const s2 = await getLockState();
+    expect(s2?.lockout_count).toBe(2);
+    expect(s2!.locked_until! - t2).toBeGreaterThanOrEqual(59 * 60_000);
+    expect(s2!.locked_until! - t2).toBeLessThanOrEqual(60 * 60_000 + 10_000);
+
+    // Expire lock -> Lockout 3: 24 hours
+    await db
+      .prepare('UPDATE users SET locked_until = ? WHERE id = ?')
+      .bind(Date.now() - 1_000, TEST_SUPERVISOR.id)
+      .run();
+    const t3 = Date.now();
+    await failFiveTimes();
+    const s3 = await getLockState();
+    expect(s3?.lockout_count).toBe(3);
+    expect(s3!.locked_until! - t3).toBeGreaterThanOrEqual(23 * 60 * 60_000);
+    expect(s3!.locked_until! - t3).toBeLessThanOrEqual(24 * 60 * 60_000 + 10_000);
+
+    // 1. Owner unlock resets lockout_count to 0 -> next lock is 15 minutes again
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ unlock: true }),
+      },
+      env
+    );
+    expect(await getLockState()).toEqual({ failed_attempts: 0, locked_until: null, lockout_count: 0 });
+    await failFiveTimes();
+    expect((await getLockState())?.lockout_count).toBe(1);
+
+    // 2. PIN reset resets lockout_count to 0
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}/reset-pin`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ pin: TEST_SUPERVISOR.pin }),
+      },
+      env
+    );
+    expect(await getLockState()).toEqual({ failed_attempts: 0, locked_until: null, lockout_count: 0 });
+
+    // 3. Successful login after expiry resets lockout_count to 0
+    await failFiveTimes();
+    expect((await getLockState())?.lockout_count).toBe(1);
+    await db
+      .prepare('UPDATE users SET locked_until = ? WHERE id = ?')
+      .bind(Date.now() - 1_000, TEST_SUPERVISOR.id)
+      .run();
+    await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    expect(await getLockState()).toEqual({ failed_attempts: 0, locked_until: null, lockout_count: 0 });
+  });
+
+  it('migrates an existing pre-0002 database without data loss and honors pre-deploy tokens', async () => {
+    const migDb = createMemoryD1();
+    const m0 = readFileSync(resolve(process.cwd(), 'drizzle', '0000_broad_wong.sql'), 'utf8').replaceAll(
+      '--> statement-breakpoint',
+      ''
+    );
+    const m1 = readFileSync(resolve(process.cwd(), 'drizzle', '0001_standard_heads.sql'), 'utf8');
+    await migDb.exec(m0);
+    await migDb.exec(m1);
+
+    const migEnv: EnvBindings = {
+      ...env,
+      DB: migDb,
+    };
+
+    await seedTestFixtures(migDb);
+    await migDb
+      .prepare(
+        `INSERT INTO transactions
+         (id, client_mutation_id, supervisor_id, site_id, type, amount_paise, mode, txn_date, category_id, head_id, details, receipt_key, created_at, updated_at)
+         VALUES ('txn_pre', ?, ?, 'site_1', 'paid', 42000, 'cash', '2026-12-10', 'cat_fuel', 'hd_petrol', 'Pre-migration entry', NULL, 1700000000000, 1700000000000)`
+      )
+      .bind(crypto.randomUUID(), TEST_SUPERVISOR.id)
+      .run();
+
+    const preDeployToken = await signSessionToken(
+      {
+        sub: TEST_SUPERVISOR.id,
+        name: TEST_SUPERVISOR.name,
+        phone: TEST_SUPERVISOR.phone,
+        role: 'supervisor',
+      },
+      env.SESSION_SECRET!
+    );
+
+    const m2 = readFileSync(
+      resolve(process.cwd(), 'drizzle', '0002_session_and_lockout.sql'),
+      'utf8'
+    );
+    await migDb.exec(m2);
+
+    const userRow = await migDb
+      .prepare('SELECT id, session_version, lockout_count FROM users WHERE id = ?')
+      .bind(TEST_SUPERVISOR.id)
+      .first<{ id: string; session_version: number; lockout_count: number }>();
+    expect(userRow).toEqual({ id: TEST_SUPERVISOR.id, session_version: 0, lockout_count: 0 });
+
+    const txnRow = await migDb
+      .prepare('SELECT amount_paise, details FROM transactions WHERE id = ?')
+      .bind('txn_pre')
+      .first<{ amount_paise: number; details: string }>();
+    expect(txnRow).toEqual({ amount_paise: 42000, details: 'Pre-migration entry' });
+
+    const bootAfterMigrate = await app.request(
+      '/api/ledger/bootstrap',
+      { headers: { Cookie: `vk_session=${preDeployToken}` } },
+      migEnv
+    );
+    expect(bootAfterMigrate.status).toBe(200);
   });
 });

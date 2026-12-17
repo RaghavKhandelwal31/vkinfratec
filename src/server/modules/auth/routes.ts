@@ -8,7 +8,9 @@ import { signSessionToken, verifyPin } from '../../lib/crypto';
 import { getSessionSecret, requireAuth, SESSION_COOKIE_NAME } from '../../middleware/auth';
 
 const MAX_FAILED_ATTEMPTS = 5;
-const LOCK_DURATION_MS = 15 * 60 * 1000;
+const LOCK_15M_MS = 15 * 60 * 1000;
+const LOCK_1H_MS = 60 * 60 * 1000;
+const LOCK_24H_MS = 24 * 60 * 60 * 1000;
 
 export const authRoutes = new Hono<AppEnv>();
 
@@ -22,15 +24,28 @@ authRoutes.post('/login', async (c) => {
   const db = c.get('db');
   const { phone, pin } = parsed.data;
   const now = Date.now();
-  const lockUntilTs = now + LOCK_DURATION_MS;
 
-  // Atomically reserve an attempt (and reset expired lock counters) before PBKDF2
-  // so concurrent login requests cannot race past the 5-attempt lockout limit.
+  // Atomically reserve an attempt, escalate repeated lockouts (15m -> 1h -> 24h),
+  // and reset expired lock counters before PBKDF2.
   const reservedRows = await db
     .update(users)
     .set({
       failedAttempts: sql<number>`CASE WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now} THEN 1 ELSE ${users.failedAttempts} + 1 END`,
-      lockedUntil: sql<number | null>`CASE WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now} THEN NULL WHEN ${users.failedAttempts} + 1 >= ${MAX_FAILED_ATTEMPTS} THEN ${lockUntilTs} ELSE NULL END`,
+      lockedUntil: sql<number | null>`CASE
+        WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now} THEN NULL
+        WHEN ${users.failedAttempts} + 1 >= ${MAX_FAILED_ATTEMPTS} THEN
+          CASE
+            WHEN ${users.lockoutCount} <= 0 THEN ${now + LOCK_15M_MS}
+            WHEN ${users.lockoutCount} = 1 THEN ${now + LOCK_1H_MS}
+            ELSE ${now + LOCK_24H_MS}
+          END
+        ELSE NULL
+      END`,
+      lockoutCount: sql<number>`CASE
+        WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now} THEN ${users.lockoutCount}
+        WHEN ${users.failedAttempts} + 1 >= ${MAX_FAILED_ATTEMPTS} THEN ${users.lockoutCount} + 1
+        ELSE ${users.lockoutCount}
+      END`,
     })
     .where(
       and(
@@ -44,6 +59,7 @@ authRoutes.post('/login', async (c) => {
       name: users.name,
       phone: users.phone,
       role: users.role,
+      sessionVersion: users.sessionVersion,
       pinHash: users.pinHash,
       pinSalt: users.pinSalt,
       failedAttempts: users.failedAttempts,
@@ -65,8 +81,10 @@ authRoutes.post('/login', async (c) => {
     }
     if (existing.lockedUntil && existing.lockedUntil > now) {
       const minsLeft = Math.ceil((existing.lockedUntil - now) / 60_000);
+      const waitText =
+        minsLeft >= 60 ? `${Math.ceil(minsLeft / 60)} hr` : `${minsLeft} min`;
       return c.json(
-        { error: `PIN locked after too many tries. Wait ${minsLeft} min or ask Owner to unlock.` },
+        { error: `PIN locked after too many tries. Wait ${waitText} or ask Owner to unlock.` },
         423
       );
     }
@@ -80,7 +98,7 @@ authRoutes.post('/login', async (c) => {
 
   await db
     .update(users)
-    .set({ failedAttempts: 0, lockedUntil: null })
+    .set({ failedAttempts: 0, lockedUntil: null, lockoutCount: 0 })
     .where(
       and(
         eq(users.id, user.id),
@@ -95,6 +113,7 @@ authRoutes.post('/login', async (c) => {
       name: user.name,
       phone: user.phone,
       role: user.role,
+      sv: user.sessionVersion,
     },
     secret
   );

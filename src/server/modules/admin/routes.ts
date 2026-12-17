@@ -147,7 +147,8 @@ adminRoutes.patch('/users/:id', async (c) => {
   const userUpdates = {
     ...(input.name !== undefined ? { name: input.name } : {}),
     ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
-    ...(input.unlock ? { failedAttempts: 0, lockedUntil: null } : {}),
+    ...(input.isActive === false ? { sessionVersion: sql`${users.sessionVersion} + 1` } : {}),
+    ...(input.unlock ? { failedAttempts: 0, lockedUntil: null, lockoutCount: 0 } : {}),
   };
   if (Object.keys(userUpdates).length > 0) {
     await db.update(users).set(userUpdates).where(eq(users.id, id));
@@ -189,7 +190,14 @@ adminRoutes.post('/users/:id/reset-pin', async (c) => {
   const { hash, salt } = await hashPin(parsed.data.pin);
   await db
     .update(users)
-    .set({ pinHash: hash, pinSalt: salt, failedAttempts: 0, lockedUntil: null })
+    .set({
+      pinHash: hash,
+      pinSalt: salt,
+      failedAttempts: 0,
+      lockedUntil: null,
+      lockoutCount: 0,
+      sessionVersion: sql`${users.sessionVersion} + 1`,
+    })
     .where(eq(users.id, id));
 
   await recordAudit(db, {

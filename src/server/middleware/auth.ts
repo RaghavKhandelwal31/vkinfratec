@@ -30,13 +30,15 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             name: users.name,
             phone: users.phone,
             role: users.role,
+            sessionVersion: users.sessionVersion,
             isActive: users.isActive,
           })
           .from(users)
           .where(eq(users.id, payload.sub))
           .limit(1);
         const found = rows[0];
-        if (found && found.isActive) {
+        const tokenVersion = payload.sv ?? 0;
+        if (found && found.isActive && tokenVersion === found.sessionVersion) {
           c.set('user', {
             id: found.id,
             name: found.name,

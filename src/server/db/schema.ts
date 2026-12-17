@@ -9,6 +9,8 @@ export const users = sqliteTable('users', {
   role: text('role', { enum: ['owner', 'supervisor'] }).notNull(),
   failedAttempts: integer('failed_attempts').notNull().default(0),
   lockedUntil: integer('locked_until'),
+  lockoutCount: integer('lockout_count').notNull().default(0),
+  sessionVersion: integer('session_version').notNull().default(0),
   isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
   createdAt: integer('created_at').notNull(),
 });
