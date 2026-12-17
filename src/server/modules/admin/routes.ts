@@ -460,10 +460,13 @@ adminRoutes.get('/export.csv', async (c) => {
     'Details',
     'Has Receipt',
     'Transaction ID',
+    'Status',
+    'Cancel Reason',
   ];
 
   const lines = [headers.map(csvCell).join(',')];
   for (const tx of rows) {
+    const isCancelled = Boolean(tx.cancelledAt);
     const rupees = (tx.amountPaise / 100).toFixed(2);
     const siteLabel = tx.siteName
       ? tx.siteCode
@@ -476,14 +479,16 @@ adminRoutes.get('/export.csv', async (c) => {
         tx.supervisorName ?? tx.supervisorId,
         siteLabel,
         tx.type.toUpperCase(),
-        tx.type === 'received' ? rupees : '0.00',
-        tx.type === 'paid' ? rupees : '0.00',
+        !isCancelled && tx.type === 'received' ? rupees : '0.00',
+        !isCancelled && tx.type === 'paid' ? rupees : '0.00',
         tx.mode.toUpperCase(),
         tx.categoryNameEn || tx.categoryId,
         tx.headNameEn || tx.headId,
         tx.details,
         tx.receiptKey ? 'Yes' : 'No',
         tx.id,
+        isCancelled ? `CANCELLED (${rupees})` : 'ACTIVE',
+        tx.cancelReason ?? '',
       ]
         .map(csvCell)
         .join(',')

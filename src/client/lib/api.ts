@@ -68,6 +68,9 @@ export interface TransactionItem {
   headNameHi: string;
   details: string;
   receiptKey: string | null;
+  cancelledAt: number | null;
+  cancelledBy: string | null;
+  cancelReason: string | null;
   createdAt: number;
   updatedAt: number;
   canEdit: boolean;

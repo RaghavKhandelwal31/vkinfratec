@@ -506,9 +506,20 @@ describe('API integration', () => {
       { method: 'DELETE', headers: { Cookie: ownerCookie } },
       env
     );
-    expect(ownerDelTxn.status).toBe(200);
+    expect(ownerDelTxn.status).toBe(403);
 
-    // Even after deleting their transaction, supervisor with audit history cannot be deleted (even with ?force=true)
+    const ownerCancelTxn = await app.request(
+      `/api/ledger/transactions/${created.transaction.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Entered twice by mistake' }),
+      },
+      env
+    );
+    expect(ownerCancelTxn.status).toBe(200);
+
+    // Even after cancelling their transaction, supervisor with audit history cannot be deleted (even with ?force=true)
     const delSupWithAudit = await app.request(
       '/api/admin/users/usr_sup_1?force=true',
       { method: 'DELETE', headers: { Cookie: ownerCookie } },
@@ -1551,5 +1562,263 @@ describe('API integration', () => {
       env
     );
     expect(afterDisable.status).toBe(401);
+  });
+
+  it('enforces locked fields, photo-add-only, IST 3-day offline date rule, and cancel-with-reason exclusion (Task 3)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+
+    // Create second site & assign to supervisor
+    const s2Res = await app.request(
+      '/api/admin/sites',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Second Site', code: 'SITE2' }),
+      },
+      env
+    );
+    const { id: site2Id } = (await s2Res.json()) as { id: string };
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ siteIds: [TEST_SITE.id, site2Id] }),
+      },
+      env
+    );
+
+    const { todayIST } = await import('../src/shared/money');
+    const todayStr = todayIST();
+    const shiftDays = (ymd: string, delta: number) => {
+      const [y, m, d] = ymd.split('-').map(Number);
+      const dt = new Date(Date.UTC(y!, m! - 1, d! + delta));
+      return dt.toISOString().slice(0, 10);
+    };
+    const twoDaysAgo = shiftDays(todayStr, -2);
+    const fiveDaysAgo = shiftDays(todayStr, -5);
+    const tomorrow = shiftDays(todayStr, 1);
+
+    // 1. Offline date within last 3 days is preserved
+    const withinRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 50_000,
+          mode: 'cash',
+          txnDate: twoDaysAgo,
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Offline 2d ago',
+        }),
+      },
+      env
+    );
+    expect(withinRes.status).toBe(201);
+    const withinJson = (await withinRes.json()) as { transaction: { id: string; txnDate: string } };
+    expect(withinJson.transaction.txnDate).toBe(twoDaysAgo);
+
+    // 2. Entry older than 3 days or future is NOT rejected: uses todayIST() and audits claimed date
+    for (const badDate of [fiveDaysAgo, tomorrow]) {
+      const res = await app.request(
+        '/api/ledger/transactions',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+          body: JSON.stringify({
+            clientMutationId: crypto.randomUUID(),
+            siteId: TEST_SITE.id,
+            type: 'paid',
+            amountPaise: 25_000,
+            mode: 'cash',
+            txnDate: badDate,
+            categoryId: 'cat_fuel',
+            headId: 'hd_diesel',
+            details: `Claimed ${badDate}`,
+          }),
+        },
+        env
+      );
+      expect(res.status).toBe(201);
+      const j = (await res.json()) as { transaction: { id: string; txnDate: string } };
+      expect(j.transaction.txnDate).toBe(todayStr);
+
+      const audit = await db
+        .prepare('SELECT after_json FROM audit_logs WHERE entity_id = ? AND action = ? LIMIT 1')
+        .bind(j.transaction.id, 'create')
+        .first<{ after_json: string }>();
+      expect(audit?.after_json).toContain(badDate);
+    }
+
+    // Owner CAN set arbitrary past/future dates
+    const ownerDated = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 10_000,
+          mode: 'upi',
+          txnDate: fiveDaysAgo,
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Owner dated entry',
+        }),
+      },
+      env
+    );
+    expect(ownerDated.status).toBe(201);
+    expect(((await ownerDated.json()) as { transaction: { txnDate: string } }).transaction.txnDate).toBe(
+      fiveDaysAgo
+    );
+
+    // 3. Supervisor PATCH within 30m: allowed for details/category/head, rejected (403) for locked fields
+    const okPatch = await app.request(
+      `/api/ledger/transactions/${withinJson.transaction.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 50_000,
+          mode: 'cash',
+          txnDate: twoDaysAgo,
+          categoryId: 'cat_fuel',
+          headId: 'hd_diesel',
+          details: 'Updated description only',
+        }),
+      },
+      env
+    );
+    expect(okPatch.status).toBe(200);
+
+    for (const badPatch of [
+      { amountPaise: 99_900 },
+      { txnDate: todayStr },
+      { type: 'received' },
+      { siteId: site2Id },
+      { mode: 'upi' },
+      { supervisorId: TEST_OWNER.id },
+    ]) {
+      const res = await app.request(
+        `/api/ledger/transactions/${withinJson.transaction.id}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+          body: JSON.stringify({
+            siteId: TEST_SITE.id,
+            type: 'paid',
+            amountPaise: 50_000,
+            mode: 'cash',
+            txnDate: twoDaysAgo,
+            categoryId: 'cat_fuel',
+            headId: 'hd_diesel',
+            details: 'Attempt forbidden edit',
+            ...badPatch,
+          }),
+        },
+        env
+      );
+      expect(res.status).toBe(403);
+    }
+
+    // 4. Photo: supervisor can add when none exists, cannot replace or remove
+    const firstPhoto = await app.request(
+      `/api/ledger/transactions/${withinJson.transaction.id}/receipt`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/jpeg', Cookie: supCookie },
+        body: new Uint8Array([1, 2, 3, 4]),
+      },
+      env
+    );
+    expect(firstPhoto.status).toBe(200);
+
+    const replacePhoto = await app.request(
+      `/api/ledger/transactions/${withinJson.transaction.id}/receipt`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/jpeg', Cookie: supCookie },
+        body: new Uint8Array([5, 6, 7, 8]),
+      },
+      env
+    );
+    expect(replacePhoto.status).toBe(403);
+
+    const deletePhoto = await app.request(
+      `/api/ledger/transactions/${withinJson.transaction.id}/receipt`,
+      { method: 'DELETE', headers: { Cookie: supCookie } },
+      env
+    );
+    expect([403, 404, 405]).toContain(deletePhoto.status);
+
+    // 5. Nobody can delete; Owner cancels with required reason; cancelled entry stays visible & excluded from totals + CSV
+    const emptyCancel = await app.request(
+      `/api/ledger/transactions/${withinJson.transaction.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: '' }),
+      },
+      env
+    );
+    expect(emptyCancel.status).toBe(400);
+
+    const cancelOk = await app.request(
+      `/api/ledger/transactions/${withinJson.transaction.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Wrong pump slip' }),
+      },
+      env
+    );
+    expect(cancelOk.status).toBe(200);
+
+    const afterCancelLedger = await app.request(
+      '/api/ledger/transactions',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    const afterJson = (await afterCancelLedger.json()) as {
+      transactions: Array<{ id: string; cancelledAt?: number | null; cancelReason?: string | null }>;
+      summary: { paidPaise: number; count: number };
+    };
+    const cancelledRow = afterJson.transactions.find((t) => t.id === withinJson.transaction.id);
+    expect(cancelledRow?.cancelledAt).toBeTruthy();
+    expect(cancelledRow?.cancelReason).toBe('Wrong pump slip');
+    // Excluded 50_000 cancelled row: remaining are 25_000 + 25_000 + 10_000 = 60_000
+    expect(afterJson.summary.paidPaise).toBe(60_000);
+    expect(afterJson.summary.count).toBe(3);
+
+    const csvAfterCancel = await app.request(
+      '/api/admin/export.csv',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    const csvLines = (await csvAfterCancel.text()).replace(/^\uFEFF/, '').trim().split(/\r?\n/).slice(1);
+    let csvPaidPaise = 0;
+    let sawCancelledRow = false;
+    for (const line of csvLines) {
+      const cols = line.split(',').map((c) => c.replace(/^"|"$/g, ''));
+      csvPaidPaise += Math.round(Number(cols[5] ?? 0) * 100);
+      if (line.includes(withinJson.transaction.id)) {
+        sawCancelledRow = true;
+        expect(cols[5]).toBe('0.00');
+      }
+    }
+    expect(sawCancelledRow).toBe(true);
+    expect(csvPaidPaise).toBe(60_000);
   });
 });

@@ -89,6 +89,12 @@ export const STRINGS = {
     tryAgain: 'Try again',
     discard: 'Discard',
     serverUnreachableBanner: 'Server unreachable — using cached account info. New entries stay queued on device.',
+    cancelledBadge: 'Cancelled',
+    cancelEntry: 'Cancel Entry',
+    cancelReasonPrompt: 'Enter reason for cancelling this entry:',
+    dateLockedNote: 'Locked to today (Owner can set custom dates)',
+    supervisorEditLimitedNote: 'Within 30 min you can edit Category, Head, and Details only. Use Request Change for amount, type, site, or mode.',
+    attachPhotoNow: 'Attach Photo',
   },
   hi: {
     appTitle: 'VK इंफ्राटेक',
@@ -178,6 +184,12 @@ export const STRINGS = {
     tryAgain: 'फिर कोशिश करें',
     discard: 'हटाएं',
     serverUnreachableBanner: 'सर्वर से संपर्क नहीं हो रहा — कैश से चल रहा है। नई एंट्री फोन में सुरक्षित रहेंगी।',
+    cancelledBadge: 'रद्द',
+    cancelEntry: 'एंट्री रद्द करें',
+    cancelReasonPrompt: 'इस एंट्री को रद्द करने का कारण लिखें:',
+    dateLockedNote: 'आज की तारीख लॉक है (केवल मालिक तारीख बदल सकते हैं)',
+    supervisorEditLimitedNote: '30 मिनट के अंदर केवल श्रेणी, मद और विवरण बदल सकते हैं। रकम, प्रकार, साइट या तरीका बदलने के लिए बदलाव अनुरोध भेजें।',
+    attachPhotoNow: 'फोटो जोड़ें',
   },
 } as const;
 

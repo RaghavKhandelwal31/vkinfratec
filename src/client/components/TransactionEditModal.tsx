@@ -12,6 +12,7 @@ import {
 
 interface TransactionEditModalProps {
   transaction: TransactionItem | null;
+  userRole: 'owner' | 'supervisor';
   lang: Lang;
   t: Dict;
   sites: SiteItem[];
@@ -23,6 +24,7 @@ interface TransactionEditModalProps {
 
 export function TransactionEditModal({
   transaction,
+  userRole,
   lang,
   t,
   sites,
@@ -56,6 +58,7 @@ export function TransactionEditModal({
   }, [transaction]);
 
   if (!transaction) return null;
+  const fieldsLockedForSupervisor = userRole === 'supervisor';
 
   const handleSave = async () => {
     if (saving) return;
@@ -97,12 +100,20 @@ export function TransactionEditModal({
     >
       <div className="w-full max-w-md bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3.5 max-h-[90dvh] overflow-y-auto">
         <h3 className="text-lg font-extrabold text-slate-900">{t.edit}</h3>
+        {fieldsLockedForSupervisor ? (
+          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-semibold">
+            {t.supervisorEditLimitedNote}
+          </div>
+        ) : null}
 
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
+            disabled={fieldsLockedForSupervisor}
             onClick={() => setType('received')}
-            className={`min-h-11 rounded-xl font-bold text-sm border-2 cursor-pointer ${
+            className={`min-h-11 rounded-xl font-bold text-sm border-2 ${
+              fieldsLockedForSupervisor ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+            } ${
               type === 'received'
                 ? 'bg-[#047857] border-[#047857] text-white'
                 : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700'
@@ -112,8 +123,11 @@ export function TransactionEditModal({
           </button>
           <button
             type="button"
+            disabled={fieldsLockedForSupervisor}
             onClick={() => setType('paid')}
-            className={`min-h-11 rounded-xl font-bold text-sm border-2 cursor-pointer ${
+            className={`min-h-11 rounded-xl font-bold text-sm border-2 ${
+              fieldsLockedForSupervisor ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+            } ${
               type === 'paid'
                 ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
                 : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700'
@@ -128,9 +142,10 @@ export function TransactionEditModal({
           <input
             type="text"
             inputMode="decimal"
+            disabled={fieldsLockedForSupervisor}
             value={amount}
             onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))}
-            className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] font-mono-num text-lg font-bold"
+            className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] font-mono-num text-lg font-bold disabled:bg-slate-100 disabled:text-slate-500"
           />
         </div>
 
@@ -139,17 +154,19 @@ export function TransactionEditModal({
             <label className="block text-xs font-bold text-slate-600 mb-1">{t.dateLabel}</label>
             <input
               type="date"
+              disabled={fieldsLockedForSupervisor}
               value={txnDate}
               onChange={(e) => setTxnDate(e.target.value)}
-              className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+              className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm disabled:bg-slate-100 disabled:text-slate-500"
             />
           </div>
           <div>
             <label className="block text-xs font-bold text-slate-600 mb-1">{t.modeLabel}</label>
             <select
+              disabled={fieldsLockedForSupervisor}
               value={mode}
               onChange={(e) => setMode(e.target.value as PaymentMode)}
-              className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+              className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm disabled:bg-slate-100 disabled:text-slate-500"
             >
               <option value="cash">{t.cash}</option>
               <option value="upi">{t.upi}</option>
@@ -161,9 +178,10 @@ export function TransactionEditModal({
         <div>
           <label className="block text-xs font-bold text-slate-600 mb-1">{t.siteLabel}</label>
           <select
+            disabled={fieldsLockedForSupervisor}
             value={siteId}
             onChange={(e) => setSiteId(e.target.value)}
-            className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+            className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm disabled:bg-slate-100 disabled:text-slate-500"
           >
             {sites.map((s) => (
               <option key={s.id} value={s.id}>

@@ -8,7 +8,12 @@ import {
   supervisorSites,
   transactions,
 } from '../../db/schema';
-import { CreateTransactionSchema, UpdateTransactionSchema } from '../../../shared/schemas';
+import {
+  CancelTransactionSchema,
+  CreateTransactionSchema,
+  UpdateTransactionSchema,
+} from '../../../shared/schemas';
+import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 import { requireAuth } from '../../middleware/auth';
 import { recordAudit } from '../../lib/audit';
 import {
@@ -16,6 +21,7 @@ import {
   queryFilteredTransactions,
   queryLedgerBySite,
   queryLedgerBySupervisor,
+  queryLedgerRowCount,
   queryLedgerSummary,
 } from './filters';
 
@@ -70,9 +76,10 @@ ledgerRoutes.get('/transactions', async (c) => {
   const { whereClause } = buildLedgerFilter(query, user);
   const limit = Math.min(Math.max(Number(query.limit ?? 200) || 200, 1), 500);
 
-  const [rows, summary, bySupervisor, bySite] = await Promise.all([
+  const [rows, summary, totalRows, bySupervisor, bySite] = await Promise.all([
     queryFilteredTransactions(db, whereClause, limit),
     queryLedgerSummary(db, whereClause),
+    queryLedgerRowCount(db, whereClause),
     queryLedgerBySupervisor(db, whereClause),
     queryLedgerBySite(db, whereClause),
   ]);
@@ -91,6 +98,9 @@ ledgerRoutes.get('/transactions', async (c) => {
     headId: tx.headId,
     details: tx.details,
     receiptKey: tx.receiptKey,
+    cancelledAt: tx.cancelledAt ?? null,
+    cancelledBy: tx.cancelledBy ?? null,
+    cancelReason: tx.cancelReason ?? null,
     createdAt: tx.createdAt,
     updatedAt: tx.updatedAt,
     supervisorName: tx.supervisorName ?? 'Unknown',
@@ -101,8 +111,9 @@ ledgerRoutes.get('/transactions', async (c) => {
     headNameEn: tx.headNameEn ?? '',
     headNameHi: tx.headNameHi ?? '',
     canEdit:
-      user.role === 'owner' ||
-      (tx.supervisorId === user.id && now - tx.createdAt <= SUPERVISOR_EDIT_WINDOW_MS),
+      !tx.cancelledAt &&
+      (user.role === 'owner' ||
+        (tx.supervisorId === user.id && now - tx.createdAt <= SUPERVISOR_EDIT_WINDOW_MS)),
   }));
 
   return c.json({
@@ -110,7 +121,7 @@ ledgerRoutes.get('/transactions', async (c) => {
     summary,
     totalCount: summary.count,
     limit,
-    isTruncated: summary.count > enriched.length,
+    isTruncated: totalRows > enriched.length,
     bySupervisor,
     bySite,
   });
@@ -164,6 +175,11 @@ ledgerRoutes.post('/transactions', async (c) => {
   }
 
   const now = Date.now();
+  const dateResolution =
+    user.role === 'owner'
+      ? { txnDate: input.txnDate, adjusted: false as const }
+      : resolveSupervisorTxnDate(input.txnDate, todayIST(new Date(now)));
+
   const id = `txn_${crypto.randomUUID()}`;
   const record = {
     id,
@@ -173,11 +189,14 @@ ledgerRoutes.post('/transactions', async (c) => {
     type: input.type,
     amountPaise: input.amountPaise,
     mode: input.mode,
-    txnDate: input.txnDate,
+    txnDate: dateResolution.txnDate,
     categoryId: input.categoryId,
     headId: input.headId,
     details: input.details,
     receiptKey: null,
+    cancelledAt: null,
+    cancelledBy: null,
+    cancelReason: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -188,10 +207,12 @@ ledgerRoutes.post('/transactions', async (c) => {
     entityId: id,
     actorId: user.id,
     action: 'create',
-    after: record,
+    after: dateResolution.adjusted
+      ? { ...record, claimedTxnDate: dateResolution.claimedTxnDate, dateAdjusted: true }
+      : record,
   });
 
-  return c.json({ transaction: record, idempotent: false }, 201);
+  return c.json({ transaction: record, idempotent: false, dateAdjusted: dateResolution.adjusted }, 201);
 });
 
 ledgerRoutes.patch('/transactions/:id', async (c) => {
@@ -207,7 +228,11 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
   const rows = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
   const existing = rows[0];
   if (!existing) return c.json({ error: 'Transaction not found' }, 404);
+  if (existing.cancelledAt) {
+    return c.json({ error: 'Cancelled entries cannot be edited' }, 409);
+  }
 
+  const input = parsed.data;
   const now = Date.now();
   if (user.role === 'supervisor') {
     if (existing.supervisorId !== user.id) {
@@ -216,9 +241,23 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
     if (now - existing.createdAt > SUPERVISOR_EDIT_WINDOW_MS) {
       return c.json({ error: '30-minute edit window expired; ask Owner to edit' }, 403);
     }
+    if (
+      (input.supervisorId !== undefined && input.supervisorId !== existing.supervisorId) ||
+      input.amountPaise !== existing.amountPaise ||
+      input.txnDate !== existing.txnDate ||
+      input.type !== existing.type ||
+      input.siteId !== existing.siteId ||
+      input.mode !== existing.mode
+    ) {
+      return c.json(
+        {
+          error:
+            'Supervisors cannot directly change amount, date, type, site, mode, or entry owner. Use a correction request.',
+        },
+        403
+      );
+    }
   }
-
-  const input = parsed.data;
   const allowedIds = await getAllowedSiteIds(db, user.id, user.role);
   if (allowedIds !== null && !allowedIds.includes(input.siteId)) {
     return c.json({ error: 'You are not assigned to this site' }, 403);
@@ -273,10 +312,23 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
   return c.json({ transaction: updated });
 });
 
-ledgerRoutes.delete('/transactions/:id', async (c) => {
+ledgerRoutes.delete('/transactions/:id', (c) => {
+  return c.json(
+    { error: 'Entries cannot be deleted. Owner must cancel the entry with a reason.' },
+    403
+  );
+});
+
+ledgerRoutes.post('/transactions/:id/cancel', async (c) => {
   const user = c.get('user')!;
   if (user.role !== 'owner') {
     return c.json({ error: 'Owner access required' }, 403);
+  }
+
+  const body = await c.req.json().catch(() => null);
+  const parsed = CancelTransactionSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Cancellation reason required' }, 400);
   }
 
   const db = c.get('db');
@@ -284,21 +336,39 @@ ledgerRoutes.delete('/transactions/:id', async (c) => {
   const rows = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
   const existing = rows[0];
   if (!existing) return c.json({ error: 'Transaction not found' }, 404);
-
-  if (existing.receiptKey) {
-    await c.env.RECEIPTS.delete(existing.receiptKey).catch(() => undefined);
+  if (existing.cancelledAt) {
+    return c.json({ error: 'Transaction is already cancelled' }, 409);
   }
 
-  await db.delete(transactions).where(eq(transactions.id, id));
+  const now = Date.now();
+  const updated = {
+    ...existing,
+    cancelledAt: now,
+    cancelledBy: user.id,
+    cancelReason: parsed.data.reason,
+    updatedAt: now,
+  };
+
+  await db
+    .update(transactions)
+    .set({
+      cancelledAt: updated.cancelledAt,
+      cancelledBy: updated.cancelledBy,
+      cancelReason: updated.cancelReason,
+      updatedAt: updated.updatedAt,
+    })
+    .where(eq(transactions.id, id));
+
   await recordAudit(db, {
     entityType: 'transaction',
     entityId: id,
     actorId: user.id,
-    action: 'delete',
+    action: 'cancel',
     before: existing,
+    after: updated,
   });
 
-  return c.json({ ok: true });
+  return c.json({ ok: true, transaction: updated });
 });
 
 ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
@@ -317,8 +387,19 @@ ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
   const rows = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
   const existing = rows[0];
   if (!existing) return c.json({ error: 'Transaction not found' }, 404);
-  if (user.role === 'supervisor' && existing.supervisorId !== user.id) {
-    return c.json({ error: 'Forbidden' }, 403);
+  if (existing.cancelledAt) {
+    return c.json({ error: 'Cancelled entries cannot be modified' }, 409);
+  }
+  if (user.role === 'supervisor') {
+    if (existing.supervisorId !== user.id) {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
+    if (existing.receiptKey) {
+      return c.json(
+        { error: 'Receipt photo already exists; supervisors cannot replace or remove it' },
+        403
+      );
+    }
   }
 
   const contentType = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
@@ -353,6 +434,10 @@ ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
   });
 
   return c.json({ receiptKey });
+});
+
+ledgerRoutes.delete('/transactions/:id/receipt', (c) => {
+  return c.json({ error: 'Receipt photos cannot be removed' }, 403);
 });
 
 ledgerRoutes.get('/transactions/:id/receipt', async (c) => {

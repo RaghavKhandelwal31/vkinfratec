@@ -67,7 +67,9 @@ export function OwnerDashboard({
   const [showFilters, setShowFilters] = useState(true);
   const [editing, setEditing] = useState<TransactionItem | null>(null);
   const [actionError, setActionError] = useState('');
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [cancellingTx, setCancellingTx] = useState<TransactionItem | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancellingBusy, setCancellingBusy] = useState(false);
 
   const view = data ?? {
     transactions: [],
@@ -80,18 +82,30 @@ export function OwnerDashboard({
   };
   const isTruncated = view.isTruncated || view.summary.count > view.transactions.length;
 
-  const handleDelete = async (tx: TransactionItem) => {
-    const label = `${formatINR(tx.amountPaise)} (${tx.headNameEn})`;
-    if (!window.confirm(`Permanently delete transaction ${label}?`)) return;
-    setDeletingId(tx.id);
+  const handleConfirmCancel = async () => {
+    if (!cancellingTx || cancellingBusy) return;
+    if (cancelReason.trim().length < 3) {
+      setActionError(
+        lang === 'hi'
+          ? 'रद्द करने का कारण कम से कम 3 अक्षर का लिखें'
+          : 'Cancellation reason must be at least 3 characters'
+      );
+      return;
+    }
+    setCancellingBusy(true);
     setActionError('');
     try {
-      await apiJson(`/api/ledger/transactions/${tx.id}`, { method: 'DELETE' });
+      await apiJson(`/api/ledger/transactions/${cancellingTx.id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: cancelReason.trim() }),
+      });
+      setCancellingTx(null);
+      setCancelReason('');
       onRefresh();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Delete failed');
+      setActionError(err instanceof Error ? err.message : 'Cancel failed');
     } finally {
-      setDeletingId(null);
+      setCancellingBusy(false);
     }
   };
 
@@ -355,21 +369,37 @@ export function OwnerDashboard({
             <tbody className="divide-y divide-slate-100">
               {view.transactions.map((tx) => {
                 const isRec = tx.type === 'received';
+                const isCancelled = Boolean(tx.cancelledAt);
                 return (
-                  <tr key={tx.id} className="hover:bg-[#F7F5F0]/60">
+                  <tr key={tx.id} className={isCancelled ? 'bg-red-50/40 opacity-80' : 'hover:bg-[#F7F5F0]/60'}>
                     <td className="py-3 px-4 font-mono-num text-xs text-slate-700 whitespace-nowrap">
                       {tx.txnDate}
                     </td>
                     <td className="py-3 px-4 font-semibold text-slate-900">{tx.supervisorName}</td>
                     <td className="py-3 px-4 text-slate-700">{tx.siteName}</td>
                     <td className="py-3 px-4 font-medium text-slate-900">
-                      {lang === 'hi' ? tx.headNameHi : tx.headNameEn}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span>{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
+                        {isCancelled ? (
+                          <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-extrabold uppercase">
+                            {t.cancelledBadge}
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
-                    <td className="py-3 px-4 text-slate-600 max-w-xs truncate">{tx.details || '—'}</td>
+                    <td className="py-3 px-4 text-slate-600 max-w-xs truncate">
+                      {isCancelled && tx.cancelReason
+                        ? `${t.cancelledBadge}: ${tx.cancelReason}`
+                        : tx.details || '—'}
+                    </td>
                     <td className="py-3 px-4 uppercase text-xs font-bold text-slate-600">{tx.mode}</td>
                     <td
                       className={`py-3 px-4 text-right font-mono-num font-extrabold whitespace-nowrap ${
-                        isRec ? 'text-[#047857]' : 'text-[#B91C1C]'
+                        isCancelled
+                          ? 'text-slate-400 line-through'
+                          : isRec
+                            ? 'text-[#047857]'
+                            : 'text-[#B91C1C]'
                       }`}
                     >
                       {isRec ? '+' : '-'}
@@ -387,25 +417,32 @@ export function OwnerDashboard({
                             <FileImage className="w-3.5 h-3.5" />
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          onClick={() => setEditing(tx)}
-                          aria-label={`Edit transaction ${tx.id}`}
-                          className="min-h-9 px-2.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                          {t.edit}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={deletingId === tx.id}
-                          onClick={() => void handleDelete(tx)}
-                          aria-label={`Delete transaction ${tx.id}`}
-                          className="min-h-9 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          Delete
-                        </button>
+                        {!isCancelled ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setEditing(tx)}
+                              aria-label={`Edit transaction ${tx.id}`}
+                              className="min-h-9 px-2.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              {t.edit}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCancellingTx(tx);
+                                setCancelReason('');
+                                setActionError('');
+                              }}
+                              aria-label={`Cancel transaction ${tx.id}`}
+                              className="min-h-9 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              {t.cancelledBadge}
+                            </button>
+                          </>
+                        ) : null}
                       </div>
                     </td>
                   </tr>
@@ -426,12 +463,18 @@ export function OwnerDashboard({
         <div className="md:hidden divide-y divide-slate-100">
           {view.transactions.map((tx) => {
             const isRec = tx.type === 'received';
+            const isCancelled = Boolean(tx.cancelledAt);
             return (
-              <div key={tx.id} className="p-3.5 space-y-2">
+              <div key={tx.id} className={`p-3.5 space-y-2 ${isCancelled ? 'bg-red-50/40 opacity-80' : ''}`}>
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="font-bold text-slate-900">
-                      {lang === 'hi' ? tx.headNameHi : tx.headNameEn}
+                    <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                      <span>{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
+                      {isCancelled ? (
+                        <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-extrabold uppercase">
+                          {t.cancelledBadge}
+                        </span>
+                      ) : null}
                     </div>
                     <div className="text-xs text-slate-600">
                       {tx.supervisorName} • {tx.siteName} • {tx.txnDate} • {tx.mode.toUpperCase()}
@@ -439,13 +482,22 @@ export function OwnerDashboard({
                   </div>
                   <div
                     className={`font-mono-num font-extrabold ${
-                      isRec ? 'text-[#047857]' : 'text-[#B91C1C]'
+                      isCancelled
+                        ? 'text-slate-400 line-through'
+                        : isRec
+                          ? 'text-[#047857]'
+                          : 'text-[#B91C1C]'
                     }`}
                   >
                     {isRec ? '+' : '-'}
                     {formatINR(tx.amountPaise)}
                   </div>
                 </div>
+                {isCancelled && tx.cancelReason ? (
+                  <div className="text-xs text-red-800 font-semibold">
+                    {t.cancelledBadge}: {tx.cancelReason}
+                  </div>
+                ) : null}
                 {tx.details ? <div className="text-xs text-slate-700">{tx.details}</div> : null}
                 <div className="flex flex-wrap gap-2 pt-0.5">
                   {tx.receiptKey ? (
@@ -458,23 +510,30 @@ export function OwnerDashboard({
                       {t.viewBill}
                     </button>
                   ) : null}
-                  <button
-                    type="button"
-                    onClick={() => setEditing(tx)}
-                    className="min-h-9 px-3 rounded-lg bg-amber-100 text-amber-950 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    {t.edit}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={deletingId === tx.id}
-                    onClick={() => void handleDelete(tx)}
-                    className="min-h-9 px-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Delete
-                  </button>
+                  {!isCancelled ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setEditing(tx)}
+                        className="min-h-9 px-3 rounded-lg bg-amber-100 text-amber-950 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        {t.edit}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCancellingTx(tx);
+                          setCancelReason('');
+                          setActionError('');
+                        }}
+                        className="min-h-9 px-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {t.cancelledBadge}
+                      </button>
+                    </>
+                  ) : null}
                 </div>
               </div>
             );
@@ -487,6 +546,7 @@ export function OwnerDashboard({
 
       <TransactionEditModal
         transaction={editing}
+        userRole="owner"
         lang={lang}
         t={t}
         sites={sites}
@@ -495,6 +555,52 @@ export function OwnerDashboard({
         onClose={() => setEditing(null)}
         onSaved={onRefresh}
       />
+
+      {cancellingTx ? (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3">
+            <h3 className="text-lg font-extrabold text-slate-900">{t.cancelEntry}</h3>
+            <p className="text-sm text-slate-600">
+              {formatINR(cancellingTx.amountPaise)} •{' '}
+              {lang === 'hi' ? cancellingTx.headNameHi : cancellingTx.headNameEn} ({cancellingTx.siteName})
+            </p>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                {t.cancelReasonPrompt}
+              </label>
+              <input
+                type="text"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                maxLength={300}
+                placeholder="Reason (min 3 characters)"
+                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+              />
+            </div>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={cancellingBusy}
+                onClick={() => void handleConfirmCancel()}
+                className="flex-1 min-h-11 rounded-xl bg-[#B91C1C] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+              >
+                {t.cancelEntry}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCancellingTx(null)}
+                className="min-h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer"
+              >
+                {t.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

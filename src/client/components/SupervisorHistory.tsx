@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Camera,
   FileImage,
   Lock,
   Pencil,
@@ -15,6 +16,7 @@ import type {
   TransactionItem,
   TransactionsResponse,
 } from '../lib/api';
+import { compressReceiptImage } from '../lib/imageCompress';
 import type { OutboxEntry } from '../lib/offlineQueue';
 import { OutboxQueueSection } from './OutboxQueueSection';
 import { TransactionEditModal } from './TransactionEditModal';
@@ -55,6 +57,32 @@ export function SupervisorHistory({
   onUpdated,
 }: SupervisorHistoryProps) {
   const [editing, setEditing] = useState<TransactionItem | null>(null);
+  const [photoUploadingId, setPhotoUploadingId] = useState<string | null>(null);
+  const [photoErr, setPhotoErr] = useState('');
+
+  const handleAttachMissingPhoto = async (tx: TransactionItem, file: File | undefined) => {
+    if (!file) return;
+    setPhotoErr('');
+    setPhotoUploadingId(tx.id);
+    try {
+      const compressed = await compressReceiptImage(file);
+      const res = await fetch(`/api/ledger/transactions/${tx.id}/receipt`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': compressed.contentType || 'image/jpeg' },
+        body: compressed.blob,
+      });
+      if (!res.ok) {
+        const d = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(d.error ?? 'Upload failed');
+      }
+      onUpdated();
+    } catch (err) {
+      setPhotoErr(err instanceof Error ? err.message : 'Photo upload failed');
+    } finally {
+      setPhotoUploadingId(null);
+    }
+  };
 
   const summary = data?.summary ?? { receivedPaise: 0, paidPaise: 0, balancePaise: 0, count: 0 };
 
@@ -113,6 +141,12 @@ export function SupervisorHistory({
           ) : null}
         </div>
 
+        {photoErr ? (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-900 text-xs font-bold">
+            {photoErr}
+          </div>
+        ) : null}
+
         {!data || data.transactions.length === 0 ? (
           <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-6 text-center text-slate-500 font-medium">
             {t.noEntries}
@@ -120,10 +154,15 @@ export function SupervisorHistory({
         ) : (
           data.transactions.map((tx) => {
             const isReceived = tx.type === 'received';
+            const isCancelled = Boolean(tx.cancelledAt);
             return (
               <article
                 key={tx.id}
-                className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3.5 shadow-xs space-y-2"
+                className={`border-2 rounded-2xl p-3.5 shadow-xs space-y-2 ${
+                  isCancelled
+                    ? 'bg-slate-50 border-red-200 opacity-85'
+                    : 'bg-white border-[#E2DFD7]'
+                }`}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2.5 min-w-0">
@@ -141,8 +180,13 @@ export function SupervisorHistory({
                       )}
                     </div>
                     <div className="min-w-0">
-                      <div className="font-bold text-slate-900 text-base truncate">
-                        {lang === 'hi' ? tx.headNameHi : tx.headNameEn}
+                      <div className="font-bold text-slate-900 text-base flex items-center gap-1.5 flex-wrap">
+                        <span className="truncate">{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
+                        {isCancelled ? (
+                          <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-extrabold uppercase">
+                            {t.cancelledBadge}
+                          </span>
+                        ) : null}
                       </div>
                       <div className="text-xs font-medium text-slate-600 truncate">
                         {tx.siteName} • {tx.txnDate} • {tx.mode.toUpperCase()}
@@ -152,7 +196,11 @@ export function SupervisorHistory({
 
                   <div
                     className={`font-mono-num font-extrabold text-lg shrink-0 ${
-                      isReceived ? 'text-[#047857]' : 'text-[#B91C1C]'
+                      isCancelled
+                        ? 'text-slate-400 line-through'
+                        : isReceived
+                          ? 'text-[#047857]'
+                          : 'text-[#B91C1C]'
                     }`}
                   >
                     {isReceived ? '+' : '-'}
@@ -160,13 +208,19 @@ export function SupervisorHistory({
                   </div>
                 </div>
 
+                {isCancelled && tx.cancelReason ? (
+                  <p className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 font-semibold">
+                    {t.cancelledBadge}: {tx.cancelReason}
+                  </p>
+                ) : null}
+
                 {tx.details ? (
                   <p className="text-sm text-slate-700 bg-[#F7F5F0] rounded-lg px-2.5 py-1.5">
                     {tx.details}
                   </p>
                 ) : null}
 
-                <div className="flex items-center justify-between pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="flex items-center gap-2">
                     {tx.receiptKey ? (
                       <button
@@ -177,10 +231,29 @@ export function SupervisorHistory({
                         <FileImage className="w-4 h-4" />
                         <span>{t.viewBill}</span>
                       </button>
+                    ) : !isCancelled ? (
+                      <label className="min-h-10 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+                        <Camera className="w-4 h-4" />
+                        <span>
+                          {photoUploadingId === tx.id ? '...' : t.attachPhotoNow}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="sr-only"
+                          disabled={photoUploadingId === tx.id}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            void handleAttachMissingPhoto(tx, f);
+                          }}
+                        />
+                      </label>
                     ) : null}
                   </div>
 
-                  {tx.canEdit ? (
+                  {isCancelled ? null : tx.canEdit ? (
                     <button
                       type="button"
                       onClick={() => setEditing(tx)}
@@ -204,6 +277,7 @@ export function SupervisorHistory({
 
       <TransactionEditModal
         transaction={editing}
+        userRole="supervisor"
         lang={lang}
         t={t}
         sites={sites}

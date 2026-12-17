@@ -44,6 +44,7 @@ import {
 interface SupervisorEntryProps {
   lang: Lang;
   t: Dict;
+  userRole: 'owner' | 'supervisor';
   currentUserId: string;
   sites: SiteItem[];
   categories: CategoryItem[];
@@ -79,6 +80,7 @@ const HEAD_ICON_MAP = new Map<string, LucideIcon>([
 export function SupervisorEntry({
   lang,
   t,
+  userRole,
   currentUserId,
   sites,
   categories,
@@ -304,13 +306,20 @@ export function SupervisorEntry({
           <label htmlFor="txn-date" className="block text-sm font-bold text-slate-700 mb-1.5">
             {t.dateLabel}
           </label>
-          <input
-            id="txn-date"
-            type="date"
-            value={txnDate}
-            onChange={(e) => setTxnDate(e.target.value)}
-            className="w-full min-h-12 px-3.5 text-base font-medium bg-[#F7F5F0] border-2 border-[#E2DFD7] rounded-xl focus:outline-none focus:border-amber-600"
-          />
+          {userRole === 'owner' ? (
+            <input
+              id="txn-date"
+              type="date"
+              value={txnDate}
+              onChange={(e) => setTxnDate(e.target.value)}
+              className="w-full min-h-12 px-3.5 text-base font-medium bg-[#F7F5F0] border-2 border-[#E2DFD7] rounded-xl focus:outline-none focus:border-amber-600"
+            />
+          ) : (
+            <div className="w-full min-h-12 px-3.5 py-2.5 bg-[#F7F5F0] border-2 border-[#E2DFD7] rounded-xl flex items-center justify-between gap-2">
+              <span className="text-base font-mono-num font-bold text-slate-900">{txnDate}</span>
+              <span className="text-[11px] font-semibold text-slate-500">{t.dateLockedNote}</span>
+            </div>
+          )}
         </div>
 
         <div>

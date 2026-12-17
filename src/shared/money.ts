@@ -52,3 +52,23 @@ export function todayIST(now: Date = new Date()): string {
     day: '2-digit',
   }).format(now);
 }
+
+function parseYmdUtcMs(ymd: string): number {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return Date.UTC(y!, m! - 1, d!);
+}
+
+/**
+ * Offline supervisor entries keep their saved India date if within the last 3 days
+ * and not in the future; otherwise fall back to today's IST date and audit claimed date.
+ */
+export function resolveSupervisorTxnDate(
+  claimedYmd: string,
+  todayYmd: string = todayIST()
+): { txnDate: string; adjusted: boolean; claimedTxnDate?: string } {
+  const diffDays = Math.round((parseYmdUtcMs(todayYmd) - parseYmdUtcMs(claimedYmd)) / 86_400_000);
+  if (Number.isFinite(diffDays) && diffDays >= 0 && diffDays <= 3) {
+    return { txnDate: claimedYmd, adjusted: false };
+  }
+  return { txnDate: todayYmd, adjusted: true, claimedTxnDate: claimedYmd };
+}

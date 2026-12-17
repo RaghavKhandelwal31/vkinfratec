@@ -51,6 +51,11 @@ export const UpdateTransactionSchema = z.object({
   categoryId: z.string().min(1),
   headId: z.string().min(1),
   details: z.string().trim().max(200).default(''),
+  supervisorId: z.string().optional(),
+});
+
+export const CancelTransactionSchema = z.object({
+  reason: z.string().trim().min(3, 'Cancellation reason is required (min 3 chars)').max(300),
 });
 
 export const CreateUserSchema = z.object({

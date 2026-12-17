@@ -144,6 +144,9 @@ CREATE TABLE transactions (
   head_id TEXT NOT NULL REFERENCES heads(id),
   details TEXT NOT NULL DEFAULT '',
   receipt_key TEXT,
+  cancelled_at INTEGER,
+  cancelled_by TEXT REFERENCES users(id),
+  cancel_reason TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

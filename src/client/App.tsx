@@ -517,6 +517,7 @@ export function App() {
           <SupervisorEntry
             lang={lang}
             t={t}
+            userRole={bootstrap.user.role}
             currentUserId={bootstrap.user.id}
             sites={bootstrap.sites}
             categories={bootstrap.categories}

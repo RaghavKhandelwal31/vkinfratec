@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { AppDatabase } from '../../types';
 import { categories, heads, sites, transactions, users } from '../../db/schema';
 
@@ -57,7 +57,13 @@ export function buildLedgerFilter(
   };
 }
 
+function withActiveOnly(whereClause: SQL | undefined): SQL {
+  const active = isNull(transactions.cancelledAt);
+  return whereClause ? (and(whereClause, active) ?? active) : active;
+}
+
 export async function queryLedgerSummary(db: AppDatabase, whereClause: SQL | undefined) {
+  const activeWhere = withActiveOnly(whereClause);
   const rows = await db
     .select({
       receivedPaise: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
@@ -68,7 +74,7 @@ export async function queryLedgerSummary(db: AppDatabase, whereClause: SQL | und
     .leftJoin(users, eq(transactions.supervisorId, users.id))
     .leftJoin(sites, eq(transactions.siteId, sites.id))
     .leftJoin(heads, eq(transactions.headId, heads.id))
-    .where(whereClause);
+    .where(activeWhere);
 
   const row = rows[0];
   const receivedPaise = Number(row?.receivedPaise ?? 0);
@@ -82,7 +88,19 @@ export async function queryLedgerSummary(db: AppDatabase, whereClause: SQL | und
   };
 }
 
+export async function queryLedgerRowCount(db: AppDatabase, whereClause: SQL | undefined): Promise<number> {
+  const rows = await db
+    .select({ count: sql<number>`COUNT(*)` })
+    .from(transactions)
+    .leftJoin(users, eq(transactions.supervisorId, users.id))
+    .leftJoin(sites, eq(transactions.siteId, sites.id))
+    .leftJoin(heads, eq(transactions.headId, heads.id))
+    .where(whereClause);
+  return Number(rows[0]?.count ?? 0);
+}
+
 export async function queryLedgerBySupervisor(db: AppDatabase, whereClause: SQL | undefined) {
+  const activeWhere = withActiveOnly(whereClause);
   const rows = await db
     .select({
       supervisorId: transactions.supervisorId,
@@ -95,7 +113,7 @@ export async function queryLedgerBySupervisor(db: AppDatabase, whereClause: SQL 
     .leftJoin(users, eq(transactions.supervisorId, users.id))
     .leftJoin(sites, eq(transactions.siteId, sites.id))
     .leftJoin(heads, eq(transactions.headId, heads.id))
-    .where(whereClause)
+    .where(activeWhere)
     .groupBy(transactions.supervisorId, users.name)
     .orderBy(asc(users.name));
 
@@ -109,6 +127,7 @@ export async function queryLedgerBySupervisor(db: AppDatabase, whereClause: SQL 
 }
 
 export async function queryLedgerBySite(db: AppDatabase, whereClause: SQL | undefined) {
+  const activeWhere = withActiveOnly(whereClause);
   const rows = await db
     .select({
       siteId: transactions.siteId,
@@ -122,7 +141,7 @@ export async function queryLedgerBySite(db: AppDatabase, whereClause: SQL | unde
     .leftJoin(users, eq(transactions.supervisorId, users.id))
     .leftJoin(sites, eq(transactions.siteId, sites.id))
     .leftJoin(heads, eq(transactions.headId, heads.id))
-    .where(whereClause)
+    .where(activeWhere)
     .groupBy(transactions.siteId, sites.name, sites.isActive)
     .orderBy(asc(sites.name));
 
@@ -155,6 +174,9 @@ export async function queryFilteredTransactions(
       headId: transactions.headId,
       details: transactions.details,
       receiptKey: transactions.receiptKey,
+      cancelledAt: transactions.cancelledAt,
+      cancelledBy: transactions.cancelledBy,
+      cancelReason: transactions.cancelReason,
       createdAt: transactions.createdAt,
       updatedAt: transactions.updatedAt,
       supervisorName: users.name,
