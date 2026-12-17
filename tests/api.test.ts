@@ -3256,4 +3256,133 @@ describe('API integration', () => {
     );
     expect(sumRes.status).toBe(200);
   });
+
+  it('resets review status and preserves large/split flags on supervisor edit or photo upload', async () => {
+    await seedTestFixtures(db);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+
+    const today = new Date().toISOString().slice(0, 10);
+    // 1. Create two split-payment entries on same head/day (total 6000 > 5000 limit)
+    const createSplit = async (details: string) => {
+      const res = await app.request(
+        '/api/ledger/transactions',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+          body: JSON.stringify({
+            clientMutationId: crypto.randomUUID(),
+            siteId: 'site_1',
+            type: 'paid',
+            amountPaise: 300000,
+            mode: 'cash',
+            txnDate: today,
+            categoryId: 'cat_fuel',
+            headId: 'hd_petrol',
+            details,
+          }),
+        },
+        env
+      );
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as { transaction: { id: string; isLargeFlagged: boolean; flagReason: string | null } };
+      return body.transaction;
+    };
+
+    const t1 = await createSplit('Split A');
+    const t2 = await createSplit('Split B');
+    expect(t2.isLargeFlagged).toBe(true);
+
+    // Owner marks t1 as checked
+    const chk1 = await app.request(
+      `/api/admin/transactions/${t1.id}/review`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ action: 'checked', note: 'OK' }),
+      },
+      env
+    );
+    expect(chk1.status).toBe(200);
+
+    // Supervisor edits t1 (changes headId to hd_diesel and details)
+    const patchRes = await app.request(
+      `/api/ledger/transactions/${t1.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          siteId: 'site_1',
+          type: 'paid',
+          amountPaise: 300000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_diesel',
+          details: 'Split A edited',
+        }),
+      },
+      env
+    );
+    expect(patchRes.status).toBe(200);
+    const patchBody = (await patchRes.json()) as {
+      transaction: {
+        reviewStatus: string;
+        isLargeFlagged: boolean;
+        flagReason: string | null;
+      };
+    };
+    const patched = patchBody.transaction;
+    expect(patched.reviewStatus).toBe('unreviewed');
+    expect(patched.isLargeFlagged).toBe(true);
+    expect(patched.flagReason).toBeTruthy();
+
+    const rev1 = await env.DB.prepare(
+      `SELECT action, note FROM transaction_reviews WHERE transaction_id = ? ORDER BY created_at DESC LIMIT 1`
+    )
+      .bind(t1.id)
+      .first<{ action: string; note: string | null }>();
+    expect(rev1?.action).toBe('reopened');
+
+    // 2. Owner marks t2 as checked, then supervisor uploads a photo
+    const chk2 = await app.request(
+      `/api/admin/transactions/${t2.id}/review`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ action: 'checked', note: 'OK 2' }),
+      },
+      env
+    );
+    expect(chk2.status).toBe(200);
+
+    const photoRes = await app.request(
+      `/api/ledger/transactions/${t2.id}/receipt`,
+      {
+        method: 'PUT',
+        headers: {
+          Cookie: supCookie,
+          'Content-Type': 'image/jpeg',
+          'X-Entry-User-Id': TEST_SUPERVISOR.id,
+        },
+        body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      },
+      env
+    );
+    expect(photoRes.status).toBe(200);
+
+    const row2 = await env.DB.prepare(
+      `SELECT review_status FROM transactions WHERE id = ?`
+    )
+      .bind(t2.id)
+      .first<{ review_status: string }>();
+    expect(row2?.review_status).toBe('unreviewed');
+
+    const rev2 = await env.DB.prepare(
+      `SELECT action, note FROM transaction_reviews WHERE transaction_id = ? ORDER BY created_at DESC LIMIT 1`
+    )
+      .bind(t2.id)
+      .first<{ action: string; note: string | null }>();
+    expect(rev2?.action).toBe('reopened');
+  });
 });

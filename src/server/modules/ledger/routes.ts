@@ -365,6 +365,7 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
     return c.json({ error: 'Selected head does not match category' }, 400);
   }
 
+  const isSupervisorEdit = user.role === 'supervisor';
   const updated = {
     ...existing,
     siteId: input.siteId,
@@ -375,6 +376,9 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
     categoryId: input.categoryId,
     headId: input.headId,
     details: input.details,
+    reviewStatus: isSupervisorEdit ? ('unreviewed' as const) : existing.reviewStatus,
+    reviewedBy: isSupervisorEdit ? null : existing.reviewedBy,
+    reviewedAt: isSupervisorEdit ? null : existing.reviewedAt,
     updatedAt: now,
   };
 
@@ -389,14 +393,45 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
       categoryId: updated.categoryId,
       headId: updated.headId,
       details: updated.details,
+      reviewStatus: updated.reviewStatus,
+      reviewedBy: updated.reviewedBy,
+      reviewedAt: updated.reviewedAt,
       updatedAt: updated.updatedAt,
     })
     .where(eq(transactions.id, id));
+
+  if (isSupervisorEdit) {
+    await db.insert(transactionReviews).values({
+      id: crypto.randomUUID(),
+      transactionId: id,
+      actorId: user.id,
+      actorRole: user.role,
+      action: 'reopened',
+      note: 'Edited by supervisor',
+      photoKey: null,
+      createdAt: now,
+    });
+  }
 
   await refreshDailyHeadFlags(db, existing.supervisorId, existing.headId, existing.txnDate);
   if (updated.headId !== existing.headId || updated.txnDate !== existing.txnDate) {
     await refreshDailyHeadFlags(db, updated.supervisorId, updated.headId, updated.txnDate);
   }
+
+  if (isSupervisorEdit && existing.isLargeFlagged) {
+    const afterFlag = (await db.select().from(transactions).where(eq(transactions.id, id)).limit(1))[0];
+    if (afterFlag && !afterFlag.isLargeFlagged) {
+      await db
+        .update(transactions)
+        .set({
+          isLargeFlagged: true,
+          flagReason: existing.flagReason ?? 'split_or_large_preserved',
+        })
+        .where(eq(transactions.id, id));
+    }
+  }
+
+  const fresh = (await db.select().from(transactions).where(eq(transactions.id, id)).limit(1))[0] ?? updated;
 
   await recordAudit(db, {
     entityType: 'transaction',
@@ -404,10 +439,10 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
     actorId: user.id,
     action: 'update',
     before: existing,
-    after: updated,
+    after: fresh,
   });
 
-  return c.json({ transaction: updated });
+  return c.json({ transaction: fresh });
 });
 
 ledgerRoutes.delete('/transactions/:id', (c) => {
@@ -538,10 +573,34 @@ ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
   });
 
   const now = Date.now();
+  const isSupervisorUpload = user.role === 'supervisor';
   await db
     .update(transactions)
-    .set({ receiptKey, updatedAt: now })
+    .set(
+      isSupervisorUpload
+        ? {
+            receiptKey,
+            reviewStatus: 'unreviewed',
+            reviewedBy: null,
+            reviewedAt: null,
+            updatedAt: now,
+          }
+        : { receiptKey, updatedAt: now }
+    )
     .where(eq(transactions.id, id));
+
+  if (isSupervisorUpload) {
+    await db.insert(transactionReviews).values({
+      id: crypto.randomUUID(),
+      transactionId: id,
+      actorId: user.id,
+      actorRole: user.role,
+      action: 'reopened',
+      note: 'Photo added by supervisor',
+      photoKey: receiptKey,
+      createdAt: now,
+    });
+  }
 
   await recordAudit(db, {
     entityType: 'transaction',
