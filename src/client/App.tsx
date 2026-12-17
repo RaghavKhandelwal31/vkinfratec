@@ -6,6 +6,7 @@ import {
   HandCoins,
   HardHat,
   Languages,
+  LayoutDashboard,
   LogOut,
   PlusCircle,
   Settings,
@@ -23,6 +24,7 @@ import {
   type CashCountStatusResponse,
   type CashHandoverItem,
   type CorrectionRequestItem,
+  type DailySummaryResponse,
   type TransactionItem,
   type TransactionsResponse,
 } from './lib/api';
@@ -56,8 +58,9 @@ import { OwnerAdmin } from './components/OwnerAdmin';
 import { HandoversPanel } from './components/HandoversPanel';
 import { CashCountPanel } from './components/CashCountPanel';
 import { DailyReviewPanel } from './components/DailyReviewPanel';
+import { DailySummaryPanel, type SummaryTargetScreen } from './components/DailySummaryPanel';
 
-type ActiveTab = 'entry' | 'history' | 'handovers' | 'counts' | 'review' | 'audit' | 'admin';
+type ActiveTab = 'summary' | 'entry' | 'history' | 'handovers' | 'counts' | 'review' | 'audit' | 'admin';
 
 export function App() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -88,6 +91,8 @@ export function App() {
   const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
   const [reviewEntries, setReviewEntries] = useState<TransactionItem[]>([]);
   const [reviewLoading, setReviewLoading] = useState(false);
+  const [dailySummary, setDailySummary] = useState<DailySummaryResponse | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
   const [filters, setFilters] = useState<FilterState>({
     siteId: '',
     supervisorId: '',
@@ -161,6 +166,19 @@ export function App() {
       // Ignore offline/transient fetch errors
     } finally {
       setReviewLoading(false);
+    }
+  }, []);
+
+  const loadDailySummary = useCallback(async () => {
+    if (!navigator.onLine) return;
+    setSummaryLoading(true);
+    try {
+      const res = await apiJson<DailySummaryResponse>('/api/admin/daily-summary');
+      setDailySummary(res);
+    } catch {
+      // Ignore offline/transient fetch errors
+    } finally {
+      setSummaryLoading(false);
     }
   }, []);
 
@@ -273,7 +291,7 @@ export function App() {
           setBootstrap(outcome.bootstrap);
           saveBootstrapCache(outcome.bootstrap);
           if (outcome.bootstrap.user.role === 'owner') {
-            setActiveTab((prev) => (prev === 'entry' ? 'audit' : prev));
+            setActiveTab((prev) => (prev === 'entry' ? 'summary' : prev));
           }
           // App start (and fresh login) syncs pending entries for this user
           void runSync(outcome.bootstrap.user.id);
@@ -284,7 +302,7 @@ export function App() {
           setServerReachable(false);
           setBootstrap(outcome.bootstrap);
           if (outcome.bootstrap.user.role === 'owner') {
-            setActiveTab((prev) => (prev === 'entry' ? 'audit' : prev));
+            setActiveTab((prev) => (prev === 'entry' ? 'summary' : prev));
           }
           return outcome.bootstrap;
         }
@@ -338,8 +356,9 @@ export function App() {
     if (bootstrap?.user.role === 'owner') {
       void loadAdminOverview();
       void loadDailyReviews();
+      void loadDailySummary();
     }
-  }, [bootstrap?.user.role, loadAdminOverview, loadDailyReviews]);
+  }, [bootstrap?.user.role, loadAdminOverview, loadDailyReviews, loadDailySummary]);
 
   useEffect(() => {
     const resumeRefresh = createResumeRefreshController(async () => {
@@ -391,7 +410,7 @@ export function App() {
     setPendingLogout(false);
     const data = await loadBootstrap(true);
     if (data) {
-      setActiveTab(data.user.role === 'owner' ? 'audit' : 'entry');
+      setActiveTab(data.user.role === 'owner' ? 'summary' : 'entry');
       await runSync(data.user.id);
     }
   };
@@ -405,6 +424,7 @@ export function App() {
     setSupCountStatus(null);
     setAdminCashCounts(null);
     setReviewEntries([]);
+    setDailySummary(null);
     await logoutWithServer({
       setPendingLogout,
       clearBootstrapCache,
@@ -429,6 +449,17 @@ export function App() {
   const handleDiscardOutbox = async (clientMutationId: string) => {
     await removeOutbox(clientMutationId);
     await refreshOutbox();
+  };
+
+  const handleSummaryNavigate = (target: SummaryTargetScreen) => {
+    if (target.tab === 'audit') {
+      setFilters((prev) => ({
+        ...prev,
+        supervisorId: target.supervisorId ?? '',
+        onlyUnverified: Boolean(target.onlyUnverified),
+      }));
+    }
+    setActiveTab(target.tab);
   };
 
   if (checkingAuth && !bootstrap) {
@@ -527,6 +558,21 @@ export function App() {
 
         {/* Navigation Tabs */}
         <nav className="max-w-5xl mx-auto px-3 sm:px-5 flex gap-1.5 pb-2 overflow-x-auto">
+          {isOwner ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('summary')}
+              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                activeTab === 'summary'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              <LayoutDashboard className="w-4 h-4" />
+              {t.tabDailySummary}
+            </button>
+          ) : null}
+
           {isOwner ? (
             <button
               type="button"
@@ -728,6 +774,23 @@ export function App() {
           </div>
         ) : null}
 
+        {isOwner && activeTab === 'summary' ? (
+          <DailySummaryPanel
+            lang={lang}
+            t={t}
+            summary={dailySummary}
+            loading={summaryLoading}
+            onRefresh={() => {
+              void loadDailySummary();
+              void loadDailyReviews();
+              void loadCorrectionRequests();
+              void loadHandovers();
+              void loadCashCounts('owner');
+            }}
+            onNavigate={handleSummaryNavigate}
+          />
+        ) : null}
+
         {isOwner ? (
           <div className={activeTab === 'audit' ? '' : 'hidden'}>
             {visibleOutbox.length > 0 ? (
@@ -765,6 +828,7 @@ export function App() {
                 void loadCorrectionRequests();
                 void loadAdminOverview();
                 void loadDailyReviews();
+                void loadDailySummary();
               }}
               onPreviewReceipt={(id) => setPreviewReceiptUrl(`/api/ledger/transactions/${id}/receipt`)}
             />
@@ -780,6 +844,7 @@ export function App() {
             onRefresh={() => {
               void loadDailyReviews();
               void loadTransactions(filters);
+              void loadDailySummary();
             }}
             onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
           />
@@ -796,6 +861,7 @@ export function App() {
             onChanged={() => {
               void loadHandovers();
               void loadTransactions(filters);
+              if (isOwner) void loadDailySummary();
             }}
           />
         ) : null}
@@ -811,6 +877,7 @@ export function App() {
             onChanged={() => {
               void loadCashCounts(bootstrap.user.role);
               void loadTransactions(filters);
+              if (isOwner) void loadDailySummary();
             }}
           />
         ) : null}

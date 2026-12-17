@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import {
   appSettings,
@@ -16,6 +16,7 @@ import {
   transactions,
   users,
 } from '../../db/schema';
+import { todayIST } from '../../../shared/money';
 import { computeExpectedCashBalance, getSupervisorCashCountMeta } from '../ledger/cashCount';
 import {
   getLargeExpenseLimitPaise,
@@ -1126,4 +1127,143 @@ adminRoutes.post('/transactions/:id/review', async (c) => {
   });
 
   return c.json({ ok: true, reviewStatus: nextStatus, review: reviewRow });
+});
+
+adminRoutes.get('/daily-summary', async (c) => {
+  const db = c.get('db');
+  const now = Date.now();
+  const today = todayIST(new Date(now));
+
+  const [
+    supRows,
+    todayCashRows,
+    unrevRows,
+    flaggedRows,
+    corrRows,
+    pendingHandoverRows,
+    disputedHandoverRows,
+    unverifiedClientRows,
+  ] = await Promise.all([
+    db
+      .select({
+        id: users.id,
+        name: users.name,
+        phone: users.phone,
+        isActive: users.isActive,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(eq(users.role, 'supervisor'))
+      .orderBy(asc(users.name)),
+    db
+      .select({
+        supervisorId: transactions.supervisorId,
+        cashReceived: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+        cashSpent: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'paid' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+      })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.txnDate, today),
+          eq(transactions.mode, 'cash'),
+          isNull(transactions.cancelledAt)
+        )
+      )
+      .groupBy(transactions.supervisorId),
+    db
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(transactions)
+      .where(inArray(transactions.reviewStatus, ['unreviewed', 'queried'])),
+    db
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(transactions)
+      .where(
+        and(
+          inArray(transactions.reviewStatus, ['unreviewed', 'queried']),
+          eq(transactions.isLargeFlagged, true)
+        )
+      ),
+    db
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(correctionRequests)
+      .where(eq(correctionRequests.status, 'pending')),
+    db
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(cashHandovers)
+      .where(eq(cashHandovers.status, 'pending')),
+    db
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(cashHandovers)
+      .where(eq(cashHandovers.status, 'disputed')),
+    db
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.type, 'received'),
+          eq(transactions.verificationStatus, 'unverified'),
+          isNull(transactions.cancelledAt)
+        )
+      ),
+  ]);
+
+  const todayMap = new Map(
+    todayCashRows.map((r) => [
+      r.supervisorId,
+      {
+        cashReceived: Number(r.cashReceived ?? 0),
+        cashSpent: Number(r.cashSpent ?? 0),
+      },
+    ])
+  );
+
+  let cashCountDifferencesCount = 0;
+  let overdueCountsCount = 0;
+  let pendingSurpriseCountsCount = 0;
+
+  const supervisors = await Promise.all(
+    supRows.map(async (s) => {
+      const [exp, meta] = await Promise.all([
+        computeExpectedCashBalance(db, s.id),
+        getSupervisorCashCountMeta(db, s.id, s.createdAt, now),
+      ]);
+      const td = todayMap.get(s.id) ?? { cashReceived: 0, cashSpent: 0 };
+      const isOverdue = s.isActive ? meta.isOverdue : false;
+      if (s.isActive) {
+        if (isOverdue) overdueCountsCount += 1;
+        if (meta.pendingSurpriseRequest) pendingSurpriseCountsCount += 1;
+        if (meta.lastCount && meta.lastCount.differencePaise !== 0) {
+          cashCountDifferencesCount += 1;
+        }
+      }
+      return {
+        supervisorId: s.id,
+        supervisorName: s.name,
+        phone: s.phone,
+        isActive: s.isActive,
+        todayCashReceivedPaise: td.cashReceived,
+        todayCashSpentPaise: td.cashSpent,
+        expectedCashInHandPaise: exp.expectedPaise,
+        lastCountDifferencePaise: meta.lastCount?.differencePaise ?? null,
+        isOverdue,
+        hasPendingSurprise: Boolean(meta.pendingSurpriseRequest),
+      };
+    })
+  );
+
+  return c.json({
+    today,
+    supervisors,
+    pending: {
+      unreviewedCount: Number(unrevRows[0]?.count ?? 0),
+      flaggedCount: Number(flaggedRows[0]?.count ?? 0),
+      correctionRequestsCount: Number(corrRows[0]?.count ?? 0),
+      unconfirmedHandoversCount: Number(pendingHandoverRows[0]?.count ?? 0),
+      disputedHandoversCount: Number(disputedHandoverRows[0]?.count ?? 0),
+      unverifiedClientMoneyCount: Number(unverifiedClientRows[0]?.count ?? 0),
+      cashCountDifferencesCount,
+      overdueCountsCount,
+      pendingSurpriseCountsCount,
+    },
+  });
 });

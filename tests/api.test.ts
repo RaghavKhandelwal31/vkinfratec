@@ -2974,4 +2974,286 @@ describe('API integration', () => {
     expect(overdueLedger.balanceHidden).toBe(true);
     expect(overdueLedger.summary.balancePaise).toBe(0);
   });
+
+  it('computes Owner daily summary with per-supervisor today cash totals, expected cash in hand, and all pending item counts (Task 10)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const { todayIST } = await import('../src/shared/money');
+    const today = todayIST();
+
+    // Confirmed ₹10,000 cash handover today -> +₹10,000 cash received
+    const hConf = await (
+      await app.request(
+        '/api/admin/handovers',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({
+            supervisorId: TEST_SUPERVISOR.id,
+            siteId: TEST_SITE.id,
+            amountPaise: 1_000_000,
+            mode: 'cash',
+            handoverDate: today,
+            note: 'Confirmed cash',
+          }),
+        },
+        env
+      )
+    ).json() as { handover: { id: string } };
+    await app.request(
+      `/api/ledger/handovers/${hConf.handover.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+
+    // Unconfirmed handover (pending) + disputed handover
+    await app.request(
+      '/api/admin/handovers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          supervisorId: TEST_SUPERVISOR.id,
+          siteId: TEST_SITE.id,
+          amountPaise: 200_000,
+          mode: 'cash',
+          handoverDate: today,
+          note: 'Pending handover',
+        }),
+      },
+      env
+    );
+    const hDisp = await (
+      await app.request(
+        '/api/admin/handovers',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({
+            supervisorId: TEST_SUPERVISOR.id,
+            siteId: TEST_SITE.id,
+            amountPaise: 300_000,
+            mode: 'cash',
+            handoverDate: today,
+            note: 'Disputed handover',
+          }),
+        },
+        env
+      )
+    ).json() as { handover: { id: string } };
+    await app.request(
+      `/api/ledger/handovers/${hDisp.handover.id}/dispute`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ reason: 'Did not get cash' }),
+      },
+      env
+    );
+
+    // Unverified client cash ₹1,500 received today -> +₹1,500 today cash received
+    await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'received',
+          receivedSource: 'party_client',
+          payerName: 'Metro Client',
+          amountPaise: 150_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_party',
+          headId: 'hd_party_payment',
+          details: 'Advance from client',
+        }),
+      },
+      env
+    );
+
+    // Large flagged cash expense ₹6,000 today -> +₹6,000 today cash spent
+    const bigPaid = await (
+      await app.request(
+        '/api/ledger/transactions',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+          body: JSON.stringify({
+            clientMutationId: crypto.randomUUID(),
+            siteId: TEST_SITE.id,
+            type: 'paid',
+            amountPaise: 600_000,
+            mode: 'cash',
+            txnDate: today,
+            categoryId: 'cat_fuel',
+            headId: 'hd_diesel',
+            details: 'Diesel drum',
+          }),
+        },
+        env
+      )
+    ).json() as { transaction: { id: string } };
+
+    // Correction request on bigPaid
+    await app.request(
+      `/api/ledger/transactions/${bigPaid.transaction.id}/correction-requests`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ amountPaise: 620_000, reason: 'Actual ₹6,200' }),
+      },
+      env
+    );
+
+    // Cash count with ₹200 difference (counted ₹5,300 vs expected ₹5,500 = 1_000_000 + 150_000 - 600_000 = 550_000)
+    await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 530_000, note: 'Evening check' }),
+      },
+      env
+    );
+
+    // Supervisor forbidden from daily-summary
+    const supDenied = await app.request(
+      '/api/admin/daily-summary',
+      { headers: { Cookie: supCookie } },
+      env
+    );
+    expect(supDenied.status).toBe(403);
+
+    const sumRes = await app.request(
+      '/api/admin/daily-summary',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(sumRes.status).toBe(200);
+    const sumJson = (await sumRes.json()) as {
+      today: string;
+      supervisors: Array<{
+        supervisorId: string;
+        todayCashReceivedPaise: number;
+        todayCashSpentPaise: number;
+        expectedCashInHandPaise: number;
+      }>;
+      pending: {
+        unreviewedCount: number;
+        flaggedCount: number;
+        correctionRequestsCount: number;
+        unconfirmedHandoversCount: number;
+        disputedHandoversCount: number;
+        unverifiedClientMoneyCount: number;
+        cashCountDifferencesCount: number;
+        overdueCountsCount: number;
+      };
+    };
+
+    expect(sumJson.today).toBe(today);
+    const supRow = sumJson.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id)!;
+    expect(supRow.todayCashReceivedPaise).toBe(1_150_000);
+    expect(supRow.todayCashSpentPaise).toBe(600_000);
+    expect(supRow.expectedCashInHandPaise).toBe(550_000);
+
+    expect(sumJson.pending.unreviewedCount).toBe(3); // confirmed handover txn + client money + diesel
+    expect(sumJson.pending.flaggedCount).toBe(1);
+    expect(sumJson.pending.correctionRequestsCount).toBe(1);
+    expect(sumJson.pending.unconfirmedHandoversCount).toBe(1);
+    expect(sumJson.pending.disputedHandoversCount).toBe(1);
+    expect(sumJson.pending.unverifiedClientMoneyCount).toBe(1);
+    expect(sumJson.pending.cashCountDifferencesCount).toBe(1);
+    expect(sumJson.pending.overdueCountsCount).toBe(0);
+  });
+
+  it('applies migrations 0003..0009 sequentially on an existing populated database without data loss', async () => {
+    const migDb = createMemoryD1();
+    const readMig = (name: string) =>
+      readFileSync(resolve(process.cwd(), 'drizzle', name), 'utf8');
+
+    await migDb.exec(readMig('0000_broad_wong.sql'));
+    await migDb.exec(readMig('0001_standard_heads.sql'));
+    await migDb.exec(readMig('0002_session_and_lockout.sql'));
+
+    const { hash, salt } = await hashPin('4321');
+    const now = Date.now();
+    await migDb
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, failed_attempts, locked_until, is_active, created_at)
+         VALUES ('usr_owner_mig', 'Existing Owner', '9999999998', ?, ?, 'owner', 0, NULL, 1, ?)`
+      )
+      .bind(hash, salt, now)
+      .run();
+    await migDb
+      .prepare(
+        `INSERT INTO sites (id, name, code, is_active, created_at) VALUES ('site_mig', 'Existing Site', 'MIG1', 1, ?)`
+      )
+      .bind(now)
+      .run();
+    await migDb
+      .prepare(
+        `INSERT INTO transactions
+         (id, client_mutation_id, supervisor_id, site_id, type, amount_paise, mode, txn_date, category_id, head_id, details, receipt_key, created_at, updated_at)
+         VALUES ('txn_existing_1', ?, 'usr_owner_mig', 'site_mig', 'paid', 123400, 'cash', '2026-12-15', 'cat_fuel', 'hd_petrol', 'Preserved row', NULL, ?, ?)`
+      )
+      .bind(crypto.randomUUID(), now, now)
+      .run();
+
+    for (const file of [
+      '0003_locked_entries.sql',
+      '0004_correction_requests.sql',
+      '0005_handovers_and_client_money.sql',
+      '0006_cash_counts.sql',
+      '0007_large_expense_flags.sql',
+      '0008_daily_reviews.sql',
+      '0009_surprise_cash_counts.sql',
+    ]) {
+      await migDb.exec(readMig(file));
+    }
+
+    const row = await migDb
+      .prepare(
+        'SELECT amount_paise, details, review_status, is_large_flagged, limit_at_save_paise, cancelled_at FROM transactions WHERE id = ?'
+      )
+      .bind('txn_existing_1')
+      .first<{
+        amount_paise: number;
+        details: string;
+        review_status: string;
+        is_large_flagged: number;
+        limit_at_save_paise: number;
+        cancelled_at: number | null;
+      }>();
+    expect(row).toEqual({
+      amount_paise: 123400,
+      details: 'Preserved row',
+      review_status: 'unreviewed',
+      is_large_flagged: 0,
+      limit_at_save_paise: 500000,
+      cancelled_at: null,
+    });
+
+    const migEnv: EnvBindings = { ...env, DB: migDb };
+    const loginRes = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: '9999999998', pin: '4321' }),
+      },
+      migEnv
+    );
+    expect(loginRes.status).toBe(200);
+    const cookie = (loginRes.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const sumRes = await app.request(
+      '/api/admin/daily-summary',
+      { headers: { Cookie: cookie } },
+      migEnv
+    );
+    expect(sumRes.status).toBe(200);
+  });
 });

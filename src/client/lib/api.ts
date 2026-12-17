@@ -203,6 +203,33 @@ export interface AdminCashCountsResponse {
   surpriseRequests: SurpriseCountRequestItem[];
 }
 
+export interface DailySummaryResponse {
+  today: string;
+  supervisors: Array<{
+    supervisorId: string;
+    supervisorName: string;
+    phone: string;
+    isActive: boolean;
+    todayCashReceivedPaise: number;
+    todayCashSpentPaise: number;
+    expectedCashInHandPaise: number;
+    lastCountDifferencePaise: number | null;
+    isOverdue: boolean;
+    hasPendingSurprise: boolean;
+  }>;
+  pending: {
+    unreviewedCount: number;
+    flaggedCount: number;
+    correctionRequestsCount: number;
+    unconfirmedHandoversCount: number;
+    disputedHandoversCount: number;
+    unverifiedClientMoneyCount: number;
+    cashCountDifferencesCount: number;
+    overdueCountsCount: number;
+    pendingSurpriseCountsCount: number;
+  };
+}
+
 export interface TransactionsResponse {
   transactions: TransactionItem[];
   balanceHidden?: boolean;

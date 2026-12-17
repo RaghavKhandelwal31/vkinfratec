@@ -1,0 +1,226 @@
+import {
+  AlertTriangle,
+  Calculator,
+  ClipboardCheck,
+  FileEdit,
+  HandCoins,
+  RefreshCw,
+  ShieldAlert,
+  UserCheck,
+} from 'lucide-react';
+import type { Dict, Lang } from '@shared/i18n';
+import { formatINR } from '@shared/money';
+import type { DailySummaryResponse } from '../lib/api';
+
+export type SummaryTargetScreen =
+  | { tab: 'review' }
+  | { tab: 'handovers' }
+  | { tab: 'counts' }
+  | { tab: 'audit'; supervisorId?: string; onlyUnverified?: boolean };
+
+interface DailySummaryPanelProps {
+  lang: Lang;
+  t: Dict;
+  summary: DailySummaryResponse | null;
+  loading: boolean;
+  onRefresh: () => void;
+  onNavigate: (target: SummaryTargetScreen) => void;
+}
+
+export function DailySummaryPanel({
+  lang,
+  t,
+  summary,
+  loading,
+  onRefresh,
+  onNavigate,
+}: DailySummaryPanelProps) {
+  const pending = summary?.pending;
+  const handoverPendingTotal =
+    (pending?.unconfirmedHandoversCount ?? 0) + (pending?.disputedHandoversCount ?? 0);
+  const countIssuesTotal =
+    (pending?.cashCountDifferencesCount ?? 0) +
+    (pending?.overdueCountsCount ?? 0) +
+    (pending?.pendingSurpriseCountsCount ?? 0);
+
+  const pendingCards: Array<{
+    key: string;
+    label: string;
+    sublabel: string;
+    count: number;
+    urgent: boolean;
+    Icon: typeof ClipboardCheck;
+    target: SummaryTargetScreen;
+  }> = [
+    {
+      key: 'unreviewed',
+      label: t.pendingUnreviewedItem,
+      sublabel:
+        lang === 'hi'
+          ? `${pending?.flaggedCount ?? 0} फ्लैग`
+          : `${pending?.flaggedCount ?? 0} flagged`,
+      count: pending?.unreviewedCount ?? 0,
+      urgent: (pending?.flaggedCount ?? 0) > 0,
+      Icon: ClipboardCheck,
+      target: { tab: 'review' },
+    },
+    {
+      key: 'corrections',
+      label: t.pendingCorrectionsItem,
+      sublabel: lang === 'hi' ? 'मालिक की मंज़ूरी बाकी' : 'Awaiting approval',
+      count: pending?.correctionRequestsCount ?? 0,
+      urgent: (pending?.correctionRequestsCount ?? 0) > 0,
+      Icon: FileEdit,
+      target: { tab: 'audit' },
+    },
+    {
+      key: 'handovers',
+      label: t.pendingHandoversItem,
+      sublabel:
+        lang === 'hi'
+          ? `${pending?.unconfirmedHandoversCount ?? 0} बाकी • ${pending?.disputedHandoversCount ?? 0} विवाद`
+          : `${pending?.unconfirmedHandoversCount ?? 0} unconfirmed • ${pending?.disputedHandoversCount ?? 0} disputed`,
+      count: handoverPendingTotal,
+      urgent: (pending?.disputedHandoversCount ?? 0) > 0,
+      Icon: HandCoins,
+      target: { tab: 'handovers' },
+    },
+    {
+      key: 'unverified',
+      label: t.pendingUnverifiedItem,
+      sublabel: lang === 'hi' ? 'सत्यापन बाकी' : 'Needs verification',
+      count: pending?.unverifiedClientMoneyCount ?? 0,
+      urgent: (pending?.unverifiedClientMoneyCount ?? 0) > 0,
+      Icon: ShieldAlert,
+      target: { tab: 'audit', onlyUnverified: true },
+    },
+    {
+      key: 'counts',
+      label: t.pendingCountIssuesItem,
+      sublabel:
+        lang === 'hi'
+          ? `${pending?.cashCountDifferencesCount ?? 0} अंतर • ${pending?.overdueCountsCount ?? 0} बाकी`
+          : `${pending?.cashCountDifferencesCount ?? 0} diff • ${pending?.overdueCountsCount ?? 0} overdue`,
+      count: countIssuesTotal,
+      urgent: countIssuesTotal > 0,
+      Icon: Calculator,
+      target: { tab: 'counts' },
+    },
+  ];
+
+  return (
+    <div className="space-y-5 pb-12">
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <h1 className="text-lg font-extrabold text-slate-900">{t.dailySummaryTitle}</h1>
+          {summary ? (
+            <div className="text-xs font-mono-num text-slate-500">{summary.today}</div>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          disabled={loading}
+          onClick={onRefresh}
+          className="min-h-10 px-3 rounded-xl bg-white border border-[#E2DFD7] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          Refresh
+        </button>
+      </div>
+
+      {/* Pending Action Items */}
+      <section className="space-y-2.5">
+        <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+          <AlertTriangle className="w-4 h-4 text-amber-600" />
+          {t.pendingActionsTitle}
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {pendingCards.map(({ key, label, sublabel, count, urgent, Icon, target }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => onNavigate(target)}
+              className={`text-left p-3.5 rounded-2xl border-2 transition-colors flex items-center justify-between gap-3 cursor-pointer ${
+                count > 0
+                  ? urgent
+                    ? 'bg-orange-50 border-orange-300 hover:bg-orange-100/70'
+                    : 'bg-amber-50 border-amber-300 hover:bg-amber-100/70'
+                  : 'bg-white border-[#E2DFD7] hover:bg-slate-50'
+              }`}
+            >
+              <div className="min-w-0 flex items-start gap-2.5">
+                <Icon className="w-5 h-5 text-slate-700 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <div className="font-bold text-sm text-slate-900 leading-tight">{label}</div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">{sublabel}</div>
+                </div>
+              </div>
+              <span
+                className={`font-mono-num font-extrabold text-lg px-2.5 py-0.5 rounded-xl shrink-0 ${
+                  count > 0 ? 'bg-[#1E293B] text-white' : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Per-Supervisor Today's Cash Summary */}
+      <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
+        <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+          <UserCheck className="w-4 h-4 text-amber-600" />
+          {t.todayCashIn} / {t.todayCashOut} / {t.expectedCashInHand}
+        </h2>
+        {!summary || summary.supervisors.length === 0 ? (
+          <div className="text-sm text-slate-500">{t.noEntries}</div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {summary.supervisors.map((s) => (
+              <button
+                key={s.supervisorId}
+                type="button"
+                onClick={() => onNavigate({ tab: 'audit', supervisorId: s.supervisorId })}
+                className="w-full text-left py-3 hover:bg-[#F7F5F0]/60 rounded-xl px-2 transition-colors cursor-pointer space-y-1.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                    <span>{s.supervisorName}</span>
+                    {!s.isActive ? (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-bold">
+                        {t.inactive}
+                      </span>
+                    ) : null}
+                    {s.isOverdue ? (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-bold">
+                        {t.countOverdueBadge}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="font-mono-num font-extrabold text-sm text-[#1E293B]">
+                    {t.expectedCashInHand}: {formatINR(s.expectedCashInHandPaise)}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 text-emerald-900 font-semibold">
+                    {t.todayCashIn}:{' '}
+                    <span className="font-mono-num font-extrabold">
+                      +{formatINR(s.todayCashReceivedPaise)}
+                    </span>
+                  </div>
+                  <div className="bg-red-50 border border-red-200 rounded-lg px-2.5 py-1 text-red-900 font-semibold">
+                    {t.todayCashOut}:{' '}
+                    <span className="font-mono-num font-extrabold">
+                      -{formatINR(s.todayCashSpentPaise)}
+                    </span>
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
