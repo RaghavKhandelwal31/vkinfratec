@@ -3,6 +3,14 @@ import { createApp } from '../src/server/index';
 import type { EnvBindings } from '../src/server/types';
 import { hashPin, signSessionToken, verifyPin, verifySessionToken } from '../src/server/lib/crypto';
 import { createMemoryD1, INITIAL_SCHEMA_SQL } from './d1-shim';
+import { seedTestFixtures, TEST_OWNER, TEST_SUPERVISOR } from './fixtures';
+import {
+  assertNoEnvPin,
+  buildFirstOwnerInsertSql,
+  buildWranglerD1Args,
+  createOwnerRecord,
+  parseOwnerCliArgs,
+} from '../scripts/create-owner';
 
 function createMemoryR2(): R2Bucket {
   const store = new Map<string, { data: ArrayBuffer; contentType: string }>();
@@ -90,7 +98,29 @@ describe('API integration', () => {
     return cookie.split(';')[0]!;
   }
 
+  it('does not auto-create default accounts on an empty database', async () => {
+    for (const creds of [
+      { phone: '9999999999', pin: '1234' },
+      { phone: '9876543210', pin: '1111' },
+    ]) {
+      const res = await app.request(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(creds),
+        },
+        env
+      );
+      expect(res.status).toBe(401);
+    }
+
+    const countRow = await db.prepare('SELECT COUNT(*) AS cnt FROM users').first<{ cnt: number }>();
+    expect(countRow?.cnt).toBe(0);
+  });
+
   it('locks PIN after 5 wrong attempts and rejects unauthenticated requests', async () => {
+    await seedTestFixtures(db);
     const unauth = await app.request('/api/ledger/bootstrap', {}, env);
     expect(unauth.status).toBe(401);
 
@@ -100,7 +130,7 @@ describe('API integration', () => {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ phone: '9876543210', pin: '9999' }),
+          body: JSON.stringify({ phone: TEST_SUPERVISOR.phone, pin: '9999' }),
         },
         env
       );
@@ -112,7 +142,7 @@ describe('API integration', () => {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: '9876543210', pin: '1111' }),
+        body: JSON.stringify({ phone: TEST_SUPERVISOR.phone, pin: TEST_SUPERVISOR.pin }),
       },
       env
     );
@@ -120,7 +150,8 @@ describe('API integration', () => {
   });
 
   it('records transactions idempotently, attaches receipt, edits, and exports CSV safely', async () => {
-    const supCookie = await loginCookie('9876543210', '1111');
+    await seedTestFixtures(db);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
     const mutationId = crypto.randomUUID();
 
     // First POST creates
@@ -192,7 +223,7 @@ describe('API integration', () => {
     expect(forbiddenAdmin.status).toBe(403);
 
     // Owner logs in, views ledger and exports CSV
-    const ownerCookie = await loginCookie('9999999999', '1234');
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
     const listRes = await app.request(
       '/api/ledger/transactions',
       { headers: { Cookie: ownerCookie } },
@@ -363,5 +394,54 @@ describe('API integration', () => {
       env
     );
     expect(forceDelSup.status).toBe(200);
+  });
+
+  it('creates first Owner securely via CLI helpers without touching categories/heads or exposing PIN', async () => {
+    expect(parseOwnerCliArgs([])).toEqual({ target: 'local', help: false });
+    expect(parseOwnerCliArgs(['--remote'])).toEqual({ target: 'remote', help: false });
+    expect(() => parseOwnerCliArgs(['--pin', '4321'])).toThrow(/command arguments/i);
+    expect(() => parseOwnerCliArgs(['-p', '4321'])).toThrow(/command arguments/i);
+    expect(() => parseOwnerCliArgs(['--local', '--remote'])).toThrow(/both/i);
+
+    expect(() => assertNoEnvPin({ OWNER_PIN: '4321' })).toThrow(/OWNER_PIN/);
+    expect(() => assertNoEnvPin({ PIN: '4321' })).toThrow(/PIN/);
+    expect(() => assertNoEnvPin({})).not.toThrow();
+
+    expect(buildWranglerD1Args('local', { file: '/tmp/o.sql' })).toContain('--local');
+    expect(buildWranglerD1Args('remote', { file: '/tmp/o.sql' })).toContain('--remote');
+
+    const chosenPin = '7391';
+    const chosenPhone = '9811223344';
+    const record = await createOwnerRecord({
+      name: "Vikas 'Owner' Kumar",
+      phone: `+91 ${chosenPhone}`,
+      pin: chosenPin,
+      now: 1_700_000_000_000,
+    });
+    expect(record.phone).toBe(chosenPhone);
+    expect(JSON.stringify(record)).not.toContain(chosenPin);
+
+    const sql = buildFirstOwnerInsertSql(record);
+    expect(sql).not.toContain(chosenPin);
+    expect(sql).not.toContain('categories');
+    expect(sql).not.toContain('heads');
+
+    await db.exec(sql);
+
+    // Owner can now log in with chosen phone & PIN
+    const cookie = await loginCookie(chosenPhone, chosenPin);
+    expect(cookie).toContain('vk_session=');
+
+    // Second owner insert is ignored because an owner already exists
+    const secondRecord = await createOwnerRecord({
+      name: 'Duplicate Owner',
+      phone: '9822334455',
+      pin: '8462',
+    });
+    await db.exec(buildFirstOwnerInsertSql(secondRecord));
+    const ownerCnt = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'owner'")
+      .first<{ cnt: number }>();
+    expect(ownerCnt?.cnt).toBe(1);
   });
 });

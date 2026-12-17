@@ -4,7 +4,6 @@ import { eq } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import { LoginSchema } from '../../../shared/schemas';
 import { users } from '../../db/schema';
-import { ensureStarterSeed } from '../../db/seed';
 import { signSessionToken, verifyPin } from '../../lib/crypto';
 import { getSessionSecret, requireAuth, SESSION_COOKIE_NAME } from '../../middleware/auth';
 
@@ -21,8 +20,6 @@ authRoutes.post('/login', async (c) => {
   }
 
   const db = c.get('db');
-  await ensureStarterSeed(db);
-
   const { phone, pin } = parsed.data;
   const rows = await db.select().from(users).where(eq(users.phone, phone)).limit(1);
   const user = rows[0];

@@ -10,21 +10,21 @@ Mobile-first daily cash/payment ledger for **VK Infratec**, built on a minimal-c
 - **Offline-capable PWA** with IndexedDB outbox, idempotent `clientMutationId` retries, and two-step compressed bill photo uploads to R2
 - **Tamper-evident Owner Audit**: Supervisors cannot delete entries (30-min edit window only), every create/edit/PIN reset is recorded in `audit_logs`, and Owner can export UTF-8 Excel CSV
 
-## Default Starter Credentials (Local / Fresh DB)
+## Initial Setup & First Owner Account
 
-- **Owner**: Phone `9999999999`, PIN `1234`
-- **Sample Supervisor**: Phone `9876543210`, PIN `1111`
+No default login accounts or PINs are seeded automatically. Categories and expense heads are created by D1 migration `0001_standard_heads.sql`.
 
-> Change the Owner PIN after first login in production.
-
-## Local Development
+Create the first Owner account interactively (the 4-digit PIN is read from a hidden prompt and never passed on the command line or stored in git):
 
 ```bash
 npm install
 cp .dev.vars.example .dev.vars
 npm run db:migrate:local
+npm run owner:create
 npm run dev
 ```
+
+`npm run owner:create` targets the local D1 database (`vkinfratec-db`) by default. Pass `-- --remote` only when explicitly creating the first Owner on the remote database after running remote migrations.
 
 ## Production Deployment on Your Cloudflare Domain
 
