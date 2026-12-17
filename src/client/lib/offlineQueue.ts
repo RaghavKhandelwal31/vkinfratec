@@ -13,6 +13,7 @@ export {
   applySubmitFailureToEntry,
   assignEntryToUser,
   classifyOutboxError,
+  createResumeRefreshController,
   getDiscardConfirmMessage,
   handleReconnectWithPendingLogout,
   logoutWithServer,

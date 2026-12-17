@@ -94,6 +94,7 @@ export interface TransactionsResponse {
   bySite: Array<{
     siteId: string;
     siteName: string;
+    isActive?: boolean;
     receivedPaise: number;
     paidPaise: number;
     count: number;

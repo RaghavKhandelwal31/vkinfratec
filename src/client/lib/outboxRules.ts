@@ -342,13 +342,43 @@ export async function handleReconnectWithPendingLogout(deps: {
   setPendingLogout: (v: boolean) => void;
   callServerLogout: () => Promise<void>;
   syncUser: () => Promise<void>;
+  refreshBootstrap?: () => Promise<unknown>;
 }): Promise<{ completedPendingLogout: boolean }> {
   if (deps.isPendingLogout()) {
     const completed = await tryCompleteRemoteLogout(deps);
     return { completedPendingLogout: completed };
   }
+  await deps.refreshBootstrap?.();
   await deps.syncUser();
   return { completedPendingLogout: false };
+}
+
+export function createResumeRefreshController(
+  refreshFn: () => Promise<unknown>,
+  opts: { minIntervalMs?: number; now?: () => number } = {}
+) {
+  const minIntervalMs = opts.minIntervalMs ?? 5_000;
+  const now = opts.now ?? (() => Date.now());
+  let lastRunAt = -Infinity;
+  let inFlight: Promise<void> | null = null;
+
+  return {
+    async trigger(force = false): Promise<void> {
+      if (inFlight) return inFlight;
+      const tNow = now();
+      if (!force && tNow - lastRunAt < minIntervalMs) {
+        return;
+      }
+      lastRunAt = tNow;
+      inFlight = Promise.resolve()
+        .then(() => refreshFn())
+        .then(() => undefined)
+        .finally(() => {
+          inFlight = null;
+        });
+      return inFlight;
+    },
+  };
 }
 
 export async function executeOutboxFlush(userId: string, deps: FlushDeps): Promise<FlushResult> {

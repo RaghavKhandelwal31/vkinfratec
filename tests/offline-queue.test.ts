@@ -10,6 +10,7 @@ import {
   partitionOutboxForUser,
   performLogoutCleanup,
   resolveBootstrapOutcome,
+  createResumeRefreshController,
   SignedOutError,
   SubmissionStageError,
   type OutboxEntry,
@@ -465,5 +466,64 @@ describe('offline queue & bootstrap rules (Item 4)', () => {
 
     expect(res.rejected).toBe(0);
     expect(store.get('m_mismatch')?.status).toBe('pending');
+  });
+});
+
+describe('site refresh on reconnect and app resume (Task 1)', () => {
+  it('refreshes bootstrap sites on reconnect when not pending logout, and on throttled resume/visibility', async () => {
+    const { handleReconnectWithPendingLogout } = await import('../src/client/lib/outboxRules');
+    let bootstrapRefreshes = 0;
+    let syncCalls = 0;
+
+    await handleReconnectWithPendingLogout({
+      isPendingLogout: () => false,
+      setPendingLogout: () => {},
+      callServerLogout: async () => {},
+      syncUser: async () => {
+        syncCalls += 1;
+      },
+      refreshBootstrap: async () => {
+        bootstrapRefreshes += 1;
+      },
+    });
+    expect(syncCalls).toBe(1);
+    expect(bootstrapRefreshes).toBe(1);
+
+    // Must not refresh if pending logout blocks restore
+    await handleReconnectWithPendingLogout({
+      isPendingLogout: () => true,
+      setPendingLogout: () => {},
+      callServerLogout: async () => {},
+      syncUser: async () => {
+        syncCalls += 1;
+      },
+      refreshBootstrap: async () => {
+        bootstrapRefreshes += 1;
+      },
+    });
+    expect(syncCalls).toBe(1);
+    expect(bootstrapRefreshes).toBe(1);
+
+    let nowMs = 10_000;
+    let resumeCalls = 0;
+    const resumeCtrl = createResumeRefreshController(
+      async () => {
+        resumeCalls += 1;
+      },
+      { minIntervalMs: 5_000, now: () => nowMs }
+    );
+
+    await resumeCtrl.trigger();
+    expect(resumeCalls).toBe(1);
+
+    // Rapid visibility + focus within cooldown should be skipped
+    nowMs = 11_000;
+    await resumeCtrl.trigger();
+    expect(resumeCalls).toBe(1);
+
+    // After cooldown expires, returning to app refreshes sites again
+    nowMs = 16_000;
+    await resumeCtrl.trigger();
+    expect(resumeCalls).toBe(2);
   });
 });

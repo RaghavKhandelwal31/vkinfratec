@@ -412,7 +412,13 @@ export function OwnerAdmin({
                   <label
                     key={site.id}
                     className={`min-h-9 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-                      checked ? 'bg-[#1E293B] text-white border-[#1E293B]' : 'bg-white border-slate-300'
+                      checked
+                        ? site.isActive
+                          ? 'bg-[#1E293B] text-white border-[#1E293B]'
+                          : 'bg-red-900 text-white border-red-900'
+                        : site.isActive
+                          ? 'bg-white border-slate-300'
+                          : 'bg-red-50 border-red-200 text-red-800'
                     }`}
                   >
                     <input
@@ -425,7 +431,12 @@ export function OwnerAdmin({
                       }
                       className="sr-only"
                     />
-                    {site.name}
+                    <span>{site.name}</span>
+                    {!site.isActive ? (
+                      <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold">
+                        {t.inactive}
+                      </span>
+                    ) : null}
                   </label>
                 );
               })}
@@ -462,11 +473,28 @@ export function OwnerAdmin({
                       </div>
                       <div className="text-xs text-slate-500 font-mono-num">{u.phone}</div>
                       {u.role === 'supervisor' ? (
-                        <div className="text-xs mt-1">
+                        <div className="text-xs mt-1 space-y-1">
                           {u.siteIds.length > 0 ? (
-                            <span className="text-slate-600">
-                              Sites: {u.siteIds.map((id) => siteMap.get(id)?.name ?? id).join(', ')}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-slate-600">Sites:</span>
+                              {u.siteIds.map((id) => {
+                                const siteObj = siteMap.get(id);
+                                const disabledSite = siteObj && !siteObj.isActive;
+                                return (
+                                  <span
+                                    key={id}
+                                    className={`px-1.5 py-0.5 rounded font-medium ${
+                                      disabledSite
+                                        ? 'bg-red-100 text-red-800 line-through'
+                                        : 'bg-slate-100 text-slate-700'
+                                    }`}
+                                  >
+                                    {siteObj?.name ?? id}
+                                    {disabledSite ? ` (${t.inactive})` : ''}
+                                  </span>
+                                );
+                              })}
+                            </div>
                           ) : (
                             <span className="text-amber-800 font-bold bg-amber-100 px-2 py-0.5 rounded">
                               No sites assigned — tap Assign Sites
@@ -544,8 +572,12 @@ export function OwnerAdmin({
                             key={site.id}
                             className={`min-h-9 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
                               checked
-                                ? 'bg-[#1E293B] text-white border-[#1E293B]'
-                                : 'bg-white border-slate-300 text-slate-800'
+                                ? site.isActive
+                                  ? 'bg-[#1E293B] text-white border-[#1E293B]'
+                                  : 'bg-red-900 text-white border-red-900'
+                                : site.isActive
+                                  ? 'bg-white border-slate-300 text-slate-800'
+                                  : 'bg-red-50 border-red-200 text-red-800'
                             }`}
                           >
                             <input
@@ -558,7 +590,12 @@ export function OwnerAdmin({
                               }
                               className="sr-only"
                             />
-                            {site.name}
+                            <span>{site.name}</span>
+                            {!site.isActive ? (
+                              <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-bold">
+                                {t.inactive}
+                              </span>
+                            ) : null}
                           </label>
                         );
                       })}
@@ -645,9 +682,16 @@ export function OwnerAdmin({
                     </div>
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <span className="font-bold">{s.name}</span>{' '}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`font-bold ${s.isActive ? '' : 'text-slate-500 line-through'}`}>
+                          {s.name}
+                        </span>
                         <span className="text-xs font-mono-num text-slate-500">({s.code})</span>
+                        {!s.isActive ? (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-red-100 text-red-800 font-bold">
+                            {t.inactive}
+                          </span>
+                        ) : null}
                       </div>
                       <div className="flex items-center gap-1.5">
                         <button

@@ -197,7 +197,14 @@ export function OwnerDashboard({
                 return (
                   <div key={site.siteId} className="py-2 flex items-center justify-between gap-2 text-sm">
                     <div>
-                      <div className="font-bold text-slate-900">{site.siteName}</div>
+                      <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                        <span>{site.siteName}</span>
+                        {site.isActive === false ? (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-100 text-red-800 font-bold">
+                            {t.inactive}
+                          </span>
+                        ) : null}
+                      </div>
                       <div className="text-xs text-slate-500">
                         In {formatINR(site.receivedPaise)} • Out {formatINR(site.paidPaise)} ({site.count})
                       </div>
@@ -273,6 +280,7 @@ export function OwnerDashboard({
               {sites.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
+                  {!s.isActive ? ` (${t.inactive})` : ''}
                 </option>
               ))}
             </select>

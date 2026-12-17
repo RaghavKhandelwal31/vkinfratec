@@ -5,7 +5,7 @@ import { createApp } from '../src/server/index';
 import type { EnvBindings } from '../src/server/types';
 import { hashPin, signSessionToken, verifyPin, verifySessionToken } from '../src/server/lib/crypto';
 import { createMemoryD1, INITIAL_SCHEMA_SQL } from './d1-shim';
-import { seedTestFixtures, TEST_OWNER, TEST_SUPERVISOR } from './fixtures';
+import { seedTestFixtures, TEST_OWNER, TEST_SITE, TEST_SUPERVISOR } from './fixtures';
 import {
   assertNoEnvPin,
   buildFirstOwnerInsertSql,
@@ -1334,5 +1334,115 @@ describe('API integration', () => {
       migEnv
     );
     expect(bootAfterMigrate.status).toBe(200);
+  });
+
+  it('returns active assigned sites for supervisor and marks disabled sites in ledger bySite summary (Task 1)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+
+    // Create 3 more sites (total 4), disable 2 of them, and assign all 4 to TEST_SUPERVISOR
+    const createSite = async (name: string, code: string) => {
+      const res = await app.request(
+        '/api/admin/sites',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ name, code }),
+        },
+        env
+      );
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { id: string }).id;
+    };
+
+    const s2 = await createSite('Balenga Site', 'BAL');
+    const s3 = await createSite('Jhartarai Site', 'JHR');
+    const s4 = await createSite('Jonk Site', 'JONK');
+
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ siteIds: [TEST_SITE.id, s2, s3, s4] }),
+      },
+      env
+    );
+
+    // Record a transaction on s2 before disabling it
+    const txRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: s2,
+          type: 'paid',
+          amountPaise: 50000,
+          mode: 'cash',
+          txnDate: '2026-12-17',
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Petrol on Balenga',
+        }),
+      },
+      env
+    );
+    expect(txRes.status).toBe(201);
+
+    for (const disabledId of [s2, s3]) {
+      const dis = await app.request(
+        `/api/admin/sites/${disabledId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ isActive: false }),
+        },
+        env
+      );
+      expect(dis.status).toBe(200);
+    }
+
+    const bootWhileDisabled = await app.request(
+      '/api/ledger/bootstrap',
+      { headers: { Cookie: supCookie } },
+      env
+    );
+    const bootJson1 = (await bootWhileDisabled.json()) as { sites: Array<{ id: string }> };
+    expect(bootJson1.sites.map((s) => s.id).sort()).toEqual([TEST_SITE.id, s4].sort());
+
+    // Owner transactions bySite must expose isActive so Owner UI marks disabled sites
+    const ledgerRes = await app.request(
+      '/api/ledger/transactions',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    const ledgerJson = (await ledgerRes.json()) as {
+      bySite: Array<{ siteId: string; isActive?: boolean }>;
+    };
+    const s2Summary = ledgerJson.bySite.find((b) => b.siteId === s2);
+    expect(s2Summary?.isActive).toBe(false);
+
+    // Re-enable s2 and s3 -> supervisor sees all 4
+    for (const id of [s2, s3]) {
+      await app.request(
+        `/api/admin/sites/${id}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ isActive: true }),
+        },
+        env
+      );
+    }
+    const bootAfterEnable = await app.request(
+      '/api/ledger/bootstrap',
+      { headers: { Cookie: supCookie } },
+      env
+    );
+    const bootJson2 = (await bootAfterEnable.json()) as { sites: Array<{ id: string }> };
+    expect(bootJson2.sites.map((s) => s.id).sort()).toEqual([TEST_SITE.id, s2, s3, s4].sort());
   });
 });

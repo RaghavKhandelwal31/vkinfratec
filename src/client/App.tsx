@@ -21,6 +21,7 @@ import {
 import {
   claimLegacyOutboxEntry,
   clearBootstrapCache,
+  createResumeRefreshController,
   flushOutbox,
   handleReconnectWithPendingLogout,
   isPendingLogout,
@@ -272,6 +273,14 @@ export function App() {
   }, [bootstrap?.user.role, loadAdminOverview]);
 
   useEffect(() => {
+    const resumeRefresh = createResumeRefreshController(async () => {
+      if (!navigator.onLine || !bootstrapUserIdRef.current) return;
+      const refreshed = await loadBootstrap(true);
+      if (refreshed) {
+        await runSync(refreshed.user.id);
+      }
+    });
+
     const onOnline = () => {
       setOnline(true);
       void handleReconnectWithPendingLogout({
@@ -279,16 +288,30 @@ export function App() {
         setPendingLogout,
         callServerLogout: () => apiJson('/api/auth/logout', { method: 'POST' }),
         syncUser: () => runSync(),
+        refreshBootstrap: () => loadBootstrap(true),
       });
     };
     const onOffline = () => setOnline(false);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void resumeRefresh.trigger();
+      }
+    };
+    const onFocus = () => {
+      void resumeRefresh.trigger();
+    };
+
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
     };
-  }, [runSync]);
+  }, [loadBootstrap, runSync]);
 
   const handleLoginSuccess = async (_user: ApiUser) => {
     setPendingLogout(false);
@@ -559,7 +582,7 @@ export function App() {
               data={ledgerData}
               loading={ledgerLoading}
               error={ledgerError}
-              sites={bootstrap.sites}
+              sites={adminOverview?.sites ?? bootstrap.sites}
               categories={bootstrap.categories}
               heads={bootstrap.heads}
               supervisors={supervisorsForFilter}

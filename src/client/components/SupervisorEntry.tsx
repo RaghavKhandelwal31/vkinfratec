@@ -103,7 +103,13 @@ export function SupervisorEntry({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!siteId && sites[0]) setSiteId(sites[0].id);
+    if (sites.length === 0) {
+      if (siteId) setSiteId('');
+      return;
+    }
+    if (!siteId || !sites.some((s) => s.id === siteId)) {
+      setSiteId(sites[0]!.id);
+    }
   }, [sites, siteId]);
 
   const visibleHeads = useMemo(() => {

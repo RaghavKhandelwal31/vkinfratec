@@ -113,6 +113,7 @@ export async function queryLedgerBySite(db: AppDatabase, whereClause: SQL | unde
     .select({
       siteId: transactions.siteId,
       siteName: sql<string>`COALESCE(${sites.name}, 'Unknown')`,
+      isActive: sites.isActive,
       receivedPaise: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
       paidPaise: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'paid' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
       count: sql<number>`COUNT(*)`,
@@ -122,12 +123,13 @@ export async function queryLedgerBySite(db: AppDatabase, whereClause: SQL | unde
     .leftJoin(sites, eq(transactions.siteId, sites.id))
     .leftJoin(heads, eq(transactions.headId, heads.id))
     .where(whereClause)
-    .groupBy(transactions.siteId, sites.name)
+    .groupBy(transactions.siteId, sites.name, sites.isActive)
     .orderBy(asc(sites.name));
 
   return rows.map((r) => ({
     siteId: r.siteId,
     siteName: r.siteName,
+    isActive: r.isActive === null || r.isActive === undefined ? true : Boolean(r.isActive),
     receivedPaise: Number(r.receivedPaise ?? 0),
     paidPaise: Number(r.paidPaise ?? 0),
     count: Number(r.count ?? 0),
