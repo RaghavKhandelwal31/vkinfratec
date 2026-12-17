@@ -200,4 +200,17 @@ CREATE TABLE cash_handovers (
   transaction_id TEXT UNIQUE REFERENCES transactions(id),
   created_at INTEGER NOT NULL
 );
+CREATE TABLE cash_counts (
+  id TEXT PRIMARY KEY NOT NULL,
+  supervisor_id TEXT NOT NULL REFERENCES users(id),
+  counted_paise INTEGER NOT NULL,
+  expected_paise INTEGER NOT NULL,
+  difference_paise INTEGER NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  count_kind TEXT NOT NULL DEFAULT 'weekly',
+  is_baseline_accepted INTEGER NOT NULL DEFAULT 0,
+  accepted_by TEXT REFERENCES users(id),
+  accepted_at INTEGER,
+  created_at INTEGER NOT NULL
+);
 `;

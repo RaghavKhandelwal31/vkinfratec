@@ -85,6 +85,12 @@ export const DisputeHandoverSchema = z.object({
   reason: z.string().trim().min(3, 'Dispute reason is required (min 3 chars)').max(300),
 });
 
+export const CreateCashCountSchema = z.object({
+  countedPaise: z.number().int().min(0).max(1_000_000_000),
+  note: z.string().trim().max(200).default(''),
+  hasUnsynced: z.boolean().optional(),
+});
+
 export const CreateUserSchema = z.object({
   name: z.string().trim().min(2).max(80),
   phone: PhoneSchema,

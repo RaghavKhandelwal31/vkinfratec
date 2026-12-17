@@ -179,3 +179,27 @@ export const cashHandovers = sqliteTable(
   },
   (table) => [index('idx_handover_sup_status').on(table.supervisorId, table.status, table.createdAt)]
 );
+
+export const cashCounts = sqliteTable(
+  'cash_counts',
+  {
+    id: text('id').primaryKey(),
+    supervisorId: text('supervisor_id')
+      .notNull()
+      .references(() => users.id),
+    countedPaise: integer('counted_paise').notNull(),
+    expectedPaise: integer('expected_paise').notNull(),
+    differencePaise: integer('difference_paise').notNull(),
+    note: text('note').notNull().default(''),
+    countKind: text('count_kind', { enum: ['weekly', 'surprise'] })
+      .notNull()
+      .default('weekly'),
+    isBaselineAccepted: integer('is_baseline_accepted', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    acceptedBy: text('accepted_by').references(() => users.id),
+    acceptedAt: integer('accepted_at'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [index('idx_cash_counts_sup_created').on(table.supervisorId, table.createdAt)]
+);

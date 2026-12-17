@@ -2224,4 +2224,235 @@ describe('API integration', () => {
     ).transactions.find((t) => t.id === clientJson.transaction.id);
     expect(verifiedRow?.verificationStatus).toBe('verified');
   });
+
+  it('tracks cash-mode-only weekly cash counts, immutable count, Owner-accepted opening baseline, unsynced block, and 7-day overdue reminder (Task 6)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const { todayIST } = await import('../src/shared/money');
+    const today = todayIST();
+
+    // Set supervisor createdAt to 8 days ago so 7-day overdue check can be observed
+    const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    await db
+      .prepare('UPDATE users SET created_at = ? WHERE id = ?')
+      .bind(eightDaysAgo, TEST_SUPERVISOR.id)
+      .run();
+
+    // Handover 1,000,000 paise (₹10,000) in CASH + 500,000 (₹5,000) in UPI (must be excluded from cash count!)
+    const hCash = await app.request(
+      '/api/admin/handovers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          supervisorId: TEST_SUPERVISOR.id,
+          siteId: TEST_SITE.id,
+          amountPaise: 1_000_000,
+          mode: 'cash',
+          handoverDate: today,
+          note: 'Opening cash',
+        }),
+      },
+      env
+    );
+    const hCashJson = (await hCash.json()) as { handover: { id: string } };
+    await app.request(
+      `/api/ledger/handovers/${hCashJson.handover.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+
+    const hUpi = await app.request(
+      '/api/admin/handovers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          supervisorId: TEST_SUPERVISOR.id,
+          siteId: TEST_SITE.id,
+          amountPaise: 500_000,
+          mode: 'upi',
+          handoverDate: today,
+          note: 'UPI transfer',
+        }),
+      },
+      env
+    );
+    const hUpiJson = (await hUpi.json()) as { handover: { id: string } };
+    await app.request(
+      `/api/ledger/handovers/${hUpiJson.handover.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+
+    // Spend 100,000 paise CASH (expected cash = 900,000) and 200,000 paise UPI (ignored by cash balance)
+    await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 100_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Cash petrol',
+        }),
+      },
+      env
+    );
+    await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 200_000,
+          mode: 'upi',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_diesel',
+          details: 'UPI diesel',
+        }),
+      },
+      env
+    );
+
+    // Status shows 7-day overdue before first count, AND hides expectedBalancePaise before submitting!
+    const statusBefore = await app.request(
+      '/api/ledger/cash-counts/status',
+      { headers: { Cookie: supCookie } },
+      env
+    );
+    expect(statusBefore.status).toBe(200);
+    const statusBeforeJson = (await statusBefore.json()) as {
+      isOverdue: boolean;
+      expectedCashPaise?: number;
+    };
+    expect(statusBeforeJson.isOverdue).toBe(true);
+    expect(statusBeforeJson.expectedCashPaise).toBeUndefined();
+
+    // Unsynced entries block submission
+    const blockedUnsynced = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 850_000, hasUnsynced: true }),
+      },
+      env
+    );
+    expect(blockedUnsynced.status).toBe(409);
+
+    // Submit FIRST count: holds ₹8,500 (850,000 paise) vs expected ₹9,000 -> diff -50,000
+    const count1Res = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 850_000, note: 'First cash box check' }),
+      },
+      env
+    );
+    expect(count1Res.status).toBe(201);
+    const count1Json = (await count1Res.json()) as {
+      count: { id: string; countedPaise: number; expectedPaise: number; differencePaise: number };
+    };
+    expect(count1Json.count.countedPaise).toBe(850_000);
+    expect(count1Json.count.expectedPaise).toBe(900_000);
+    expect(count1Json.count.differencePaise).toBe(-50_000);
+
+    // Count cannot be edited or deleted
+    const editCount = await app.request(
+      `/api/ledger/cash-counts/${count1Json.count.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ countedPaise: 900_000 }),
+      },
+      env
+    );
+    expect([403, 404, 405]).toContain(editCount.status);
+    const delCount = await app.request(
+      `/api/ledger/cash-counts/${count1Json.count.id}`,
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect([403, 404, 405]).toContain(delCount.status);
+
+    // Owner accepts first count as opening baseline -> later comparison uses 850,000 as base!
+    const acceptRes = await app.request(
+      `/api/admin/cash-counts/${count1Json.count.id}/accept`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(acceptRes.status).toBe(200);
+
+    // Ensure post-baseline cash expense has strictly greater timestamp than baseline
+    await new Promise((r) => setTimeout(r, 5));
+
+    // Spend 150,000 paise cash AFTER baseline -> expected cash = 850,000 - 150,000 = 700,000
+    await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 150_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_labor',
+          headId: 'hd_labour',
+          details: 'Post-baseline labour',
+        }),
+      },
+      env
+    );
+
+    const count2Res = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 700_000, note: 'Second count matches baseline' }),
+      },
+      env
+    );
+    expect(count2Res.status).toBe(201);
+    const count2Json = (await count2Res.json()) as {
+      count: { expectedPaise: number; differencePaise: number };
+    };
+    expect(count2Json.count.expectedPaise).toBe(700_000);
+    expect(count2Json.count.differencePaise).toBe(0);
+
+    // Owner dashboard sees supervisor's last count, difference, and non-overdue status
+    const ownerCountsRes = await app.request(
+      '/api/admin/cash-counts',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(ownerCountsRes.status).toBe(200);
+    const ownerCountsJson = (await ownerCountsRes.json()) as {
+      supervisors: Array<{
+        supervisorId: string;
+        isOverdue: boolean;
+        lastCount: { countedPaise: number; differencePaise: number } | null;
+      }>;
+    };
+    const supSummary = ownerCountsJson.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id);
+    expect(supSummary?.isOverdue).toBe(false);
+    expect(supSummary?.lastCount?.countedPaise).toBe(700_000);
+    expect(supSummary?.lastCount?.differencePaise).toBe(0);
+  });
 });

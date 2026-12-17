@@ -127,6 +127,46 @@ export interface CashHandoverItem {
   createdAt: number;
 }
 
+export interface CashCountItem {
+  id: string;
+  supervisorId: string;
+  supervisorName?: string;
+  countedPaise: number;
+  expectedPaise: number;
+  differencePaise: number;
+  note: string;
+  countKind: 'weekly' | 'surprise';
+  isBaselineAccepted: boolean;
+  canAcceptBaseline?: boolean;
+  acceptedAt: number | null;
+  createdAt: number;
+}
+
+export interface CashCountStatusResponse {
+  lastCount: CashCountItem | null;
+  firstCountId: string | null;
+  hasAcceptedBaseline: boolean;
+  isOverdue: boolean;
+  daysSinceLast: number;
+  recentCounts: CashCountItem[];
+}
+
+export interface AdminCashCountsResponse {
+  supervisors: Array<{
+    supervisorId: string;
+    supervisorName: string;
+    phone: string;
+    isActive: boolean;
+    expectedCashPaise: number;
+    lastCount: CashCountItem | null;
+    firstCountId: string | null;
+    hasAcceptedBaseline: boolean;
+    isOverdue: boolean;
+    daysSinceLast: number;
+  }>;
+  counts: CashCountItem[];
+}
+
 export interface TransactionsResponse {
   transactions: TransactionItem[];
   summary: {

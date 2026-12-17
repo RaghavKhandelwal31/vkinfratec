@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import type { AppEnv, AppDatabase } from '../../types';
 import {
+  cashCounts,
   cashHandovers,
   categories,
   correctionRequests,
@@ -13,11 +14,13 @@ import {
 } from '../../db/schema';
 import {
   CancelTransactionSchema,
+  CreateCashCountSchema,
   CreateCorrectionRequestSchema,
   CreateTransactionSchema,
   DisputeHandoverSchema,
   UpdateTransactionSchema,
 } from '../../../shared/schemas';
+import { computeExpectedCashBalance, getSupervisorCashCountMeta } from './cashCount';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 import { requireAuth } from '../../middleware/auth';
 import { recordAudit } from '../../lib/audit';
@@ -869,6 +872,83 @@ ledgerRoutes.post('/handovers/:id/dispute', async (c) => {
   });
 
   return c.json({ handover: updated[0] });
+});
+
+ledgerRoutes.get('/cash-counts/status', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const userRow = (
+    await db
+      .select({ createdAt: users.createdAt })
+      .from(users)
+      .where(eq(users.id, user.id))
+      .limit(1)
+  )[0];
+  const meta = await getSupervisorCashCountMeta(db, user.id, userRow?.createdAt ?? Date.now());
+
+  return c.json({
+    lastCount: meta.lastCount,
+    firstCountId: meta.firstCount?.id ?? null,
+    hasAcceptedBaseline: meta.hasAcceptedBaseline,
+    isOverdue: meta.isOverdue,
+    daysSinceLast: meta.daysSinceLast,
+    recentCounts: meta.recentCounts,
+  });
+});
+
+ledgerRoutes.post('/cash-counts', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const body = await c.req.json().catch(() => null);
+  const parsed = CreateCashCountSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid cash count' }, 400);
+  }
+  if (parsed.data.hasUnsynced) {
+    return c.json(
+      { error: 'Sync or clear all pending offline entries before submitting a cash count' },
+      409
+    );
+  }
+
+  const { expectedPaise } = await computeExpectedCashBalance(db, user.id);
+  const countedPaise = parsed.data.countedPaise;
+  const differencePaise = countedPaise - expectedPaise;
+  const now = Date.now();
+  const id = `cnt_${crypto.randomUUID()}`;
+
+  const record = {
+    id,
+    supervisorId: user.id,
+    countedPaise,
+    expectedPaise,
+    differencePaise,
+    note: parsed.data.note,
+    countKind: 'weekly' as const,
+    isBaselineAccepted: false,
+    acceptedBy: null,
+    acceptedAt: null,
+    createdAt: now,
+  };
+
+  await db.insert(cashCounts).values(record);
+  await recordAudit(db, {
+    entityType: 'cash_count',
+    entityId: id,
+    actorId: user.id,
+    action: 'create',
+    after: record,
+  });
+
+  return c.json({ count: record }, 201);
+});
+
+ledgerRoutes.patch('/cash-counts/:id', (c) => {
+  return c.json({ error: 'Cash counts cannot be edited or deleted' }, 403);
+});
+
+ledgerRoutes.delete('/cash-counts/:id', (c) => {
+  return c.json({ error: 'Cash counts cannot be edited or deleted' }, 403);
 });
 
 ledgerRoutes.get('/transactions/:id/receipt', async (c) => {

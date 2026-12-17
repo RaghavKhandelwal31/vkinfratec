@@ -3,6 +3,7 @@ import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import {
   auditLogs,
+  cashCounts,
   cashHandovers,
   categories,
   correctionRequests,
@@ -12,6 +13,7 @@ import {
   transactions,
   users,
 } from '../../db/schema';
+import { computeExpectedCashBalance, getSupervisorCashCountMeta } from '../ledger/cashCount';
 import {
   CreateCategorySchema,
   CreateHandoverSchema,
@@ -736,6 +738,120 @@ adminRoutes.post('/transactions/:id/verify', async (c) => {
     action: 'verify',
     before: { verificationStatus: existing.verificationStatus },
     after: { verificationStatus: 'verified', verifiedBy: actor.id, verifiedAt: now },
+  });
+
+  return c.json({ ok: true });
+});
+
+adminRoutes.get('/cash-counts', async (c) => {
+  const db = c.get('db');
+  const now = Date.now();
+
+  const [supRows, allCounts] = await Promise.all([
+    db
+      .select({
+        id: users.id,
+        name: users.name,
+        phone: users.phone,
+        isActive: users.isActive,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .where(eq(users.role, 'supervisor'))
+      .orderBy(asc(users.name)),
+    db.select().from(cashCounts).orderBy(desc(cashCounts.createdAt)).limit(150),
+  ]);
+
+  const supNameMap = new Map(supRows.map((s) => [s.id, s.name]));
+
+  const supervisors = await Promise.all(
+    supRows.map(async (s) => {
+      const [exp, meta] = await Promise.all([
+        computeExpectedCashBalance(db, s.id),
+        getSupervisorCashCountMeta(db, s.id, s.createdAt, now),
+      ]);
+      return {
+        supervisorId: s.id,
+        supervisorName: s.name,
+        phone: s.phone,
+        isActive: s.isActive,
+        expectedCashPaise: exp.expectedPaise,
+        lastCount: meta.lastCount,
+        firstCountId: meta.firstCount?.id ?? null,
+        hasAcceptedBaseline: meta.hasAcceptedBaseline,
+        isOverdue: s.isActive ? meta.isOverdue : false,
+        daysSinceLast: meta.daysSinceLast,
+      };
+    })
+  );
+
+  const supMetaMap = new Map(supervisors.map((s) => [s.supervisorId, s]));
+
+  return c.json({
+    supervisors,
+    counts: allCounts.map((cnt) => {
+      const sm = supMetaMap.get(cnt.supervisorId);
+      return {
+        ...cnt,
+        supervisorName: supNameMap.get(cnt.supervisorId) ?? cnt.supervisorId,
+        canAcceptBaseline: Boolean(sm && sm.firstCountId === cnt.id && !sm.hasAcceptedBaseline),
+      };
+    }),
+  });
+});
+
+adminRoutes.post('/cash-counts/:id/accept', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+
+  const rows = await db.select().from(cashCounts).where(eq(cashCounts.id, id)).limit(1);
+  const existing = rows[0];
+  if (!existing) return c.json({ error: 'Cash count not found' }, 404);
+  if (existing.isBaselineAccepted) {
+    return c.json({ ok: true, idempotent: true });
+  }
+
+  const earliest = await db
+    .select({ id: cashCounts.id })
+    .from(cashCounts)
+    .where(eq(cashCounts.supervisorId, existing.supervisorId))
+    .orderBy(asc(cashCounts.createdAt))
+    .limit(1);
+  if (!earliest[0] || earliest[0].id !== existing.id) {
+    return c.json({ error: 'Only the first cash count can be accepted as opening baseline' }, 400);
+  }
+
+  const alreadyAccepted = await db
+    .select({ id: cashCounts.id })
+    .from(cashCounts)
+    .where(
+      and(
+        eq(cashCounts.supervisorId, existing.supervisorId),
+        eq(cashCounts.isBaselineAccepted, true)
+      )
+    )
+    .limit(1);
+  if (alreadyAccepted[0]) {
+    return c.json({ error: 'Opening baseline has already been accepted for this supervisor' }, 409);
+  }
+
+  const now = Date.now();
+  await db
+    .update(cashCounts)
+    .set({
+      isBaselineAccepted: true,
+      acceptedBy: actor.id,
+      acceptedAt: now,
+    })
+    .where(eq(cashCounts.id, id));
+
+  await recordAudit(db, {
+    entityType: 'cash_count',
+    entityId: id,
+    actorId: actor.id,
+    action: 'accept_baseline',
+    after: { supervisorId: existing.supervisorId, baselinePaise: existing.countedPaise },
   });
 
   return c.json({ ok: true });

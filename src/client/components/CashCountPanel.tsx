@@ -1,0 +1,302 @@
+import { useState, type FormEvent } from 'react';
+import { AlertTriangle, Calculator, CheckCircle2, Lock } from 'lucide-react';
+import type { Dict, Lang } from '@shared/i18n';
+import { formatINR, rupeesToPaise } from '@shared/money';
+import {
+  apiJson,
+  type AdminCashCountsResponse,
+  type CashCountItem,
+  type CashCountStatusResponse,
+} from '../lib/api';
+
+interface CashCountPanelProps {
+  lang: Lang;
+  t: Dict;
+  userRole: 'owner' | 'supervisor';
+  unsyncedCount: number;
+  supStatus: CashCountStatusResponse | null;
+  adminData: AdminCashCountsResponse | null;
+  onChanged: () => void;
+}
+
+export function CashCountPanel({
+  lang,
+  t,
+  userRole,
+  unsyncedCount,
+  supStatus,
+  adminData,
+  onChanged,
+}: CashCountPanelProps) {
+  const [cashInput, setCashInput] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [lastResult, setLastResult] = useState<CashCountItem | null>(null);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setError('');
+    if (!navigator.onLine) {
+      setError(t.onlineRequiredForAction);
+      return;
+    }
+    if (unsyncedCount > 0) {
+      setError(t.countUnsyncedBlock);
+      return;
+    }
+    const normalized = cashInput.replace(/,/g, '').trim();
+    const paise = normalized === '0' || normalized === '0.00' ? 0 : rupeesToPaise(normalized);
+    if (paise === null) {
+      setError(lang === 'hi' ? 'सही नकद रकम लिखें (0 या अधिक)' : 'Enter valid cash amount (0 or more)');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await apiJson<{ count: CashCountItem }>('/api/ledger/cash-counts', {
+        method: 'POST',
+        body: JSON.stringify({
+          countedPaise: paise,
+          note: note.trim(),
+          hasUnsynced: unsyncedCount > 0,
+        }),
+      });
+      setLastResult(res.count);
+      setCashInput('');
+      setNote('');
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Count submission failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAcceptBaseline = async (id: string) => {
+    if (busy) return;
+    setError('');
+    setBusy(true);
+    try {
+      await apiJson(`/api/admin/cash-counts/${id}/accept`, { method: 'POST' });
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Accept failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4 pb-10">
+      {error ? (
+        <div role="alert" className="p-3 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-sm font-bold">
+          {error}
+        </div>
+      ) : null}
+
+      {userRole === 'supervisor' ? (
+        <>
+          {supStatus?.isOverdue ? (
+            <div className="p-3.5 rounded-xl bg-amber-100 border-2 border-amber-400 text-amber-950 text-sm font-bold flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <span>{t.countOverdueBanner}</span>
+            </div>
+          ) : null}
+
+          {unsyncedCount > 0 ? (
+            <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-sm font-bold flex items-center gap-2">
+              <Lock className="w-5 h-5 shrink-0" />
+              <span>
+                {t.countUnsyncedBlock} ({unsyncedCount})
+              </span>
+            </div>
+          ) : null}
+
+          <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
+            <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <Calculator className="w-5 h-5 text-amber-600" />
+              {t.cashCountTitle}
+            </h2>
+            <p className="text-xs text-slate-600">
+              {lang === 'hi'
+                ? 'सिर्फ नकद (Cash) एंट्री के आधार पर मिलान होगा। सबमिट के बाद बदला या हटाया नहीं जा सकता।'
+                : 'Uses cash-mode entries only. Counts cannot be edited or deleted after saving.'}
+            </p>
+            <form onSubmit={handleSubmit} className="space-y-2.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {t.cashHeldLabel}
+                </label>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  required
+                  value={cashInput}
+                  onChange={(e) => setCashInput(e.target.value.replace(/[^0-9.]/g, ''))}
+                  placeholder="0"
+                  className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-2xl font-mono-num font-extrabold"
+                />
+              </div>
+              <input
+                type="text"
+                maxLength={200}
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder={lang === 'hi' ? 'टिप / नोट (वैकल्पिक)' : 'Note (optional)'}
+                className="w-full min-h-11 px-3 rounded-xl border border-[#E2DFD7] bg-[#F7F5F0] text-sm"
+              />
+              <button
+                type="submit"
+                disabled={busy || unsyncedCount > 0}
+                className="w-full min-h-12 rounded-xl bg-[#1E293B] text-white text-sm font-bold cursor-pointer disabled:opacity-50"
+              >
+                {t.submitCount}
+              </button>
+            </form>
+
+            {lastResult ? (
+              <div className="p-3 rounded-xl bg-emerald-50 border-2 border-emerald-300 text-xs space-y-1 font-bold text-emerald-950">
+                <div>{t.countCounted}: {formatINR(lastResult.countedPaise)}</div>
+                <div>{t.countExpected}: {formatINR(lastResult.expectedPaise)}</div>
+                <div className={lastResult.differencePaise === 0 ? 'text-emerald-800' : 'text-red-800'}>
+                  {t.countDifference}: {formatINR(lastResult.differencePaise, true)}
+                </div>
+              </div>
+            ) : null}
+          </section>
+
+          <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
+            <h3 className="text-sm font-extrabold text-slate-700">
+              {t.recentTitle} ({supStatus?.recentCounts.length ?? 0})
+            </h3>
+            {!supStatus || supStatus.recentCounts.length === 0 ? (
+              <div className="text-xs text-slate-500">{t.noEntries}</div>
+            ) : (
+              <div className="divide-y divide-slate-100 space-y-2">
+                {supStatus.recentCounts.map((cnt) => (
+                  <div key={cnt.id} className="pt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                        <span>{new Date(cnt.createdAt).toLocaleString('en-IN')}</span>
+                        {cnt.isBaselineAccepted ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                            {t.countBaselineAccepted}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="text-slate-600">
+                        {t.countCounted}: {formatINR(cnt.countedPaise)} • {t.countExpected}:{' '}
+                        {formatINR(cnt.expectedPaise)}
+                        {cnt.note ? ` • ${cnt.note}` : ''}
+                      </div>
+                    </div>
+                    <div
+                      className={`font-mono-num font-extrabold ${
+                        cnt.differencePaise === 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
+                      }`}
+                    >
+                      {formatINR(cnt.differencePaise, true)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </>
+      ) : (
+        <>
+          <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
+            <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+              <Calculator className="w-5 h-5 text-amber-600" />
+              {t.cashCountTitle}
+            </h2>
+            {!adminData || adminData.supervisors.length === 0 ? (
+              <div className="text-xs text-slate-500">{t.noEntries}</div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {adminData.supervisors.map((s) => (
+                  <div key={s.supervisorId} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                        <span>{s.supervisorName}</span>
+                        {s.isOverdue ? (
+                          <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-extrabold">
+                            {t.countOverdueBadge} ({s.daysSinceLast}d)
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="text-slate-600">
+                        {t.countExpected}: {formatINR(s.expectedCashPaise)}
+                        {s.lastCount
+                          ? ` • Last ${formatINR(s.lastCount.countedPaise)} (${new Date(s.lastCount.createdAt).toLocaleDateString('en-IN')})`
+                          : ' • No count yet'}
+                      </div>
+                    </div>
+                    {s.lastCount ? (
+                      <span
+                        className={`font-mono-num font-extrabold ${
+                          s.lastCount.differencePaise === 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {t.countDifference}: {formatINR(s.lastCount.differencePaise, true)}
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
+            <h3 className="text-sm font-extrabold text-slate-700">
+              Count History ({adminData?.counts.length ?? 0})
+            </h3>
+            <div className="divide-y divide-slate-100 space-y-2">
+              {adminData?.counts.map((cnt) => (
+                <div key={cnt.id} className="pt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                      <span>{cnt.supervisorName}</span>
+                      <span className="text-slate-500 font-normal">
+                        {new Date(cnt.createdAt).toLocaleString('en-IN')}
+                      </span>
+                      {cnt.isBaselineAccepted ? (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                          {t.countBaselineAccepted}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="text-slate-600">
+                      {t.countCounted}: {formatINR(cnt.countedPaise)} • {t.countExpected}:{' '}
+                      {formatINR(cnt.expectedPaise)} • {t.countDifference}:{' '}
+                      <span
+                        className={
+                          cnt.differencePaise === 0 ? 'font-bold text-[#047857]' : 'font-bold text-[#B91C1C]'
+                        }
+                      >
+                        {formatINR(cnt.differencePaise, true)}
+                      </span>
+                      {cnt.note ? ` • ${cnt.note}` : ''}
+                    </div>
+                  </div>
+                  {cnt.canAcceptBaseline ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleAcceptBaseline(cnt.id)}
+                      className="min-h-9 px-3 rounded-lg bg-[#047857] text-white font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      {t.acceptBaselineBtn}
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

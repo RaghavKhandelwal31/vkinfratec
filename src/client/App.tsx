@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Calculator,
   ClipboardList,
   HandCoins,
   HardHat,
@@ -14,9 +15,11 @@ import { STRINGS, type Lang } from '@shared/i18n';
 import {
   ApiError,
   apiJson,
+  type AdminCashCountsResponse,
   type AdminOverview,
   type ApiUser,
   type BootstrapPayload,
+  type CashCountStatusResponse,
   type CashHandoverItem,
   type CorrectionRequestItem,
   type TransactionsResponse,
@@ -49,8 +52,9 @@ import { ReceiptModal } from './components/ReceiptModal';
 import { OwnerDashboard, type FilterState } from './components/OwnerDashboard';
 import { OwnerAdmin } from './components/OwnerAdmin';
 import { HandoversPanel } from './components/HandoversPanel';
+import { CashCountPanel } from './components/CashCountPanel';
 
-type ActiveTab = 'entry' | 'history' | 'handovers' | 'audit' | 'admin';
+type ActiveTab = 'entry' | 'history' | 'handovers' | 'counts' | 'audit' | 'admin';
 
 export function App() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -73,6 +77,8 @@ export function App() {
   const [ledgerError, setLedgerError] = useState('');
   const [correctionRequests, setCorrectionRequests] = useState<CorrectionRequestItem[]>([]);
   const [handovers, setHandovers] = useState<CashHandoverItem[]>([]);
+  const [supCountStatus, setSupCountStatus] = useState<CashCountStatusResponse | null>(null);
+  const [adminCashCounts, setAdminCashCounts] = useState<AdminCashCountsResponse | null>(null);
   const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState('');
@@ -122,6 +128,21 @@ export function App() {
       setHandovers(res.handovers);
     } catch {
       // Ignore offline/transient fetch errors here
+    }
+  }, []);
+
+  const loadCashCounts = useCallback(async (role?: 'owner' | 'supervisor') => {
+    if (!navigator.onLine) return;
+    try {
+      if (role === 'owner') {
+        const res = await apiJson<AdminCashCountsResponse>('/api/admin/cash-counts');
+        setAdminCashCounts(res);
+      } else {
+        const res = await apiJson<CashCountStatusResponse>('/api/ledger/cash-counts/status');
+        setSupCountStatus(res);
+      }
+    } catch {
+      // Ignore offline/transient fetch errors
     }
   }, []);
 
@@ -285,6 +306,7 @@ export function App() {
       void loadTransactions(filters);
       void loadCorrectionRequests();
       void loadHandovers();
+      void loadCashCounts(bootstrap.user.role);
       return;
     }
 
@@ -292,7 +314,7 @@ export function App() {
       void loadTransactions(filters);
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [bootstrap?.user, filters, loadTransactions, loadCorrectionRequests, loadHandovers]);
+  }, [bootstrap?.user, filters, loadTransactions, loadCorrectionRequests, loadHandovers, loadCashCounts]);
 
   useEffect(() => {
     if (bootstrap?.user.role === 'owner') {
@@ -354,6 +376,10 @@ export function App() {
     setBootstrap(null);
     setLedgerData(null);
     setAdminOverview(null);
+    setCorrectionRequests([]);
+    setHandovers([]);
+    setSupCountStatus(null);
+    setAdminCashCounts(null);
     await logoutWithServer({
       setPendingLogout,
       clearBootstrapCache,
@@ -412,6 +438,11 @@ export function App() {
     ...outboxParts.rejected,
     ...outboxParts.untaggedLegacy,
   ];
+  const countBadge = isOwner
+    ? (adminCashCounts?.supervisors.filter((s) => s.isOverdue || (s.lastCount && s.lastCount.differencePaise !== 0)).length ?? 0)
+    : supCountStatus?.isOverdue
+      ? 1
+      : 0;
   const supervisorsForFilter = adminOverview
     ? adminOverview.users
         .filter((u) => u.role === 'supervisor' || u.role === 'owner')
@@ -537,6 +568,24 @@ export function App() {
             ) : null}
           </button>
 
+          <button
+            type="button"
+            onClick={() => setActiveTab('counts')}
+            className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              activeTab === 'counts'
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            <Calculator className="w-4 h-4" />
+            {t.tabCashCount}
+            {countBadge > 0 ? (
+              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">
+                {countBadge}
+              </span>
+            ) : null}
+          </button>
+
           {isOwner ? (
             <button
               type="button"
@@ -562,6 +611,16 @@ export function App() {
         <div className="bg-amber-100 border-b border-amber-300 text-amber-950 text-xs font-bold px-4 py-2 text-center">
           {t.serverUnreachableBanner}
         </div>
+      ) : null}
+
+      {!isOwner && supCountStatus?.isOverdue ? (
+        <button
+          type="button"
+          onClick={() => setActiveTab('counts')}
+          className="w-full bg-amber-100 border-b border-amber-300 text-amber-950 text-xs font-bold px-4 py-2 text-center cursor-pointer"
+        >
+          {t.countOverdueBanner}
+        </button>
       ) : null}
 
       <main className={`mx-auto px-3 sm:px-5 pt-4 ${isOwner && activeTab !== 'entry' ? 'max-w-5xl' : 'max-w-xl'}`}>
@@ -666,6 +725,21 @@ export function App() {
             supervisors={activeSupervisorsOnly}
             onChanged={() => {
               void loadHandovers();
+              void loadTransactions(filters);
+            }}
+          />
+        ) : null}
+
+        {activeTab === 'counts' ? (
+          <CashCountPanel
+            lang={lang}
+            t={t}
+            userRole={bootstrap.user.role}
+            unsyncedCount={visibleOutbox.length}
+            supStatus={supCountStatus}
+            adminData={adminCashCounts}
+            onChanged={() => {
+              void loadCashCounts(bootstrap.user.role);
               void loadTransactions(filters);
             }}
           />
