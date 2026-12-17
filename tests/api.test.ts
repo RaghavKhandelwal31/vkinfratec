@@ -150,6 +150,120 @@ describe('API integration', () => {
     expect(locked.status).toBe(423);
   });
 
+  it('blocks parallel lockout bypass across 40 concurrent wrong PINs and rejects correct PIN while locked', async () => {
+    await seedTestFixtures(db);
+
+    const responses = await Promise.all(
+      Array.from({ length: 40 }, () =>
+        app.request(
+          '/api/auth/login',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ phone: TEST_SUPERVISOR.phone, pin: '9999' }),
+          },
+          env
+        )
+      )
+    );
+
+    const statuses = responses.map((r) => r.status);
+    expect(statuses.filter((s) => s === 401)).toHaveLength(5);
+    expect(statuses.filter((s) => s === 423)).toHaveLength(35);
+
+    const row = await db
+      .prepare('SELECT failed_attempts, locked_until FROM users WHERE id = ?')
+      .bind(TEST_SUPERVISOR.id)
+      .first<{ failed_attempts: number; locked_until: number | null }>();
+    expect(row?.failed_attempts).toBe(5);
+    expect(row?.locked_until).toBeGreaterThan(Date.now());
+
+    // Even correct PIN is rejected while locked, and counters stay intact
+    const correctWhileLocked = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: TEST_SUPERVISOR.phone, pin: TEST_SUPERVISOR.pin }),
+      },
+      env
+    );
+    expect(correctWhileLocked.status).toBe(423);
+  });
+
+  it('grants a fresh 5-attempt window after lock expiry and resets counter on correct PIN', async () => {
+    await seedTestFixtures(db);
+
+    // Put user into an expired lock (5 prior failures, locked_until in the past)
+    await db
+      .prepare('UPDATE users SET failed_attempts = 5, locked_until = ? WHERE id = ?')
+      .bind(Date.now() - 1_000, TEST_SUPERVISOR.id)
+      .run();
+
+    // First 4 wrong PINs after expiry must be 401 and must NOT immediately re-lock
+    for (let i = 1; i <= 4; i += 1) {
+      const bad = await app.request(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: TEST_SUPERVISOR.phone, pin: '9999' }),
+        },
+        env
+      );
+      expect(bad.status).toBe(401);
+      const state = await db
+        .prepare('SELECT failed_attempts, locked_until FROM users WHERE id = ?')
+        .bind(TEST_SUPERVISOR.id)
+        .first<{ failed_attempts: number; locked_until: number | null }>();
+      expect(state?.failed_attempts).toBe(i);
+      expect(state?.locked_until).toBeNull();
+    }
+
+    // 5th try with the correct PIN must succeed and reset failed_attempts to 0
+    const fifthGood = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: TEST_SUPERVISOR.phone, pin: TEST_SUPERVISOR.pin }),
+      },
+      env
+    );
+    expect(fifthGood.status).toBe(200);
+
+    const afterReset = await db
+      .prepare('SELECT failed_attempts, locked_until FROM users WHERE id = ?')
+      .bind(TEST_SUPERVISOR.id)
+      .first<{ failed_attempts: number; locked_until: number | null }>();
+    expect(afterReset?.failed_attempts).toBe(0);
+    expect(afterReset?.locked_until).toBeNull();
+
+    // Full 5 wrong attempts allowed again after reset; 6th rejects even correct PIN
+    for (let i = 0; i < 5; i += 1) {
+      const bad = await app.request(
+        '/api/auth/login',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ phone: TEST_SUPERVISOR.phone, pin: '9999' }),
+        },
+        env
+      );
+      expect(bad.status).toBe(401);
+    }
+    const lockedAgain = await app.request(
+      '/api/auth/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: TEST_SUPERVISOR.phone, pin: TEST_SUPERVISOR.pin }),
+      },
+      env
+    );
+    expect(lockedAgain.status).toBe(423);
+  });
+
   it('records transactions idempotently, attaches receipt, edits, and exports CSV safely', async () => {
     await seedTestFixtures(db);
     const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);

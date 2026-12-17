@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { deleteCookie, setCookie } from 'hono/cookie';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, lte, or, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import { LoginSchema } from '../../../shared/schemas';
 import { users } from '../../db/schema';
@@ -21,39 +21,72 @@ authRoutes.post('/login', async (c) => {
 
   const db = c.get('db');
   const { phone, pin } = parsed.data;
-  const rows = await db.select().from(users).where(eq(users.phone, phone)).limit(1);
-  const user = rows[0];
-
-  if (!user || !user.isActive) {
-    return c.json({ error: 'Invalid mobile number or PIN' }, 401);
-  }
-
   const now = Date.now();
-  if (user.lockedUntil && user.lockedUntil > now) {
-    const minsLeft = Math.ceil((user.lockedUntil - now) / 60_000);
-    return c.json(
-      { error: `PIN locked after too many tries. Wait ${minsLeft} min or ask Owner to unlock.` },
-      423
-    );
+  const lockUntilTs = now + LOCK_DURATION_MS;
+
+  // Atomically reserve an attempt (and reset expired lock counters) before PBKDF2
+  // so concurrent login requests cannot race past the 5-attempt lockout limit.
+  const reservedRows = await db
+    .update(users)
+    .set({
+      failedAttempts: sql<number>`CASE WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now} THEN 1 ELSE ${users.failedAttempts} + 1 END`,
+      lockedUntil: sql<number | null>`CASE WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now} THEN NULL WHEN ${users.failedAttempts} + 1 >= ${MAX_FAILED_ATTEMPTS} THEN ${lockUntilTs} ELSE NULL END`,
+    })
+    .where(
+      and(
+        eq(users.phone, phone),
+        eq(users.isActive, true),
+        or(isNull(users.lockedUntil), lte(users.lockedUntil, now))
+      )
+    )
+    .returning({
+      id: users.id,
+      name: users.name,
+      phone: users.phone,
+      role: users.role,
+      pinHash: users.pinHash,
+      pinSalt: users.pinSalt,
+      failedAttempts: users.failedAttempts,
+      lockedUntil: users.lockedUntil,
+    });
+
+  const user = reservedRows[0];
+  if (!user) {
+    const existing = (
+      await db
+        .select({ isActive: users.isActive, lockedUntil: users.lockedUntil })
+        .from(users)
+        .where(eq(users.phone, phone))
+        .limit(1)
+    )[0];
+
+    if (!existing || !existing.isActive) {
+      return c.json({ error: 'Invalid mobile number or PIN' }, 401);
+    }
+    if (existing.lockedUntil && existing.lockedUntil > now) {
+      const minsLeft = Math.ceil((existing.lockedUntil - now) / 60_000);
+      return c.json(
+        { error: `PIN locked after too many tries. Wait ${minsLeft} min or ask Owner to unlock.` },
+        423
+      );
+    }
+    return c.json({ error: 'Invalid mobile number or PIN' }, 401);
   }
 
   const ok = await verifyPin(pin, user.pinSalt, user.pinHash);
   if (!ok) {
-    const nextAttempts = user.failedAttempts + 1;
-    const lockedUntil = nextAttempts >= MAX_FAILED_ATTEMPTS ? now + LOCK_DURATION_MS : null;
-    await db
-      .update(users)
-      .set({ failedAttempts: nextAttempts, lockedUntil })
-      .where(eq(users.id, user.id));
     return c.json({ error: 'Invalid mobile number or PIN' }, 401);
   }
 
-  if (user.failedAttempts > 0 || user.lockedUntil !== null) {
-    await db
-      .update(users)
-      .set({ failedAttempts: 0, lockedUntil: null })
-      .where(eq(users.id, user.id));
-  }
+  await db
+    .update(users)
+    .set({ failedAttempts: 0, lockedUntil: null })
+    .where(
+      and(
+        eq(users.id, user.id),
+        user.lockedUntil === null ? isNull(users.lockedUntil) : eq(users.lockedUntil, user.lockedUntil)
+      )
+    );
 
   const secret = getSessionSecret(c.env);
   const token = await signSessionToken(
