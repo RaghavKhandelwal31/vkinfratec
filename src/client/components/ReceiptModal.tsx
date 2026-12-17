@@ -1,12 +1,12 @@
 import { X } from 'lucide-react';
 
 interface ReceiptModalProps {
-  transactionId: string | null;
+  imageUrl: string | null;
   onClose: () => void;
 }
 
-export function ReceiptModal({ transactionId, onClose }: ReceiptModalProps) {
-  if (!transactionId) return null;
+export function ReceiptModal({ imageUrl, onClose }: ReceiptModalProps) {
+  if (!imageUrl) return null;
 
   return (
     <div
@@ -33,7 +33,7 @@ export function ReceiptModal({ transactionId, onClose }: ReceiptModalProps) {
         </div>
         <div className="bg-slate-100 p-2 flex items-center justify-center max-h-[75dvh]">
           <img
-            src={`/api/ledger/transactions/${transactionId}/receipt`}
+            src={imageUrl}
             alt="Uploaded bill receipt"
             className="max-h-[70dvh] w-auto rounded-lg object-contain"
           />

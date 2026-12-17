@@ -2601,4 +2601,218 @@ describe('API integration', () => {
     expect(listJson.transactions.find((t) => t.id === p1Json.transaction.id)?.isLargeFlagged).toBe(true);
     expect(listJson.transactions.find((t) => t.id === p2Json.transaction.id)?.isLargeFlagged).toBe(true);
   });
+
+  it('orders daily review with flagged entries first, supports Query -> Supervisor Reply + photo without mutating entry, preserves history, and reopens on approved correction or cancellation (Task 8)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const { todayIST } = await import('../src/shared/money');
+    const today = todayIST();
+
+    // Small normal entry saved BEFORE flagged entry
+    const smallRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 50_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_site',
+          headId: 'hd_food',
+          details: 'Tea snacks',
+        }),
+      },
+      env
+    );
+    const { transaction: smallTx } = (await smallRes.json()) as { transaction: { id: string } };
+
+    await new Promise((r) => setTimeout(r, 5));
+
+    // Newer normal entry
+    const small2Res = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 40_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Bike petrol',
+        }),
+      },
+      env
+    );
+    const { transaction: small2Tx } = (await small2Res.json()) as { transaction: { id: string } };
+
+    // Flagged large entry saved earlier or in between: must sort BEFORE unflagged entries
+    const bigRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 700_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_diesel',
+          details: 'Excavator diesel',
+        }),
+      },
+      env
+    );
+    const { transaction: bigTx } = (await bigRes.json()) as {
+      transaction: { id: string; amountPaise: number; details: string; createdAt: number };
+    };
+
+    const reviewListRes = await app.request(
+      '/api/admin/reviews',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(reviewListRes.status).toBe(200);
+    const reviewListJson = (await reviewListRes.json()) as {
+      entries: Array<{ id: string; isLargeFlagged: boolean; createdAt: number }>;
+    };
+    // Flagged bigTx MUST appear first
+    expect(reviewListJson.entries[0]?.id).toBe(bigTx.id);
+    expect(reviewListJson.entries[0]?.isLargeFlagged).toBe(true);
+    expect(reviewListJson.entries[0]?.createdAt).toBe(bigTx.createdAt);
+
+    // Owner marks small2Tx as Checked -> leaves pending review list
+    const checkSmall2 = await app.request(
+      `/api/admin/transactions/${small2Tx.id}/review`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ action: 'checked' }),
+      },
+      env
+    );
+    expect(checkSmall2.status).toBe(200);
+
+    // Owner Queries bigTx with a required note
+    const queryBig = await app.request(
+      `/api/admin/transactions/${bigTx.id}/review`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ action: 'query', note: 'Attach pump meter photo' }),
+      },
+      env
+    );
+    expect(queryBig.status).toBe(200);
+
+    // Supervisor replies with explanation + extra photo WITHOUT mutating original entry
+    const replyRes = await app.request(
+      `/api/ledger/transactions/${bigTx.id}/review-reply`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ note: 'Pump meter reading photo attached' }),
+      },
+      env
+    );
+    expect(replyRes.status).toBe(201);
+    const replyJson = (await replyRes.json()) as { review: { id: string } };
+
+    const extraPhotoRes = await app.request(
+      `/api/ledger/reviews/${replyJson.review.id}/photo`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'image/jpeg', Cookie: supCookie },
+        body: new Uint8Array([9, 8, 7, 6]),
+      },
+      env
+    );
+    expect(extraPhotoRes.status).toBe(200);
+
+    // Verify original bigTx is unchanged & full review history (query + reply + photo) is kept
+    const reviewsAfterReply = await app.request(
+      '/api/admin/reviews',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    const afterReplyJson = (await reviewsAfterReply.json()) as {
+      entries: Array<{
+        id: string;
+        amountPaise: number;
+        details: string;
+        receiptKey: string | null;
+        reviews: Array<{ action: string; note: string; photoKey: string | null }>;
+      }>;
+    };
+    const bigItem = afterReplyJson.entries.find((e) => e.id === bigTx.id)!;
+    expect(bigItem.amountPaise).toBe(700_000);
+    expect(bigItem.details).toBe('Excavator diesel');
+    expect(bigItem.receiptKey).toBeNull();
+    expect(bigItem.reviews.map((r) => r.action)).toEqual(['query', 'reply']);
+    expect(bigItem.reviews[1]?.photoKey).toBeTruthy();
+
+    // Mark bigTx checked, then approve a correction on small2Tx (already checked) & cancel smallTx -> both reopen for review!
+    await app.request(
+      `/api/admin/transactions/${bigTx.id}/review`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ action: 'checked' }),
+      },
+      env
+    );
+
+    const crRes = await app.request(
+      `/api/ledger/transactions/${small2Tx.id}/correction-requests`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ amountPaise: 45_000, reason: 'Fuel slip ₹450' }),
+      },
+      env
+    );
+    const { request: cr } = (await crRes.json()) as { request: { id: string } };
+    await app.request(
+      `/api/admin/correction-requests/${cr.id}/approve`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      env
+    );
+
+    await app.request(
+      `/api/admin/transactions/${smallTx.id}/review`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ action: 'checked' }),
+      },
+      env
+    );
+    await app.request(
+      `/api/ledger/transactions/${smallTx.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Duplicate snacks bill' }),
+      },
+      env
+    );
+
+    const reopenedList = await (
+      await app.request('/api/admin/reviews', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as { entries: Array<{ id: string; reviewStatus: string }> };
+    expect(reopenedList.entries.map((e) => e.id)).toContain(small2Tx.id);
+    expect(reopenedList.entries.map((e) => e.id)).toContain(smallTx.id);
+  });
 });

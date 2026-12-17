@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, gte, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { AppDatabase } from '../../types';
-import { categories, heads, sites, transactions, users } from '../../db/schema';
+import { categories, heads, sites, transactionReviews, transactions, users } from '../../db/schema';
 
 export interface LedgerFilterInput {
   siteId?: string;
@@ -182,6 +182,9 @@ export async function queryFilteredTransactions(
       limitAtSavePaise: transactions.limitAtSavePaise,
       isLargeFlagged: transactions.isLargeFlagged,
       flagReason: transactions.flagReason,
+      reviewStatus: transactions.reviewStatus,
+      reviewedBy: transactions.reviewedBy,
+      reviewedAt: transactions.reviewedAt,
       cancelledAt: transactions.cancelledAt,
       cancelledBy: transactions.cancelledBy,
       cancelReason: transactions.cancelReason,
@@ -204,4 +207,56 @@ export async function queryFilteredTransactions(
     .orderBy(desc(transactions.txnDate), desc(transactions.createdAt));
 
   return limit !== undefined ? await base.limit(limit) : await base;
+}
+
+export async function fetchReviewHistoryMap(db: AppDatabase, transactionIds: string[]) {
+  const map = new Map<
+    string,
+    Array<{
+      id: string;
+      transactionId: string;
+      actorId: string;
+      actorName: string;
+      actorRole: 'owner' | 'supervisor';
+      action: 'checked' | 'query' | 'reply' | 'reopened';
+      note: string;
+      photoKey: string | null;
+      createdAt: number;
+    }>
+  >();
+  if (transactionIds.length === 0) return map;
+
+  const rows = await db
+    .select({
+      id: transactionReviews.id,
+      transactionId: transactionReviews.transactionId,
+      actorId: transactionReviews.actorId,
+      actorName: users.name,
+      actorRole: transactionReviews.actorRole,
+      action: transactionReviews.action,
+      note: transactionReviews.note,
+      photoKey: transactionReviews.photoKey,
+      createdAt: transactionReviews.createdAt,
+    })
+    .from(transactionReviews)
+    .leftJoin(users, eq(transactionReviews.actorId, users.id))
+    .where(inArray(transactionReviews.transactionId, transactionIds))
+    .orderBy(asc(transactionReviews.createdAt));
+
+  for (const r of rows) {
+    const arr = map.get(r.transactionId) ?? [];
+    arr.push({
+      id: r.id,
+      transactionId: r.transactionId,
+      actorId: r.actorId,
+      actorName: r.actorName ?? r.actorId,
+      actorRole: r.actorRole,
+      action: r.action,
+      note: r.note,
+      photoKey: r.photoKey ?? null,
+      createdAt: r.createdAt,
+    });
+    map.set(r.transactionId, arr);
+  }
+  return map;
 }

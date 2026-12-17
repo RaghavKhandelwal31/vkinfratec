@@ -9,13 +9,14 @@ import {
 } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
 import { formatINR } from '@shared/money';
-import type {
-  CategoryItem,
-  CorrectionRequestItem,
-  HeadItem,
-  SiteItem,
-  TransactionItem,
-  TransactionsResponse,
+import {
+  apiJson,
+  type CategoryItem,
+  type CorrectionRequestItem,
+  type HeadItem,
+  type SiteItem,
+  type TransactionItem,
+  type TransactionsResponse,
 } from '../lib/api';
 import { compressReceiptImage } from '../lib/imageCompress';
 import type { OutboxEntry } from '../lib/offlineQueue';
@@ -62,8 +63,55 @@ export function SupervisorHistory({
 }: SupervisorHistoryProps) {
   const [editing, setEditing] = useState<TransactionItem | null>(null);
   const [requestingTx, setRequestingTx] = useState<TransactionItem | null>(null);
+  const [replyTargetId, setReplyTargetId] = useState<string | null>(null);
+  const [replyNote, setReplyNote] = useState('');
+  const [replyPhoto, setReplyPhoto] = useState<{ blob: Blob; contentType: string } | null>(null);
+  const [replyBusy, setReplyBusy] = useState(false);
   const [photoUploadingId, setPhotoUploadingId] = useState<string | null>(null);
   const [photoErr, setPhotoErr] = useState('');
+
+  const handleSubmitReply = async (txId: string) => {
+    if (replyBusy) return;
+    setPhotoErr('');
+    if (!navigator.onLine) {
+      setPhotoErr(t.onlineRequiredForAction);
+      return;
+    }
+    if (replyNote.trim().length < 2) {
+      setPhotoErr(lang === 'hi' ? 'जवाब कम से कम 2 अक्षर लिखें' : 'Enter explanation (min 2 chars)');
+      return;
+    }
+    setReplyBusy(true);
+    try {
+      const res = await apiJson<{ review: { id: string } }>(
+        `/api/ledger/transactions/${txId}/review-reply`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ note: replyNote.trim() }),
+        }
+      );
+      if (replyPhoto) {
+        const photoRes = await fetch(`/api/ledger/reviews/${res.review.id}/photo`, {
+          method: 'PUT',
+          credentials: 'include',
+          headers: { 'Content-Type': replyPhoto.contentType || 'image/jpeg' },
+          body: replyPhoto.blob,
+        });
+        if (!photoRes.ok) {
+          const d = (await photoRes.json().catch(() => ({}))) as { error?: string };
+          throw new Error(d.error ?? 'Reply photo upload failed');
+        }
+      }
+      setReplyTargetId(null);
+      setReplyNote('');
+      setReplyPhoto(null);
+      onUpdated();
+    } catch (err) {
+      setPhotoErr(err instanceof Error ? err.message : 'Reply failed');
+    } finally {
+      setReplyBusy(false);
+    }
+  };
 
   const handleAttachMissingPhoto = async (tx: TransactionItem, file: File | undefined) => {
     if (!file) return;
@@ -194,6 +242,11 @@ export function SupervisorHistory({
                             {t.unverifiedBadge}
                           </span>
                         ) : null}
+                        {tx.reviewStatus === 'queried' ? (
+                          <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-900 text-[10px] font-extrabold uppercase">
+                            {t.queriedBadge}
+                          </span>
+                        ) : null}
                         {isCancelled ? (
                           <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-extrabold uppercase">
                             {t.cancelledBadge}
@@ -267,6 +320,19 @@ export function SupervisorHistory({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {tx.reviewStatus === 'queried' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplyTargetId(replyTargetId === tx.id ? null : tx.id);
+                          setReplyNote('');
+                          setReplyPhoto(null);
+                        }}
+                        className="min-h-10 px-3 rounded-xl bg-orange-100 hover:bg-orange-200 text-orange-950 text-xs font-bold cursor-pointer"
+                      >
+                        {t.replyToQuery}
+                      </button>
+                    ) : null}
                     {isCancelled ? null : tx.canEdit ? (
                       <button
                         type="button"
@@ -297,6 +363,56 @@ export function SupervisorHistory({
                     )}
                   </div>
                 </div>
+
+                {replyTargetId === tx.id ? (
+                  <div className="p-2.5 rounded-xl bg-orange-50 border border-orange-300 space-y-2 text-xs">
+                    <input
+                      type="text"
+                      maxLength={300}
+                      value={replyNote}
+                      onChange={(e) => setReplyNote(e.target.value)}
+                      placeholder={t.replyPlaceholder}
+                      className="w-full min-h-10 px-2.5 rounded-lg border border-orange-300 bg-white"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="min-h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold inline-flex items-center gap-1 cursor-pointer">
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{replyPhoto ? t.photoReady : t.extraPhotoOptional}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void compressReceiptImage(f).then(setReplyPhoto);
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        disabled={replyBusy}
+                        onClick={() => void handleSubmitReply(tx.id)}
+                        className="min-h-9 px-3 rounded-lg bg-[#1E293B] text-white font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        {t.replyToQuery}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                {tx.reviews && tx.reviews.length > 0 ? (
+                  <div className="pt-1 space-y-1 border-t border-slate-100">
+                    {tx.reviews.map((rev) => (
+                      <div key={rev.id} className="text-[11px] text-slate-600 bg-[#F7F5F0] rounded-lg px-2 py-1">
+                        <span className="font-bold text-slate-800">
+                          {rev.actorName} ({rev.action}):
+                        </span>{' '}
+                        {rev.note}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
 
                 {txCorrections.length > 0 ? (
                   <div className="pt-1 space-y-1.5 border-t border-slate-100">

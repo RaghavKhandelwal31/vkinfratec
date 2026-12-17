@@ -95,6 +95,21 @@ export const UpdateSettingsSchema = z.object({
   largeExpenseLimitPaise: z.number().int().positive('Limit must be greater than 0').max(1_000_000_000),
 });
 
+export const OwnerReviewActionSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('checked'),
+    note: z.string().trim().max(300).optional(),
+  }),
+  z.object({
+    action: z.literal('query'),
+    note: z.string().trim().min(2, 'Query note is required (min 2 chars)').max(300),
+  }),
+]);
+
+export const SupervisorReplySchema = z.object({
+  note: z.string().trim().min(2, 'Explanation is required (min 2 chars)').max(300),
+});
+
 export const CreateUserSchema = z.object({
   name: z.string().trim().min(2).max(80),
   phone: PhoneSchema,

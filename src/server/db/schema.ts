@@ -92,6 +92,11 @@ export const transactions = sqliteTable(
     limitAtSavePaise: integer('limit_at_save_paise').notNull().default(500_000),
     isLargeFlagged: integer('is_large_flagged', { mode: 'boolean' }).notNull().default(false),
     flagReason: text('flag_reason'),
+    reviewStatus: text('review_status', { enum: ['unreviewed', 'queried', 'checked'] })
+      .notNull()
+      .default('unreviewed'),
+    reviewedBy: text('reviewed_by').references(() => users.id),
+    reviewedAt: integer('reviewed_at'),
     cancelledAt: integer('cancelled_at'),
     cancelledBy: text('cancelled_by').references(() => users.id),
     cancelReason: text('cancel_reason'),
@@ -213,3 +218,22 @@ export const appSettings = sqliteTable('app_settings', {
   updatedAt: integer('updated_at').notNull(),
   updatedBy: text('updated_by').references(() => users.id),
 });
+
+export const transactionReviews = sqliteTable(
+  'transaction_reviews',
+  {
+    id: text('id').primaryKey(),
+    transactionId: text('transaction_id')
+      .notNull()
+      .references(() => transactions.id),
+    actorId: text('actor_id')
+      .notNull()
+      .references(() => users.id),
+    actorRole: text('actor_role', { enum: ['owner', 'supervisor'] }).notNull(),
+    action: text('action', { enum: ['checked', 'query', 'reply', 'reopened'] }).notNull(),
+    note: text('note').notNull().default(''),
+    photoKey: text('photo_key'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [index('idx_reviews_txn').on(table.transactionId, table.createdAt)]
+);

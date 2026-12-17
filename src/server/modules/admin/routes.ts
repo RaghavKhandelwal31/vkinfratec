@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import {
   appSettings,
@@ -11,6 +11,7 @@ import {
   heads,
   sites,
   supervisorSites,
+  transactionReviews,
   transactions,
   users,
 } from '../../db/schema';
@@ -26,6 +27,7 @@ import {
   CreateHeadSchema,
   CreateSiteSchema,
   CreateUserSchema,
+  OwnerReviewActionSchema,
   ResetPinSchema,
   ReviewCorrectionRequestSchema,
   UpdateSettingsSchema,
@@ -34,7 +36,11 @@ import {
 import { hashPin } from '../../lib/crypto';
 import { recordAudit } from '../../lib/audit';
 import { requireOwner } from '../../middleware/auth';
-import { buildLedgerFilter, queryFilteredTransactions } from '../ledger/filters';
+import {
+  buildLedgerFilter,
+  fetchReviewHistoryMap,
+  queryFilteredTransactions,
+} from '../ledger/filters';
 
 export const adminRoutes = new Hono<AppEnv>();
 adminRoutes.use('*', requireOwner);
@@ -627,9 +633,23 @@ adminRoutes.post('/correction-requests/:id/approve', async (c) => {
       type: updatedTx.type,
       siteId: updatedTx.siteId,
       mode: updatedTx.mode,
+      reviewStatus: 'unreviewed',
+      reviewedBy: null,
+      reviewedAt: null,
       updatedAt: updatedTx.updatedAt,
     })
     .where(eq(transactions.id, existingTx.id));
+
+  await db.insert(transactionReviews).values({
+    id: `rev_${crypto.randomUUID()}`,
+    transactionId: existingTx.id,
+    actorId: actor.id,
+    actorRole: 'owner',
+    action: 'reopened',
+    note: `Correction approved: ${cr.reason}`,
+    photoKey: null,
+    createdAt: now,
+  });
 
   await refreshDailyHeadFlags(db, existingTx.supervisorId, existingTx.headId, existingTx.txnDate);
 
@@ -909,4 +929,125 @@ adminRoutes.post('/cash-counts/:id/accept', async (c) => {
   });
 
   return c.json({ ok: true });
+});
+
+adminRoutes.get('/reviews', async (c) => {
+  const db = c.get('db');
+  const includeChecked = c.req.query('includeChecked') === '1';
+
+  const base = db
+    .select({
+      id: transactions.id,
+      clientMutationId: transactions.clientMutationId,
+      supervisorId: transactions.supervisorId,
+      siteId: transactions.siteId,
+      type: transactions.type,
+      amountPaise: transactions.amountPaise,
+      mode: transactions.mode,
+      txnDate: transactions.txnDate,
+      categoryId: transactions.categoryId,
+      headId: transactions.headId,
+      details: transactions.details,
+      receiptKey: transactions.receiptKey,
+      receivedSource: transactions.receivedSource,
+      payerName: transactions.payerName,
+      verificationStatus: transactions.verificationStatus,
+      limitAtSavePaise: transactions.limitAtSavePaise,
+      isLargeFlagged: transactions.isLargeFlagged,
+      flagReason: transactions.flagReason,
+      reviewStatus: transactions.reviewStatus,
+      reviewedAt: transactions.reviewedAt,
+      cancelledAt: transactions.cancelledAt,
+      cancelReason: transactions.cancelReason,
+      createdAt: transactions.createdAt,
+      updatedAt: transactions.updatedAt,
+      supervisorName: users.name,
+      siteName: sites.name,
+      siteCode: sites.code,
+      categoryNameEn: categories.nameEn,
+      categoryNameHi: categories.nameHi,
+      headNameEn: heads.nameEn,
+      headNameHi: heads.nameHi,
+    })
+    .from(transactions)
+    .leftJoin(users, eq(transactions.supervisorId, users.id))
+    .leftJoin(sites, eq(transactions.siteId, sites.id))
+    .leftJoin(categories, eq(transactions.categoryId, categories.id))
+    .leftJoin(heads, eq(transactions.headId, heads.id));
+
+  const rows = await (includeChecked
+    ? base
+    : base.where(inArray(transactions.reviewStatus, ['unreviewed', 'queried']))
+  )
+    .orderBy(desc(transactions.isLargeFlagged), desc(transactions.createdAt))
+    .limit(200);
+
+  const reviewMap = await fetchReviewHistoryMap(
+    db,
+    rows.map((r) => r.id)
+  );
+
+  return c.json({
+    entries: rows.map((tx) => ({
+      ...tx,
+      isLargeFlagged: Boolean(tx.isLargeFlagged),
+      supervisorName: tx.supervisorName ?? 'Unknown',
+      siteName: tx.siteName ?? 'Unknown',
+      siteCode: tx.siteCode ?? '',
+      categoryNameEn: tx.categoryNameEn ?? '',
+      categoryNameHi: tx.categoryNameHi ?? '',
+      headNameEn: tx.headNameEn ?? '',
+      headNameHi: tx.headNameHi ?? '',
+      reviews: reviewMap.get(tx.id) ?? [],
+    })),
+  });
+});
+
+adminRoutes.post('/transactions/:id/review', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = OwnerReviewActionSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid review action' }, 400);
+  }
+
+  const existing = (
+    await db.select().from(transactions).where(eq(transactions.id, id)).limit(1)
+  )[0];
+  if (!existing) return c.json({ error: 'Transaction not found' }, 404);
+
+  const now = Date.now();
+  const nextStatus = parsed.data.action === 'checked' ? 'checked' : 'queried';
+  const reviewRow = {
+    id: `rev_${crypto.randomUUID()}`,
+    transactionId: id,
+    actorId: actor.id,
+    actorRole: 'owner' as const,
+    action: parsed.data.action,
+    note: parsed.data.note ?? '',
+    photoKey: null,
+    createdAt: now,
+  };
+
+  await db
+    .update(transactions)
+    .set({
+      reviewStatus: nextStatus,
+      reviewedBy: actor.id,
+      reviewedAt: now,
+    })
+    .where(eq(transactions.id, id));
+  await db.insert(transactionReviews).values(reviewRow);
+
+  await recordAudit(db, {
+    entityType: 'transaction_review',
+    entityId: reviewRow.id,
+    actorId: actor.id,
+    action: parsed.data.action,
+    after: reviewRow,
+  });
+
+  return c.json({ ok: true, reviewStatus: nextStatus, review: reviewRow });
 });

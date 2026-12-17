@@ -75,12 +75,27 @@ export interface TransactionItem {
   limitAtSavePaise?: number;
   isLargeFlagged?: boolean;
   flagReason?: string | null;
+  reviewStatus?: 'unreviewed' | 'queried' | 'checked';
+  reviewedAt?: number | null;
+  reviews?: TransactionReviewEntry[];
   cancelledAt: number | null;
   cancelledBy: string | null;
   cancelReason: string | null;
   createdAt: number;
   updatedAt: number;
   canEdit: boolean;
+}
+
+export interface TransactionReviewEntry {
+  id: string;
+  transactionId: string;
+  actorId: string;
+  actorName: string;
+  actorRole: 'owner' | 'supervisor';
+  action: 'checked' | 'query' | 'reply' | 'reopened';
+  note: string;
+  photoKey: string | null;
+  createdAt: number;
 }
 
 export interface CorrectionRequestItem {

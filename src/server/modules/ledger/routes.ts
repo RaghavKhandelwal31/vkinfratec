@@ -9,6 +9,7 @@ import {
   heads,
   sites,
   supervisorSites,
+  transactionReviews,
   transactions,
   users,
 } from '../../db/schema';
@@ -18,6 +19,7 @@ import {
   CreateCorrectionRequestSchema,
   CreateTransactionSchema,
   DisputeHandoverSchema,
+  SupervisorReplySchema,
   UpdateTransactionSchema,
 } from '../../../shared/schemas';
 import { computeExpectedCashBalance, getSupervisorCashCountMeta } from './cashCount';
@@ -27,6 +29,7 @@ import { requireAuth } from '../../middleware/auth';
 import { recordAudit } from '../../lib/audit';
 import {
   buildLedgerFilter,
+  fetchReviewHistoryMap,
   queryFilteredTransactions,
   queryLedgerBySite,
   queryLedgerBySupervisor,
@@ -93,6 +96,10 @@ ledgerRoutes.get('/transactions', async (c) => {
     queryLedgerBySite(db, whereClause),
   ]);
 
+  const reviewMap = await fetchReviewHistoryMap(
+    db,
+    rows.map((r) => r.id)
+  );
   const now = Date.now();
   const enriched = rows.map((tx) => ({
     id: tx.id,
@@ -115,6 +122,9 @@ ledgerRoutes.get('/transactions', async (c) => {
     limitAtSavePaise: tx.limitAtSavePaise ?? 500_000,
     isLargeFlagged: Boolean(tx.isLargeFlagged),
     flagReason: tx.flagReason ?? null,
+    reviewStatus: tx.reviewStatus ?? 'unreviewed',
+    reviewedAt: tx.reviewedAt ?? null,
+    reviews: reviewMap.get(tx.id) ?? [],
     cancelledAt: tx.cancelledAt ?? null,
     cancelledBy: tx.cancelledBy ?? null,
     cancelReason: tx.cancelReason ?? null,
@@ -418,6 +428,9 @@ ledgerRoutes.post('/transactions/:id/cancel', async (c) => {
     cancelledAt: now,
     cancelledBy: user.id,
     cancelReason: parsed.data.reason,
+    reviewStatus: 'unreviewed' as const,
+    reviewedBy: null,
+    reviewedAt: null,
     updatedAt: now,
   };
 
@@ -427,9 +440,23 @@ ledgerRoutes.post('/transactions/:id/cancel', async (c) => {
       cancelledAt: updated.cancelledAt,
       cancelledBy: updated.cancelledBy,
       cancelReason: updated.cancelReason,
+      reviewStatus: 'unreviewed',
+      reviewedBy: null,
+      reviewedAt: null,
       updatedAt: updated.updatedAt,
     })
     .where(eq(transactions.id, id));
+
+  await db.insert(transactionReviews).values({
+    id: `rev_${crypto.randomUUID()}`,
+    transactionId: id,
+    actorId: user.id,
+    actorRole: 'owner',
+    action: 'reopened',
+    note: `Cancelled: ${parsed.data.reason}`,
+    photoKey: null,
+    createdAt: now,
+  });
 
   if (existing.type === 'paid') {
     await refreshDailyHeadFlags(db, existing.supervisorId, existing.headId, existing.txnDate);
@@ -971,6 +998,126 @@ ledgerRoutes.patch('/cash-counts/:id', (c) => {
 
 ledgerRoutes.delete('/cash-counts/:id', (c) => {
   return c.json({ error: 'Cash counts cannot be edited or deleted' }, 403);
+});
+
+ledgerRoutes.post('/transactions/:id/review-reply', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = SupervisorReplySchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Explanation required' }, 400);
+  }
+
+  const rows = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
+  const existing = rows[0];
+  if (!existing) return c.json({ error: 'Transaction not found' }, 404);
+  if (user.role === 'supervisor' && existing.supervisorId !== user.id) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const now = Date.now();
+  const review = {
+    id: `rev_${crypto.randomUUID()}`,
+    transactionId: id,
+    actorId: user.id,
+    actorRole: user.role,
+    action: 'reply' as const,
+    note: parsed.data.note,
+    photoKey: null,
+    createdAt: now,
+  };
+
+  await db.insert(transactionReviews).values(review);
+  // Return entry to unreviewed queue so Owner sees reply without touching original fields
+  await db
+    .update(transactions)
+    .set({ reviewStatus: 'unreviewed' })
+    .where(eq(transactions.id, id));
+
+  await recordAudit(db, {
+    entityType: 'transaction_review',
+    entityId: review.id,
+    actorId: user.id,
+    action: 'reply',
+    after: review,
+  });
+
+  return c.json({ review }, 201);
+});
+
+ledgerRoutes.put('/reviews/:reviewId/photo', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const reviewId = c.req.param('reviewId');
+
+  const rows = await db
+    .select()
+    .from(transactionReviews)
+    .where(eq(transactionReviews.id, reviewId))
+    .limit(1);
+  const review = rows[0];
+  if (!review) return c.json({ error: 'Review entry not found' }, 404);
+  if (review.actorId !== user.id && user.role !== 'owner') {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const contentType = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  const ext = ALLOWED_IMAGE_TYPES.get(contentType);
+  if (!ext) {
+    return c.json({ error: 'Only JPEG, PNG, or WebP images are allowed' }, 400);
+  }
+
+  const bytes = await c.req.arrayBuffer();
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_RECEIPT_BYTES) {
+    return c.json({ error: 'Image must be under 2 MB' }, 400);
+  }
+
+  const photoKey = `review-replies/${review.transactionId}/${reviewId}.${ext}`;
+  await c.env.RECEIPTS.put(photoKey, bytes, { httpMetadata: { contentType } });
+  await db
+    .update(transactionReviews)
+    .set({ photoKey })
+    .where(eq(transactionReviews.id, reviewId));
+
+  return c.json({ photoKey });
+});
+
+ledgerRoutes.get('/reviews/:reviewId/photo', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const reviewId = c.req.param('reviewId');
+
+  const rows = await db
+    .select()
+    .from(transactionReviews)
+    .where(eq(transactionReviews.id, reviewId))
+    .limit(1);
+  const review = rows[0];
+  if (!review || !review.photoKey) return c.json({ error: 'Photo not found' }, 404);
+
+  if (user.role === 'supervisor') {
+    const tx = (
+      await db
+        .select({ supervisorId: transactions.supervisorId })
+        .from(transactions)
+        .where(eq(transactions.id, review.transactionId))
+        .limit(1)
+    )[0];
+    if (!tx || tx.supervisorId !== user.id) {
+      return c.json({ error: 'Forbidden' }, 403);
+    }
+  }
+
+  const obj = await c.env.RECEIPTS.get(review.photoKey);
+  if (!obj) return c.json({ error: 'Photo missing in storage' }, 404);
+  return new Response(obj.body, {
+    headers: {
+      'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg',
+      'Cache-Control': 'private, max-age=3600',
+    },
+  });
 });
 
 ledgerRoutes.get('/transactions/:id/receipt', async (c) => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Calculator,
+  ClipboardCheck,
   ClipboardList,
   HandCoins,
   HardHat,
@@ -22,6 +23,7 @@ import {
   type CashCountStatusResponse,
   type CashHandoverItem,
   type CorrectionRequestItem,
+  type TransactionItem,
   type TransactionsResponse,
 } from './lib/api';
 import {
@@ -53,8 +55,9 @@ import { OwnerDashboard, type FilterState } from './components/OwnerDashboard';
 import { OwnerAdmin } from './components/OwnerAdmin';
 import { HandoversPanel } from './components/HandoversPanel';
 import { CashCountPanel } from './components/CashCountPanel';
+import { DailyReviewPanel } from './components/DailyReviewPanel';
 
-type ActiveTab = 'entry' | 'history' | 'handovers' | 'counts' | 'audit' | 'admin';
+type ActiveTab = 'entry' | 'history' | 'handovers' | 'counts' | 'review' | 'audit' | 'admin';
 
 export function App() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -82,7 +85,9 @@ export function App() {
   const [adminOverview, setAdminOverview] = useState<AdminOverview | null>(null);
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState('');
-  const [previewReceiptId, setPreviewReceiptId] = useState<string | null>(null);
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
+  const [reviewEntries, setReviewEntries] = useState<TransactionItem[]>([]);
+  const [reviewLoading, setReviewLoading] = useState(false);
   const [filters, setFilters] = useState<FilterState>({
     siteId: '',
     supervisorId: '',
@@ -143,6 +148,19 @@ export function App() {
       }
     } catch {
       // Ignore offline/transient fetch errors
+    }
+  }, []);
+
+  const loadDailyReviews = useCallback(async () => {
+    if (!navigator.onLine) return;
+    setReviewLoading(true);
+    try {
+      const res = await apiJson<{ entries: TransactionItem[] }>('/api/admin/reviews');
+      setReviewEntries(res.entries);
+    } catch {
+      // Ignore offline/transient fetch errors
+    } finally {
+      setReviewLoading(false);
     }
   }, []);
 
@@ -319,8 +337,9 @@ export function App() {
   useEffect(() => {
     if (bootstrap?.user.role === 'owner') {
       void loadAdminOverview();
+      void loadDailyReviews();
     }
-  }, [bootstrap?.user.role, loadAdminOverview]);
+  }, [bootstrap?.user.role, loadAdminOverview, loadDailyReviews]);
 
   useEffect(() => {
     const resumeRefresh = createResumeRefreshController(async () => {
@@ -380,6 +399,7 @@ export function App() {
     setHandovers([]);
     setSupCountStatus(null);
     setAdminCashCounts(null);
+    setReviewEntries([]);
     await logoutWithServer({
       setPendingLogout,
       clearBootstrapCache,
@@ -502,6 +522,26 @@ export function App() {
 
         {/* Navigation Tabs */}
         <nav className="max-w-5xl mx-auto px-3 sm:px-5 flex gap-1.5 pb-2 overflow-x-auto">
+          {isOwner ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('review')}
+              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                activeTab === 'review'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              <ClipboardCheck className="w-4 h-4" />
+              {t.tabDailyReview}
+              {reviewEntries.length > 0 ? (
+                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-orange-600 text-white text-[10px]">
+                  {reviewEntries.length}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
+
           {isOwner ? (
             <button
               type="button"
@@ -664,7 +704,7 @@ export function App() {
               sites={bootstrap.sites}
               categories={bootstrap.categories}
               heads={bootstrap.heads}
-              onPreviewReceipt={(id) => setPreviewReceiptId(id)}
+              onPreviewReceipt={(id) => setPreviewReceiptUrl(`/api/ledger/transactions/${id}/receipt`)}
               onUpdated={() => {
                 void loadTransactions(filters);
                 void loadCorrectionRequests();
@@ -709,10 +749,25 @@ export function App() {
                 void loadTransactions(filters);
                 void loadCorrectionRequests();
                 void loadAdminOverview();
+                void loadDailyReviews();
               }}
-              onPreviewReceipt={(id) => setPreviewReceiptId(id)}
+              onPreviewReceipt={(id) => setPreviewReceiptUrl(`/api/ledger/transactions/${id}/receipt`)}
             />
           </div>
+        ) : null}
+
+        {isOwner && activeTab === 'review' ? (
+          <DailyReviewPanel
+            lang={lang}
+            t={t}
+            entries={reviewEntries}
+            loading={reviewLoading}
+            onRefresh={() => {
+              void loadDailyReviews();
+              void loadTransactions(filters);
+            }}
+            onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
+          />
         ) : null}
 
         {activeTab === 'handovers' ? (
@@ -764,8 +819,8 @@ export function App() {
       </main>
 
       <ReceiptModal
-        transactionId={previewReceiptId}
-        onClose={() => setPreviewReceiptId(null)}
+        imageUrl={previewReceiptUrl}
+        onClose={() => setPreviewReceiptUrl(null)}
       />
     </div>
   );

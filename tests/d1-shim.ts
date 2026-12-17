@@ -152,6 +152,9 @@ CREATE TABLE transactions (
   limit_at_save_paise INTEGER NOT NULL DEFAULT 500000,
   is_large_flagged INTEGER NOT NULL DEFAULT 0,
   flag_reason TEXT,
+  review_status TEXT NOT NULL DEFAULT 'unreviewed',
+  reviewed_by TEXT REFERENCES users(id),
+  reviewed_at INTEGER,
   cancelled_at INTEGER,
   cancelled_by TEXT REFERENCES users(id),
   cancel_reason TEXT,
@@ -221,5 +224,15 @@ CREATE TABLE app_settings (
   value TEXT NOT NULL,
   updated_at INTEGER NOT NULL,
   updated_by TEXT REFERENCES users(id)
+);
+CREATE TABLE transaction_reviews (
+  id TEXT PRIMARY KEY NOT NULL,
+  transaction_id TEXT NOT NULL REFERENCES transactions(id),
+  actor_id TEXT NOT NULL REFERENCES users(id),
+  actor_role TEXT NOT NULL,
+  action TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  photo_key TEXT,
+  created_at INTEGER NOT NULL
 );
 `;
