@@ -142,6 +142,12 @@ export const STRINGS = {
     replyPlaceholder: 'Write explanation...',
     extraPhotoOptional: 'Extra photo (optional)',
     savedTimeLabel: 'Saved at',
+    surpriseCountBanner: 'Owner requested a Surprise Cash Count — tap to submit now.',
+    requestSurpriseCount: 'Request Surprise Count',
+    surpriseRequestedBadge: 'Surprise Pending',
+    balanceHiddenTitle: 'Balance Hidden Until Cash Count Submitted',
+    balanceHiddenDesc: 'Submit your pending cash count to unlock and view your cash balance.',
+    surpriseRequestsTitle: 'Surprise Cash Count Requests',
   },
   hi: {
     appTitle: 'VK इंफ्राटेक',
@@ -284,6 +290,12 @@ export const STRINGS = {
     replyPlaceholder: 'अपना जवाब लिखें...',
     extraPhotoOptional: 'अतिरिक्त फोटो (वैकल्पिक)',
     savedTimeLabel: 'सेव समय',
+    surpriseCountBanner: 'मालिक ने सरप्राइज़ कैश गिनती मांगी है — अभी भरने के लिए दबाएं।',
+    requestSurpriseCount: 'सरप्राइज़ गिनती मांगें',
+    surpriseRequestedBadge: 'सरप्राइज़ बाकी',
+    balanceHiddenTitle: 'कैश गिनती पूरी होने तक बैलेंस छुपा है',
+    balanceHiddenDesc: 'अपना बैलेंस देखने के लिए कृपया लंबित कैश गिनती सबमिट करें।',
+    surpriseRequestsTitle: 'सरप्राइज़ कैश गिनती अनुरोध',
   },
 } as const;
 

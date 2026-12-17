@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import type { AppDatabase } from '../../types';
-import { cashCounts, transactions } from '../../db/schema';
+import { cashCountRequests, cashCounts, transactions } from '../../db/schema';
 
 export const WEEKLY_COUNT_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -54,7 +54,7 @@ export async function getSupervisorCashCountMeta(
   userCreatedAt: number,
   now: number = Date.now()
 ) {
-  const [recentCounts, earliestRows] = await Promise.all([
+  const [recentCounts, earliestRows, pendingSurpriseRows] = await Promise.all([
     db
       .select()
       .from(cashCounts)
@@ -67,21 +67,33 @@ export async function getSupervisorCashCountMeta(
       .where(eq(cashCounts.supervisorId, supervisorId))
       .orderBy(asc(cashCounts.createdAt))
       .limit(1),
+    db
+      .select()
+      .from(cashCountRequests)
+      .where(
+        and(eq(cashCountRequests.supervisorId, supervisorId), eq(cashCountRequests.status, 'pending'))
+      )
+      .orderBy(desc(cashCountRequests.requestedAt))
+      .limit(1),
   ]);
 
   const lastCount = recentCounts[0] ?? null;
   const firstCount = earliestRows[0] ?? null;
+  const pendingSurpriseRequest = pendingSurpriseRows[0] ?? null;
   const hasAcceptedBaseline = Boolean(firstCount?.isBaselineAccepted);
   const anchorTime = lastCount?.createdAt ?? userCreatedAt;
   const elapsedMs = Math.max(0, now - anchorTime);
   const isOverdue = elapsedMs >= WEEKLY_COUNT_INTERVAL_MS;
+  const balanceHidden = Boolean(pendingSurpriseRequest) || isOverdue;
 
   return {
     lastCount,
     firstCount,
     recentCounts,
+    pendingSurpriseRequest,
     hasAcceptedBaseline,
     isOverdue,
+    balanceHidden,
     daysSinceLast: Math.floor(elapsedMs / (24 * 60 * 60 * 1000)),
   };
 }

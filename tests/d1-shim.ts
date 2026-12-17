@@ -214,6 +214,7 @@ CREATE TABLE cash_counts (
   difference_paise INTEGER NOT NULL,
   note TEXT NOT NULL DEFAULT '',
   count_kind TEXT NOT NULL DEFAULT 'weekly',
+  request_id TEXT,
   is_baseline_accepted INTEGER NOT NULL DEFAULT 0,
   accepted_by TEXT REFERENCES users(id),
   accepted_at INTEGER,
@@ -235,4 +236,15 @@ CREATE TABLE transaction_reviews (
   photo_key TEXT,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE cash_count_requests (
+  id TEXT PRIMARY KEY NOT NULL,
+  supervisor_id TEXT NOT NULL REFERENCES users(id),
+  requested_by TEXT NOT NULL REFERENCES users(id),
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  cash_count_id TEXT REFERENCES cash_counts(id),
+  requested_at INTEGER NOT NULL,
+  submitted_at INTEGER
+);
+CREATE UNIQUE INDEX idx_count_req_one_pending ON cash_count_requests(supervisor_id) WHERE status = 'pending';
 `;

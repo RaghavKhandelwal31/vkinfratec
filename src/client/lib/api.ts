@@ -160,11 +160,27 @@ export interface CashCountItem {
   createdAt: number;
 }
 
+export interface SurpriseCountRequestItem {
+  id: string;
+  supervisorId: string;
+  supervisorName?: string;
+  note: string;
+  status: 'pending' | 'submitted';
+  cashCountId: string | null;
+  requestedAt: number;
+  submittedAt: number | null;
+  countedPaise?: number | null;
+  expectedPaise?: number | null;
+  differencePaise?: number | null;
+}
+
 export interface CashCountStatusResponse {
   lastCount: CashCountItem | null;
   firstCountId: string | null;
   hasAcceptedBaseline: boolean;
+  pendingSurpriseRequest: SurpriseCountRequestItem | null;
   isOverdue: boolean;
+  balanceHidden: boolean;
   daysSinceLast: number;
   recentCounts: CashCountItem[];
 }
@@ -179,14 +195,17 @@ export interface AdminCashCountsResponse {
     lastCount: CashCountItem | null;
     firstCountId: string | null;
     hasAcceptedBaseline: boolean;
+    pendingSurpriseRequest: SurpriseCountRequestItem | null;
     isOverdue: boolean;
     daysSinceLast: number;
   }>;
   counts: CashCountItem[];
+  surpriseRequests: SurpriseCountRequestItem[];
 }
 
 export interface TransactionsResponse {
   transactions: TransactionItem[];
+  balanceHidden?: boolean;
   summary: {
     receivedPaise: number;
     paidPaise: number;

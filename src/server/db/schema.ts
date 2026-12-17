@@ -202,6 +202,7 @@ export const cashCounts = sqliteTable(
     countKind: text('count_kind', { enum: ['weekly', 'surprise'] })
       .notNull()
       .default('weekly'),
+    requestId: text('request_id'),
     isBaselineAccepted: integer('is_baseline_accepted', { mode: 'boolean' })
       .notNull()
       .default(false),
@@ -236,4 +237,25 @@ export const transactionReviews = sqliteTable(
     createdAt: integer('created_at').notNull(),
   },
   (table) => [index('idx_reviews_txn').on(table.transactionId, table.createdAt)]
+);
+
+export const cashCountRequests = sqliteTable(
+  'cash_count_requests',
+  {
+    id: text('id').primaryKey(),
+    supervisorId: text('supervisor_id')
+      .notNull()
+      .references(() => users.id),
+    requestedBy: text('requested_by')
+      .notNull()
+      .references(() => users.id),
+    note: text('note').notNull().default(''),
+    status: text('status', { enum: ['pending', 'submitted'] })
+      .notNull()
+      .default('pending'),
+    cashCountId: text('cash_count_id').references(() => cashCounts.id),
+    requestedAt: integer('requested_at').notNull(),
+    submittedAt: integer('submitted_at'),
+  },
+  (table) => [index('idx_count_req_sup').on(table.supervisorId, table.status, table.requestedAt)]
 );

@@ -4,6 +4,7 @@ import type { AppEnv } from '../../types';
 import {
   appSettings,
   auditLogs,
+  cashCountRequests,
   cashCounts,
   cashHandovers,
   categories,
@@ -28,6 +29,7 @@ import {
   CreateSiteSchema,
   CreateUserSchema,
   OwnerReviewActionSchema,
+  RequestSurpriseCountSchema,
   ResetPinSchema,
   ReviewCorrectionRequestSchema,
   UpdateSettingsSchema,
@@ -821,7 +823,7 @@ adminRoutes.get('/cash-counts', async (c) => {
   const db = c.get('db');
   const now = Date.now();
 
-  const [supRows, allCounts] = await Promise.all([
+  const [supRows, allCounts, surpriseReqRows] = await Promise.all([
     db
       .select({
         id: users.id,
@@ -834,9 +836,11 @@ adminRoutes.get('/cash-counts', async (c) => {
       .where(eq(users.role, 'supervisor'))
       .orderBy(asc(users.name)),
     db.select().from(cashCounts).orderBy(desc(cashCounts.createdAt)).limit(150),
+    db.select().from(cashCountRequests).orderBy(desc(cashCountRequests.requestedAt)).limit(100),
   ]);
 
   const supNameMap = new Map(supRows.map((s) => [s.id, s.name]));
+  const countById = new Map(allCounts.map((cnt) => [cnt.id, cnt]));
 
   const supervisors = await Promise.all(
     supRows.map(async (s) => {
@@ -853,6 +857,7 @@ adminRoutes.get('/cash-counts', async (c) => {
         lastCount: meta.lastCount,
         firstCountId: meta.firstCount?.id ?? null,
         hasAcceptedBaseline: meta.hasAcceptedBaseline,
+        pendingSurpriseRequest: meta.pendingSurpriseRequest,
         isOverdue: s.isActive ? meta.isOverdue : false,
         daysSinceLast: meta.daysSinceLast,
       };
@@ -871,7 +876,78 @@ adminRoutes.get('/cash-counts', async (c) => {
         canAcceptBaseline: Boolean(sm && sm.firstCountId === cnt.id && !sm.hasAcceptedBaseline),
       };
     }),
+    surpriseRequests: surpriseReqRows.map((r) => {
+      const linked = r.cashCountId ? countById.get(r.cashCountId) : undefined;
+      return {
+        ...r,
+        supervisorName: supNameMap.get(r.supervisorId) ?? r.supervisorId,
+        countedPaise: linked?.countedPaise ?? null,
+        expectedPaise: linked?.expectedPaise ?? null,
+        differencePaise: linked?.differencePaise ?? null,
+      };
+    }),
   });
+});
+
+adminRoutes.post('/cash-counts/request', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const body = await c.req.json().catch(() => null);
+  const parsed = RequestSurpriseCountSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400);
+  }
+
+  const supRow = (
+    await db
+      .select({ id: users.id, role: users.role, isActive: users.isActive })
+      .from(users)
+      .where(eq(users.id, parsed.data.supervisorId))
+      .limit(1)
+  )[0];
+  if (!supRow || supRow.role !== 'supervisor' || !supRow.isActive) {
+    return c.json({ error: 'Selected active supervisor not found' }, 400);
+  }
+
+  const existing = (
+    await db
+      .select({ id: cashCountRequests.id })
+      .from(cashCountRequests)
+      .where(
+        and(
+          eq(cashCountRequests.supervisorId, parsed.data.supervisorId),
+          eq(cashCountRequests.status, 'pending')
+        )
+      )
+      .limit(1)
+  )[0];
+  if (existing) {
+    return c.json({ error: 'A surprise cash count request is already pending for this supervisor' }, 409);
+  }
+
+  const now = Date.now();
+  const id = `creq_${crypto.randomUUID()}`;
+  const reqRecord = {
+    id,
+    supervisorId: parsed.data.supervisorId,
+    requestedBy: actor.id,
+    note: parsed.data.note,
+    status: 'pending' as const,
+    cashCountId: null,
+    requestedAt: now,
+    submittedAt: null,
+  };
+
+  await db.insert(cashCountRequests).values(reqRecord);
+  await recordAudit(db, {
+    entityType: 'cash_count_request',
+    entityId: id,
+    actorId: actor.id,
+    action: 'create',
+    after: reqRecord,
+  });
+
+  return c.json({ request: reqRecord }, 201);
 });
 
 adminRoutes.post('/cash-counts/:id/accept', async (c) => {

@@ -346,7 +346,12 @@ export function App() {
       if (!navigator.onLine || !bootstrapUserIdRef.current) return;
       const refreshed = await loadBootstrap(true);
       if (refreshed) {
-        await runSync(refreshed.user.id);
+        await Promise.all([
+          runSync(refreshed.user.id),
+          loadCashCounts(refreshed.user.role),
+          loadHandovers(),
+          loadTransactions(filtersRef.current),
+        ]);
       }
     });
 
@@ -380,7 +385,7 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
     };
-  }, [loadBootstrap, runSync]);
+  }, [loadBootstrap, runSync, loadCashCounts, loadHandovers, loadTransactions]);
 
   const handleLoginSuccess = async (_user: ApiUser) => {
     setPendingLogout(false);
@@ -459,8 +464,8 @@ export function App() {
     ...outboxParts.untaggedLegacy,
   ];
   const countBadge = isOwner
-    ? (adminCashCounts?.supervisors.filter((s) => s.isOverdue || (s.lastCount && s.lastCount.differencePaise !== 0)).length ?? 0)
-    : supCountStatus?.isOverdue
+    ? (adminCashCounts?.supervisors.filter((s) => s.isOverdue || (s.lastCount && s.lastCount.differencePaise !== 0) || Boolean(s.pendingSurpriseRequest)).length ?? 0)
+    : supCountStatus?.pendingSurpriseRequest || supCountStatus?.isOverdue
       ? 1
       : 0;
   const supervisorsForFilter = adminOverview
@@ -653,7 +658,15 @@ export function App() {
         </div>
       ) : null}
 
-      {!isOwner && supCountStatus?.isOverdue ? (
+      {!isOwner && supCountStatus?.pendingSurpriseRequest ? (
+        <button
+          type="button"
+          onClick={() => setActiveTab('counts')}
+          className="w-full bg-red-600 text-white text-xs font-extrabold px-4 py-2.5 text-center cursor-pointer"
+        >
+          {t.surpriseCountBanner}
+        </button>
+      ) : !isOwner && supCountStatus?.isOverdue ? (
         <button
           type="button"
           onClick={() => setActiveTab('counts')}
@@ -701,6 +714,8 @@ export function App() {
               onDiscardOutbox={(id) => void handleDiscardOutbox(id)}
               data={ledgerData}
               correctionRequests={correctionRequests}
+              balanceHidden={supCountStatus?.balanceHidden}
+              onOpenCashCount={() => setActiveTab('counts')}
               sites={bootstrap.sites}
               categories={bootstrap.categories}
               heads={bootstrap.heads}

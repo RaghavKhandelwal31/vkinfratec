@@ -36,6 +36,8 @@ interface SupervisorHistoryProps {
   onDiscardOutbox: (clientMutationId: string) => void;
   data: TransactionsResponse | null;
   correctionRequests: CorrectionRequestItem[];
+  balanceHidden?: boolean;
+  onOpenCashCount?: () => void;
   sites: SiteItem[];
   categories: CategoryItem[];
   heads: HeadItem[];
@@ -55,6 +57,8 @@ export function SupervisorHistory({
   onDiscardOutbox,
   data,
   correctionRequests,
+  balanceHidden = false,
+  onOpenCashCount,
   sites,
   categories,
   heads,
@@ -138,32 +142,52 @@ export function SupervisorHistory({
   };
 
   const summary = data?.summary ?? { receivedPaise: 0, paidPaise: 0, balancePaise: 0, count: 0 };
+  const isBalanceHidden = Boolean(data?.balanceHidden || balanceHidden);
 
   return (
     <div className="space-y-4 pb-10">
-      {/* Summary Strip */}
-      <div className="bg-[#1E293B] text-white rounded-2xl p-4 shadow-xs">
-        <div className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-          {t.balanceLabel}
+      {/* Summary Strip (Hidden while surprise or weekly cash count is pending!) */}
+      {isBalanceHidden ? (
+        <div className="bg-[#1E293B] text-white rounded-2xl p-4 shadow-xs space-y-2.5">
+          <div className="flex items-center gap-2 text-amber-300 font-extrabold text-sm">
+            <Lock className="w-4 h-4 shrink-0" />
+            <span>{t.balanceHiddenTitle}</span>
+          </div>
+          <p className="text-xs text-slate-300">{t.balanceHiddenDesc}</p>
+          {onOpenCashCount ? (
+            <button
+              type="button"
+              onClick={onOpenCashCount}
+              className="min-h-10 px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold cursor-pointer"
+            >
+              {t.tabCashCount}
+            </button>
+          ) : null}
         </div>
-        <div className="text-3xl font-extrabold font-mono-num mt-1">
-          {formatINR(summary.balancePaise)}
-        </div>
-        <div className="grid grid-cols-2 gap-3 mt-4 pt-3 border-t border-slate-700 text-sm">
-          <div>
-            <div className="text-emerald-300 text-xs font-semibold">{t.receivedTotal}</div>
-            <div className="font-mono-num font-bold text-base">
-              {formatINR(summary.receivedPaise)}
+      ) : (
+        <div className="bg-[#1E293B] text-white rounded-2xl p-4 shadow-xs">
+          <div className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+            {t.balanceLabel}
+          </div>
+          <div className="text-3xl font-extrabold font-mono-num mt-1">
+            {formatINR(summary.balancePaise)}
+          </div>
+          <div className="grid grid-cols-2 gap-3 mt-4 pt-3 border-t border-slate-700 text-sm">
+            <div>
+              <div className="text-emerald-300 text-xs font-semibold">{t.receivedTotal}</div>
+              <div className="font-mono-num font-bold text-base">
+                {formatINR(summary.receivedPaise)}
+              </div>
+            </div>
+            <div>
+              <div className="text-red-300 text-xs font-semibold">{t.paidTotal}</div>
+              <div className="font-mono-num font-bold text-base">
+                {formatINR(summary.paidPaise)}
+              </div>
             </div>
           </div>
-          <div>
-            <div className="text-red-300 text-xs font-semibold">{t.paidTotal}</div>
-            <div className="font-mono-num font-bold text-base">
-              {formatINR(summary.paidPaise)}
-            </div>
-          </div>
         </div>
-      </div>
+      )}
 
       {/* Offline Outbox Queue */}
       <OutboxQueueSection

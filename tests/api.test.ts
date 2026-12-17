@@ -2815,4 +2815,163 @@ describe('API integration', () => {
     expect(reopenedList.entries.map((e) => e.id)).toContain(small2Tx.id);
     expect(reopenedList.entries.map((e) => e.id)).toContain(smallTx.id);
   });
+
+  it('supports Owner surprise cash count requests and hides supervisor balance across endpoints while surprise or overdue weekly count is pending (Task 9)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const { todayIST } = await import('../src/shared/money');
+    const today = todayIST();
+
+    // Give supervisor ₹10,000 cash via confirmed handover
+    const hRes = await app.request(
+      '/api/admin/handovers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          supervisorId: TEST_SUPERVISOR.id,
+          siteId: TEST_SITE.id,
+          amountPaise: 1_000_000,
+          mode: 'cash',
+          handoverDate: today,
+          note: 'Cash float',
+        }),
+      },
+      env
+    );
+    const hJson = (await hRes.json()) as { handover: { id: string } };
+    await app.request(
+      `/api/ledger/handovers/${hJson.handover.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+
+    // Spend ₹2,500 cash -> expected cash balance = ₹7,500 (750,000 paise)
+    await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 250_000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Petrol',
+        }),
+      },
+      env
+    );
+
+    // While weekly count is NOT overdue and no surprise count pending, supervisor sees balance normally
+    const beforeSurpriseLedger = await (
+      await app.request('/api/ledger/transactions', { headers: { Cookie: supCookie } }, env)
+    ).json() as { balanceHidden?: boolean; summary: { balancePaise: number } };
+    expect(beforeSurpriseLedger.balanceHidden).toBe(false);
+    expect(beforeSurpriseLedger.summary.balancePaise).toBe(750_000);
+
+    // Owner requests a surprise count
+    const reqRes = await app.request(
+      '/api/admin/cash-counts/request',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ supervisorId: TEST_SUPERVISOR.id, note: 'Evening box check' }),
+      },
+      env
+    );
+    expect(reqRes.status).toBe(201);
+    const reqJson = (await reqRes.json()) as { request: { id: string; requestedAt: number } };
+
+    // Supervisor sees pending surprise request in status & balance is HIDDEN across /transactions too!
+    const supStatusPending = await (
+      await app.request('/api/ledger/cash-counts/status', { headers: { Cookie: supCookie } }, env)
+    ).json() as {
+      balanceHidden?: boolean;
+      pendingSurpriseRequest?: { id: string; note: string } | null;
+      expectedCashPaise?: number;
+    };
+    expect(supStatusPending.balanceHidden).toBe(true);
+    expect(supStatusPending.pendingSurpriseRequest?.id).toBe(reqJson.request.id);
+    expect(supStatusPending.expectedCashPaise).toBeUndefined();
+
+    const supLedgerHidden = await (
+      await app.request('/api/ledger/transactions', { headers: { Cookie: supCookie } }, env)
+    ).json() as {
+      balanceHidden?: boolean;
+      summary: { receivedPaise: number; paidPaise: number; balancePaise: number };
+      bySupervisor: unknown[];
+      bySite: unknown[];
+    };
+    expect(supLedgerHidden.balanceHidden).toBe(true);
+    expect(supLedgerHidden.summary.receivedPaise).toBe(0);
+    expect(supLedgerHidden.summary.paidPaise).toBe(0);
+    expect(supLedgerHidden.summary.balancePaise).toBe(0);
+    expect(supLedgerHidden.bySupervisor).toEqual([]);
+    expect(supLedgerHidden.bySite).toEqual([]);
+
+    // Owner STILL sees full unhidden balance
+    const ownerLedger = await (
+      await app.request('/api/ledger/transactions', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as { summary: { balancePaise: number } };
+    expect(ownerLedger.summary.balancePaise).toBe(750_000);
+
+    // Supervisor submits count (₹7,200 = 720,000 -> difference -30,000)
+    const submitRes = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 720_000, note: 'Counted box' }),
+      },
+      env
+    );
+    expect(submitRes.status).toBe(201);
+    const submitJson = (await submitRes.json()) as {
+      count: { countKind: string; expectedPaise: number; differencePaise: number };
+    };
+    expect(submitJson.count.countKind).toBe('surprise');
+    expect(submitJson.count.expectedPaise).toBe(750_000);
+    expect(submitJson.count.differencePaise).toBe(-30_000);
+
+    // Once submitted, balance is visible again
+    const supLedgerAfter = await (
+      await app.request('/api/ledger/transactions', { headers: { Cookie: supCookie } }, env)
+    ).json() as { balanceHidden?: boolean; summary: { balancePaise: number } };
+    expect(supLedgerAfter.balanceHidden).toBe(false);
+    expect(supLedgerAfter.summary.balancePaise).toBe(750_000);
+
+    // Owner sees request time, submission time, and difference
+    const ownerCounts = await (
+      await app.request('/api/admin/cash-counts', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as {
+      surpriseRequests: Array<{
+        id: string;
+        requestedAt: number;
+        submittedAt: number | null;
+        differencePaise: number | null;
+      }>;
+    };
+    const sr = ownerCounts.surpriseRequests.find((r) => r.id === reqJson.request.id);
+    expect(sr?.requestedAt).toBeGreaterThan(0);
+    expect(sr?.submittedAt).toBeGreaterThan(0);
+    expect(sr?.differencePaise).toBe(-30_000);
+
+    // Also verify weekly overdue count (>7 days) hides supervisor balance too!
+    const eightDaysAgo = Date.now() - 8 * 24 * 60 * 60 * 1000;
+    await db
+      .prepare('UPDATE cash_counts SET created_at = ? WHERE supervisor_id = ?')
+      .bind(eightDaysAgo, TEST_SUPERVISOR.id)
+      .run();
+    const overdueLedger = await (
+      await app.request('/api/ledger/transactions', { headers: { Cookie: supCookie } }, env)
+    ).json() as { balanceHidden?: boolean; summary: { balancePaise: number } };
+    expect(overdueLedger.balanceHidden).toBe(true);
+    expect(overdueLedger.summary.balancePaise).toBe(0);
+  });
 });

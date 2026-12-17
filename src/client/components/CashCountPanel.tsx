@@ -87,6 +87,28 @@ export function CashCountPanel({
     }
   };
 
+  const handleRequestSurprise = async (supervisorId: string) => {
+    if (busy) return;
+    const reqNote = window.prompt(
+      lang === 'hi' ? 'टिप / नोट (वैकल्पिक):' : 'Note for surprise count (optional):',
+      ''
+    );
+    if (reqNote === null) return;
+    setError('');
+    setBusy(true);
+    try {
+      await apiJson('/api/admin/cash-counts/request', {
+        method: 'POST',
+        body: JSON.stringify({ supervisorId, note: reqNote.trim() }),
+      });
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Request failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4 pb-10">
       {error ? (
@@ -97,6 +119,19 @@ export function CashCountPanel({
 
       {userRole === 'supervisor' ? (
         <>
+          {supStatus?.pendingSurpriseRequest ? (
+            <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-400 text-red-950 text-sm font-bold flex items-start gap-2">
+              <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
+              <div>
+                <div>{t.surpriseCountBanner}</div>
+                <div className="text-xs font-normal mt-0.5">
+                  Requested: {new Date(supStatus.pendingSurpriseRequest.requestedAt).toLocaleString('en-IN')}
+                  {supStatus.pendingSurpriseRequest.note ? ` • ${supStatus.pendingSurpriseRequest.note}` : ''}
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {supStatus?.isOverdue ? (
             <div className="p-3.5 rounded-xl bg-amber-100 border-2 border-amber-400 text-amber-950 text-sm font-bold flex items-center gap-2">
               <AlertTriangle className="w-5 h-5 shrink-0" />
@@ -225,6 +260,11 @@ export function CashCountPanel({
                             {t.countOverdueBadge} ({s.daysSinceLast}d)
                           </span>
                         ) : null}
+                        {s.pendingSurpriseRequest ? (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+                            {t.surpriseRequestedBadge}
+                          </span>
+                        ) : null}
                       </div>
                       <div className="text-slate-600">
                         {t.countExpected}: {formatINR(s.expectedCashPaise)}
@@ -233,20 +273,74 @@ export function CashCountPanel({
                           : ' • No count yet'}
                       </div>
                     </div>
-                    {s.lastCount ? (
-                      <span
-                        className={`font-mono-num font-extrabold ${
-                          s.lastCount.differencePaise === 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
-                        }`}
-                      >
-                        {t.countDifference}: {formatINR(s.lastCount.differencePaise, true)}
-                      </span>
-                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {s.lastCount ? (
+                        <span
+                          className={`font-mono-num font-extrabold ${
+                            s.lastCount.differencePaise === 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
+                          }`}
+                        >
+                          {t.countDifference}: {formatINR(s.lastCount.differencePaise, true)}
+                        </span>
+                      ) : null}
+                      {s.isActive && !s.pendingSurpriseRequest ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleRequestSurprise(s.supervisorId)}
+                          className="min-h-9 px-3 rounded-lg bg-[#1E293B] text-white font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {t.requestSurpriseCount}
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
                 ))}
               </div>
             )}
           </section>
+
+          {adminData?.surpriseRequests && adminData.surpriseRequests.length > 0 ? (
+            <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
+              <h3 className="text-sm font-extrabold text-slate-700">
+                {t.surpriseRequestsTitle} ({adminData.surpriseRequests.length})
+              </h3>
+              <div className="divide-y divide-slate-100 space-y-2 text-xs">
+                {adminData.surpriseRequests.map((sr) => (
+                  <div key={sr.id} className="pt-2 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        {sr.supervisorName} •{' '}
+                        <span
+                          className={
+                            sr.status === 'pending' ? 'text-amber-800' : 'text-emerald-800'
+                          }
+                        >
+                          {sr.status.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="text-slate-600">
+                        Requested: {new Date(sr.requestedAt).toLocaleString('en-IN')}
+                        {sr.submittedAt
+                          ? ` • Submitted: ${new Date(sr.submittedAt).toLocaleString('en-IN')}`
+                          : ' • Awaiting supervisor'}
+                      </div>
+                      {sr.note ? <div className="text-slate-500">{sr.note}</div> : null}
+                    </div>
+                    {sr.differencePaise !== null && sr.differencePaise !== undefined ? (
+                      <span
+                        className={`font-mono-num font-extrabold ${
+                          sr.differencePaise === 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {t.countDifference}: {formatINR(sr.differencePaise, true)}
+                      </span>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
             <h3 className="text-sm font-extrabold text-slate-700">

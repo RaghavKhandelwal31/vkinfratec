@@ -110,6 +110,11 @@ export const SupervisorReplySchema = z.object({
   note: z.string().trim().min(2, 'Explanation is required (min 2 chars)').max(300),
 });
 
+export const RequestSurpriseCountSchema = z.object({
+  supervisorId: z.string().min(1, 'Supervisor is required'),
+  note: z.string().trim().max(200).default(''),
+});
+
 export const CreateUserSchema = z.object({
   name: z.string().trim().min(2).max(80),
   phone: PhoneSchema,

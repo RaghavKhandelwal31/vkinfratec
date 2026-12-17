@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import type { AppEnv, AppDatabase } from '../../types';
 import {
+  cashCountRequests,
   cashCounts,
   cashHandovers,
   categories,
@@ -100,6 +101,16 @@ ledgerRoutes.get('/transactions', async (c) => {
     db,
     rows.map((r) => r.id)
   );
+
+  let balanceHidden = false;
+  if (user.role === 'supervisor') {
+    const uRow = (
+      await db.select({ createdAt: users.createdAt }).from(users).where(eq(users.id, user.id)).limit(1)
+    )[0];
+    const countMeta = await getSupervisorCashCountMeta(db, user.id, uRow?.createdAt ?? Date.now());
+    balanceHidden = countMeta.balanceHidden;
+  }
+
   const now = Date.now();
   const enriched = rows.map((tx) => ({
     id: tx.id,
@@ -143,14 +154,19 @@ ledgerRoutes.get('/transactions', async (c) => {
         (tx.supervisorId === user.id && now - tx.createdAt <= SUPERVISOR_EDIT_WINDOW_MS)),
   }));
 
+  const safeSummary = balanceHidden
+    ? { receivedPaise: 0, paidPaise: 0, balancePaise: 0, count: summary.count }
+    : summary;
+
   return c.json({
     transactions: enriched,
-    summary,
+    balanceHidden,
+    summary: safeSummary,
     totalCount: summary.count,
     limit,
     isTruncated: totalRows > enriched.length,
-    bySupervisor,
-    bySite,
+    bySupervisor: balanceHidden ? [] : bySupervisor,
+    bySite: balanceHidden ? [] : bySite,
   });
 });
 
@@ -939,7 +955,9 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
     lastCount: meta.lastCount,
     firstCountId: meta.firstCount?.id ?? null,
     hasAcceptedBaseline: meta.hasAcceptedBaseline,
+    pendingSurpriseRequest: meta.pendingSurpriseRequest,
     isOverdue: meta.isOverdue,
+    balanceHidden: meta.balanceHidden,
     daysSinceLast: meta.daysSinceLast,
     recentCounts: meta.recentCounts,
   });
@@ -960,6 +978,14 @@ ledgerRoutes.post('/cash-counts', async (c) => {
     );
   }
 
+  const pendingReq = (
+    await db
+      .select()
+      .from(cashCountRequests)
+      .where(and(eq(cashCountRequests.supervisorId, user.id), eq(cashCountRequests.status, 'pending')))
+      .limit(1)
+  )[0];
+
   const { expectedPaise } = await computeExpectedCashBalance(db, user.id);
   const countedPaise = parsed.data.countedPaise;
   const differencePaise = countedPaise - expectedPaise;
@@ -973,7 +999,8 @@ ledgerRoutes.post('/cash-counts', async (c) => {
     expectedPaise,
     differencePaise,
     note: parsed.data.note,
-    countKind: 'weekly' as const,
+    countKind: pendingReq ? ('surprise' as const) : ('weekly' as const),
+    requestId: pendingReq?.id ?? null,
     isBaselineAccepted: false,
     acceptedBy: null,
     acceptedAt: null,
@@ -981,11 +1008,18 @@ ledgerRoutes.post('/cash-counts', async (c) => {
   };
 
   await db.insert(cashCounts).values(record);
+  if (pendingReq) {
+    await db
+      .update(cashCountRequests)
+      .set({ status: 'submitted', cashCountId: id, submittedAt: now })
+      .where(eq(cashCountRequests.id, pendingReq.id));
+  }
+
   await recordAudit(db, {
     entityType: 'cash_count',
     entityId: id,
     actorId: user.id,
-    action: 'create',
+    action: pendingReq ? 'create_surprise' : 'create',
     after: record,
   });
 
