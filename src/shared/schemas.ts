@@ -39,6 +39,7 @@ export const CreateTransactionSchema = z.object({
   categoryId: z.string().min(1, 'Category is required'),
   headId: z.string().min(1, 'Head is required'),
   details: z.string().trim().max(200, 'Details max 200 characters').default(''),
+  entryUserId: z.string().optional(),
 });
 
 export const UpdateTransactionSchema = z.object({

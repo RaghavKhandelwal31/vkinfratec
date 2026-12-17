@@ -126,6 +126,13 @@ ledgerRoutes.post('/transactions', async (c) => {
   }
 
   const input = parsed.data;
+  const claimedUserId = input.entryUserId ?? c.req.header('x-entry-user-id');
+  if (claimedUserId !== undefined && claimedUserId !== user.id) {
+    return c.json(
+      { error: 'Signed-in user does not match entry owner', code: 'USER_MISMATCH' },
+      409
+    );
+  }
 
   // Idempotency guard for patchy-network retries
   const existing = await db
@@ -296,6 +303,14 @@ ledgerRoutes.delete('/transactions/:id', async (c) => {
 
 ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
   const user = c.get('user')!;
+  const claimedUserId = c.req.header('x-entry-user-id');
+  if (claimedUserId !== undefined && claimedUserId !== user.id) {
+    return c.json(
+      { error: 'Signed-in user does not match entry owner', code: 'USER_MISMATCH' },
+      409
+    );
+  }
+
   const db = c.get('db');
   const id = c.req.param('id');
 

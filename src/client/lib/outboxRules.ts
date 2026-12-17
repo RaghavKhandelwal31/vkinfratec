@@ -27,16 +27,18 @@ export class SignedOutError extends Error {
 
 export class SubmissionStageError extends Error {
   status?: number;
+  code?: string;
   entrySavedOnServer: boolean;
   serverTransactionId?: string;
 
   constructor(
     message: string,
-    opts: { status?: number; entrySavedOnServer: boolean; serverTransactionId?: string }
+    opts: { status?: number; code?: string; entrySavedOnServer: boolean; serverTransactionId?: string }
   ) {
     super(message);
     this.name = 'SubmissionStageError';
     this.status = opts.status;
+    this.code = opts.code;
     this.entrySavedOnServer = opts.entrySavedOnServer;
     this.serverTransactionId = opts.serverTransactionId;
   }
@@ -62,6 +64,13 @@ function readHttpStatus(err: unknown): number | null {
     return err.status;
   }
   return null;
+}
+
+function readErrorCode(err: unknown): string | undefined {
+  if (err && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
+    return err.code;
+  }
+  return undefined;
 }
 
 /**
@@ -120,14 +129,28 @@ export function assignEntryToUser(entry: OutboxEntry, userId: string): OutboxEnt
   };
 }
 
+/**
+ * Puts a rejected entry back into pending state for retry while preserving the exact clientMutationId.
+ */
+export function retryRejectedEntry(entry: OutboxEntry): OutboxEntry {
+  return {
+    ...entry,
+    status: 'pending',
+    rejectionScope: undefined,
+    lastError: undefined,
+  };
+}
+
 export function classifyOutboxError(err: unknown): {
   disposition: ErrorDisposition;
   status: number | null;
+  code?: string;
   message: string;
   entrySavedOnServer: boolean;
   serverTransactionId?: string;
 } {
   const status = readHttpStatus(err);
+  const code = readErrorCode(err);
   const message = err instanceof Error ? err.message : String(err);
   const entrySavedOnServer =
     err instanceof SubmissionStageError
@@ -152,6 +175,19 @@ export function classifyOutboxError(err: unknown): {
     return {
       disposition: 'auth',
       status,
+      code,
+      message,
+      entrySavedOnServer,
+      serverTransactionId,
+    };
+  }
+
+  // Entry user mismatch must never discard or reject the entry; keep it pending
+  if (code === 'USER_MISMATCH') {
+    return {
+      disposition: 'pending',
+      status,
+      code,
       message,
       entrySavedOnServer,
       serverTransactionId,
@@ -163,6 +199,7 @@ export function classifyOutboxError(err: unknown): {
     return {
       disposition: 'rejected',
       status,
+      code,
       message,
       entrySavedOnServer,
       serverTransactionId,
@@ -173,6 +210,7 @@ export function classifyOutboxError(err: unknown): {
   return {
     disposition: 'pending',
     status,
+    code,
     message,
     entrySavedOnServer,
     serverTransactionId,
@@ -244,6 +282,75 @@ export function performLogoutCleanup(deps: { clearBootstrapCache: () => void }):
   deps.clearBootstrapCache();
 }
 
+async function tryCompleteRemoteLogout(deps: {
+  setPendingLogout: (v: boolean) => void;
+  callServerLogout: () => Promise<void>;
+}): Promise<boolean> {
+  try {
+    await deps.callServerLogout();
+    deps.setPendingLogout(false);
+    return true;
+  } catch (err) {
+    if (readHttpStatus(err) === 401) {
+      deps.setPendingLogout(false);
+      return true;
+    }
+    deps.setPendingLogout(true);
+    return false;
+  }
+}
+
+export async function logoutWithServer(deps: {
+  setPendingLogout: (v: boolean) => void;
+  clearBootstrapCache: () => void;
+  callServerLogout: () => Promise<void>;
+}): Promise<{ pendingLogout: boolean }> {
+  deps.setPendingLogout(true);
+  deps.clearBootstrapCache();
+  const completed = await tryCompleteRemoteLogout(deps);
+  return { pendingLogout: !completed };
+}
+
+export async function resolveStartupAction<T>(deps: {
+  isPendingLogout: () => boolean;
+  setPendingLogout: (v: boolean) => void;
+  clearBootstrapCache: () => void;
+  callServerLogout: () => Promise<void>;
+  loadFromServer: () => Promise<T>;
+  loadCache: () => T | null;
+}): Promise<
+  | { action: 'authenticated'; bootstrap: T }
+  | { action: 'use-cache'; bootstrap: T; clearCache: false }
+  | { action: 'show-login'; clearCache: boolean }
+> {
+  if (deps.isPendingLogout()) {
+    deps.clearBootstrapCache();
+    await tryCompleteRemoteLogout(deps);
+    return { action: 'show-login', clearCache: true };
+  }
+
+  try {
+    const data = await deps.loadFromServer();
+    return { action: 'authenticated', bootstrap: data };
+  } catch (err) {
+    return resolveBootstrapOutcome(err, deps.loadCache());
+  }
+}
+
+export async function handleReconnectWithPendingLogout(deps: {
+  isPendingLogout: () => boolean;
+  setPendingLogout: (v: boolean) => void;
+  callServerLogout: () => Promise<void>;
+  syncUser: () => Promise<void>;
+}): Promise<{ completedPendingLogout: boolean }> {
+  if (deps.isPendingLogout()) {
+    const completed = await tryCompleteRemoteLogout(deps);
+    return { completedPendingLogout: completed };
+  }
+  await deps.syncUser();
+  return { completedPendingLogout: false };
+}
+
 export async function executeOutboxFlush(userId: string, deps: FlushDeps): Promise<FlushResult> {
   const items = await deps.list();
   const { syncable, untaggedLegacy } = partitionOutboxForUser(items, userId);
@@ -280,6 +387,9 @@ export async function executeOutboxFlush(userId: string, deps: FlushDeps): Promi
         await deps.put(outcome.updatedEntry);
       }
       failed += 1;
+      if (readErrorCode(err) === 'USER_MISMATCH') {
+        break;
+      }
     }
   }
 

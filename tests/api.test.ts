@@ -901,4 +901,82 @@ describe('API integration', () => {
     expect(longEnglishRes.screen.transactions.map((t) => t.id)).toEqual(['txn_long_en_1']);
     expect(longEnglishRes.csvTotals).toEqual(longEnglishRes.screen.summary);
   });
+
+  it('refuses transaction create and receipt upload when entryUserId does not match signed-in user without saving', async () => {
+    await seedTestFixtures(db);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+
+    // 1. POST transaction with mismatched entryUserId -> refused (409 USER_MISMATCH), zero rows saved
+    const badCreate = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          entryUserId: TEST_OWNER.id,
+          siteId: 'site_1',
+          type: 'paid',
+          amountPaise: 25_000,
+          mode: 'cash',
+          txnDate: '2026-12-17',
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Mismatched user post',
+        }),
+      },
+      env
+    );
+    expect(badCreate.status).toBe(409);
+    expect(await badCreate.json()).toMatchObject({ code: 'USER_MISMATCH' });
+
+    const countRow = await db.prepare('SELECT COUNT(*) AS cnt FROM transactions').first<{ cnt: number }>();
+    expect(countRow?.cnt).toBe(0);
+
+    // 2. Valid create with matching entryUserId succeeds, then receipt PUT with mismatched X-Entry-User-Id refuses without saving
+    const okCreate = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          entryUserId: TEST_SUPERVISOR.id,
+          siteId: 'site_1',
+          type: 'paid',
+          amountPaise: 25_000,
+          mode: 'cash',
+          txnDate: '2026-12-17',
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Matched user post',
+        }),
+      },
+      env
+    );
+    expect(okCreate.status).toBe(201);
+    const created = (await okCreate.json()) as { transaction: { id: string } };
+
+    const badReceipt = await app.request(
+      `/api/ledger/transactions/${created.transaction.id}/receipt`,
+      {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'image/jpeg',
+          'X-Entry-User-Id': TEST_OWNER.id,
+          Cookie: supCookie,
+        },
+        body: new Uint8Array([1, 2, 3, 4]),
+      },
+      env
+    );
+    expect(badReceipt.status).toBe(409);
+    expect(await badReceipt.json()).toMatchObject({ code: 'USER_MISMATCH' });
+
+    const txnRow = await db
+      .prepare('SELECT receipt_key FROM transactions WHERE id = ?')
+      .bind(created.transaction.id)
+      .first<{ receipt_key: string | null }>();
+    expect(txnRow?.receipt_key).toBeNull();
+  });
 });

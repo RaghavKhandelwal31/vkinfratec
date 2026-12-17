@@ -2,9 +2,11 @@ import type { UserRole, TxnType, PaymentMode } from '@shared/schemas';
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -143,10 +145,10 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   });
 
   const text = await res.text();
-  let parsed: ({ error?: string } & T) | null = null;
+  let parsed: ({ error?: string; code?: string } & T) | null = null;
   if (text) {
     try {
-      parsed = JSON.parse(text) as { error?: string } & T;
+      parsed = JSON.parse(text) as { error?: string; code?: string } & T;
     } catch {
       if (res.ok) {
         throw new ApiError('Unexpected response from server. Please refresh.', res.status);
@@ -155,7 +157,7 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   if (!res.ok) {
-    throw new ApiError(parsed?.error ?? `Request failed (${res.status})`, res.status);
+    throw new ApiError(parsed?.error ?? `Request failed (${res.status})`, res.status, parsed?.code);
   }
   if (!parsed) {
     throw new ApiError('Empty response from server', res.status);

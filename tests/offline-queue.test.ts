@@ -276,4 +276,194 @@ describe('offline queue & bootstrap rules (Item 4)', () => {
     expect(outboxDeleted).toBe(false);
     expect(store.has('m_keep')).toBe(true);
   });
+
+  it('retries rejected entries back to pending with the same clientMutationId and syncs them', async () => {
+    const mod = await import('../src/client/lib/outboxRules');
+    const retryFn = (mod as Record<string, unknown>).retryRejectedEntry as
+      | ((e: OutboxEntry) => OutboxEntry)
+      | undefined;
+    expect(typeof retryFn).toBe('function');
+
+    const rejected = makeEntry({
+      clientMutationId: 'same-uuid-123',
+      userId: 'usr_sup_1',
+      status: 'rejected',
+      rejectionScope: 'receipt',
+      entrySavedOnServer: true,
+      serverTransactionId: 'txn_999',
+      lastError: 'Image too large',
+    });
+
+    const retried = retryFn!(rejected);
+    expect(retried.clientMutationId).toBe('same-uuid-123');
+    expect(retried.status).toBe('pending');
+    expect(retried.rejectionScope).toBeUndefined();
+    expect(retried.lastError).toBeUndefined();
+    expect(retried.entrySavedOnServer).toBe(true);
+    expect(retried.serverTransactionId).toBe('txn_999');
+
+    const store = new Map<string, OutboxEntry>([[retried.clientMutationId, retried]]);
+    const submittedIds: string[] = [];
+    const flushRes = await executeOutboxFlush('usr_sup_1', {
+      list: async () => Array.from(store.values()),
+      put: async (e) => {
+        store.set(e.clientMutationId, e);
+      },
+      remove: async (id) => {
+        store.delete(id);
+      },
+      submit: async (e) => {
+        submittedIds.push(e.clientMutationId);
+        return { transactionId: 'txn_999' };
+      },
+    });
+    expect(submittedIds).toEqual(['same-uuid-123']);
+    expect(flushRes.synced).toBe(1);
+    expect(store.size).toBe(0);
+  });
+
+  it('tracks pending logout when server unreachable, blocks session restore on reload/reconnect, and clears on server logout or new login', async () => {
+    const mod = await import('../src/client/lib/outboxRules');
+    const logoutWithServer = (mod as Record<string, unknown>).logoutWithServer as
+      | ((deps: {
+          setPendingLogout: (v: boolean) => void;
+          clearBootstrapCache: () => void;
+          callServerLogout: () => Promise<void>;
+        }) => Promise<{ pendingLogout: boolean }>)
+      | undefined;
+    const resolveStartupAction = (mod as Record<string, unknown>).resolveStartupAction as
+      | (<T>(deps: {
+          isPendingLogout: () => boolean;
+          setPendingLogout: (v: boolean) => void;
+          clearBootstrapCache: () => void;
+          callServerLogout: () => Promise<void>;
+          loadFromServer: () => Promise<T>;
+          loadCache: () => T | null;
+        }) => Promise<{ action: string }>)
+      | undefined;
+    const handleReconnectWithPendingLogout = (mod as Record<string, unknown>).handleReconnectWithPendingLogout as
+      | ((deps: {
+          isPendingLogout: () => boolean;
+          setPendingLogout: (v: boolean) => void;
+          callServerLogout: () => Promise<void>;
+          syncUser: () => Promise<void>;
+        }) => Promise<{ completedPendingLogout: boolean }>)
+      | undefined;
+
+    expect(typeof logoutWithServer).toBe('function');
+    expect(typeof resolveStartupAction).toBe('function');
+    expect(typeof handleReconnectWithPendingLogout).toBe('function');
+
+    let pendingLogout = false;
+    let cached: { user: { id: string } } | null = { user: { id: 'usr_sup_1' } };
+
+    // 1. Logout fails with network error -> pendingLogout remains true & cache cleared
+    const resOfflineLogout = await logoutWithServer!({
+      setPendingLogout: (v) => {
+        pendingLogout = v;
+      },
+      clearBootstrapCache: () => {
+        cached = null;
+      },
+      callServerLogout: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+    });
+    expect(resOfflineLogout.pendingLogout).toBe(true);
+    expect(pendingLogout).toBe(true);
+    expect(cached).toBeNull();
+
+    // 2. Reload while still offline -> does NOT restore cached session even if cache reappeared
+    let serverBootLoaded = false;
+    const staleCache = { user: { id: 'usr_sup_1' } };
+    const reloadOffline = await resolveStartupAction!({
+      isPendingLogout: () => pendingLogout,
+      setPendingLogout: (v) => {
+        pendingLogout = v;
+      },
+      clearBootstrapCache: () => {},
+      callServerLogout: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      loadFromServer: async () => {
+        serverBootLoaded = true;
+        return staleCache;
+      },
+      loadCache: () => staleCache,
+    });
+    expect(reloadOffline.action).toBe('show-login');
+    expect(serverBootLoaded).toBe(false);
+    expect(pendingLogout).toBe(true);
+
+    // 3. Reconnect while pendingLogout = true -> completes server logout FIRST and does NOT sync
+    let synced = false;
+    let serverLogoutCalled = 0;
+    const reconnectRes = await handleReconnectWithPendingLogout!({
+      isPendingLogout: () => pendingLogout,
+      setPendingLogout: (v) => {
+        pendingLogout = v;
+      },
+      callServerLogout: async () => {
+        serverLogoutCalled += 1;
+      },
+      syncUser: async () => {
+        synced = true;
+      },
+    });
+    expect(serverLogoutCalled).toBe(1);
+    expect(reconnectRes.completedPendingLogout).toBe(true);
+    expect(pendingLogout).toBe(false);
+    expect(synced).toBe(false);
+
+    // 4. Reload when pendingLogout = true and server reachable -> completes logout without restoring session
+    pendingLogout = true;
+    serverBootLoaded = false;
+    const reloadReachable = await resolveStartupAction!({
+      isPendingLogout: () => pendingLogout,
+      setPendingLogout: (v) => {
+        pendingLogout = v;
+      },
+      clearBootstrapCache: () => {},
+      callServerLogout: async () => {
+        serverLogoutCalled += 1;
+      },
+      loadFromServer: async () => {
+        serverBootLoaded = true;
+        return staleCache;
+      },
+      loadCache: () => staleCache,
+    });
+    expect(reloadReachable.action).toBe('show-login');
+    expect(serverLogoutCalled).toBe(2);
+    expect(serverBootLoaded).toBe(false);
+    expect(pendingLogout).toBe(false);
+  });
+
+  it('keeps entry pending (not rejected) when server rejects due to mismatched userId', async () => {
+    const mismatchErr = Object.assign(new ApiError('Entry owner does not match signed-in user', 409), {
+      code: 'USER_MISMATCH',
+    });
+
+    const classified = classifyOutboxError(mismatchErr);
+    expect(classified.disposition).toBe('pending');
+
+    const entry = makeEntry({ clientMutationId: 'm_mismatch', userId: 'usr_sup_1' });
+    const store = new Map<string, OutboxEntry>([[entry.clientMutationId, entry]]);
+
+    const res = await executeOutboxFlush('usr_sup_1', {
+      list: async () => Array.from(store.values()),
+      put: async (e) => {
+        store.set(e.clientMutationId, e);
+      },
+      remove: async (id) => {
+        store.delete(id);
+      },
+      submit: async () => {
+        throw mismatchErr;
+      },
+    });
+
+    expect(res.rejected).toBe(0);
+    expect(store.get('m_mismatch')?.status).toBe('pending');
+  });
 });

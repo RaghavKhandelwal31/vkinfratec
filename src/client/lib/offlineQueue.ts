@@ -5,6 +5,7 @@ import {
   executeOutboxFlush,
   type FlushResult,
   type OutboxEntry,
+  retryRejectedEntry,
   SubmissionStageError,
 } from './outboxRules';
 
@@ -13,9 +14,13 @@ export {
   assignEntryToUser,
   classifyOutboxError,
   getDiscardConfirmMessage,
+  handleReconnectWithPendingLogout,
+  logoutWithServer,
   partitionOutboxForUser,
   performLogoutCleanup,
   resolveBootstrapOutcome,
+  resolveStartupAction,
+  retryRejectedEntry,
   SignedOutError,
   SubmissionStageError,
   type ErrorDisposition,
@@ -28,6 +33,7 @@ export {
 const DB_NAME = 'vk-ledger-offline';
 const STORE_OUTBOX = 'outbox';
 const BOOTSTRAP_CACHE_KEY = 'vk_bootstrap_cache_v1';
+const PENDING_LOGOUT_KEY = 'vk_pending_logout_v1';
 
 function openOfflineDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -89,6 +95,19 @@ export async function claimLegacyOutboxEntry(
   return true;
 }
 
+export async function retryOutboxEntry(
+  clientMutationId: string,
+  userId: string
+): Promise<boolean> {
+  const items = await listOutbox();
+  const found = items.find(
+    (item) => item.clientMutationId === clientMutationId && item.userId === userId && item.status === 'rejected'
+  );
+  if (!found) return false;
+  await enqueueOutbox(retryRejectedEntry(found));
+  return true;
+}
+
 export function saveBootstrapCache(data: BootstrapPayload): void {
   try {
     localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(data));
@@ -98,6 +117,7 @@ export function saveBootstrapCache(data: BootstrapPayload): void {
 }
 
 export function loadBootstrapCache(): BootstrapPayload | null {
+  if (isPendingLogout()) return null;
   try {
     const raw = localStorage.getItem(BOOTSTRAP_CACHE_KEY);
     return raw ? (JSON.parse(raw) as BootstrapPayload) : null;
@@ -114,16 +134,41 @@ export function clearBootstrapCache(): void {
   }
 }
 
+export function isPendingLogout(): boolean {
+  try {
+    return localStorage.getItem(PENDING_LOGOUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setPendingLogout(pending: boolean): void {
+  try {
+    if (pending) {
+      localStorage.setItem(PENDING_LOGOUT_KEY, '1');
+    } else {
+      localStorage.removeItem(PENDING_LOGOUT_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
 /**
- * Uploads one transaction (step 1: JSON with idempotency key, step 2: receipt photo).
- * Distinguishes step-2 photo failures so the UI knows the ledger entry itself is already saved.
+ * Uploads one transaction (step 1: JSON with idempotency key, step 2: receipt photo),
+ * always sending the entry owner's userId so mismatched sessions are refused cleanly.
  */
 export async function submitTransactionToServer(
   entry: OutboxEntry
 ): Promise<{ transactionId: string }> {
+  const bodyPayload = {
+    ...entry.payload,
+    ...(entry.userId ? { entryUserId: entry.userId } : {}),
+  };
+
   const res = await apiJson<{ transaction: { id: string } }>('/api/ledger/transactions', {
     method: 'POST',
-    body: JSON.stringify(entry.payload),
+    body: JSON.stringify(bodyPayload),
   });
 
   if (entry.receiptBlob) {
@@ -134,6 +179,7 @@ export async function submitTransactionToServer(
         credentials: 'include',
         headers: {
           'Content-Type': entry.receiptContentType || 'image/jpeg',
+          ...(entry.userId ? { 'X-Entry-User-Id': entry.userId } : {}),
         },
         body: entry.receiptBlob,
       });
@@ -144,9 +190,10 @@ export async function submitTransactionToServer(
       });
     }
     if (!uploadRes.ok) {
-      const errData = (await uploadRes.json().catch(() => ({}))) as { error?: string };
+      const errData = (await uploadRes.json().catch(() => ({}))) as { error?: string; code?: string };
       throw new SubmissionStageError(errData.error ?? 'Receipt upload failed', {
         status: uploadRes.status,
+        code: errData.code,
         entrySavedOnServer: true,
         serverTransactionId: res.transaction.id,
       });

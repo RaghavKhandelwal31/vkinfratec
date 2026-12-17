@@ -22,13 +22,18 @@ import {
   claimLegacyOutboxEntry,
   clearBootstrapCache,
   flushOutbox,
+  handleReconnectWithPendingLogout,
+  isPendingLogout,
   listOutbox,
   loadBootstrapCache,
+  logoutWithServer,
   partitionOutboxForUser,
   performLogoutCleanup,
   removeOutbox,
-  resolveBootstrapOutcome,
+  resolveStartupAction,
+  retryOutboxEntry,
   saveBootstrapCache,
+  setPendingLogout,
   SignedOutError,
   type OutboxEntry,
 } from './lib/offlineQueue';
@@ -175,29 +180,40 @@ export function App() {
   const loadBootstrap = useCallback(
     async (skipSessionCheck = false) => {
       try {
-        if (!skipSessionCheck) {
-          const sess = await apiJson<{ user: ApiUser | null }>('/api/auth/session', {
-            signal:
-              typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
-                ? AbortSignal.timeout(5_000)
-                : undefined,
-          });
-          if (!sess.user) {
-            throw new SignedOutError();
+        const outcome = await resolveStartupAction<BootstrapPayload>({
+          isPendingLogout,
+          setPendingLogout,
+          clearBootstrapCache,
+          callServerLogout: () => apiJson('/api/auth/logout', { method: 'POST' }),
+          loadFromServer: async () => {
+            if (!skipSessionCheck) {
+              const sess = await apiJson<{ user: ApiUser | null }>('/api/auth/session', {
+                signal:
+                  typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+                    ? AbortSignal.timeout(5_000)
+                    : undefined,
+              });
+              if (!sess.user) {
+                throw new SignedOutError();
+              }
+            }
+            return await apiJson<BootstrapPayload>('/api/ledger/bootstrap');
+          },
+          loadCache: loadBootstrapCache,
+        });
+
+        if (outcome.action === 'authenticated') {
+          setServerReachable(true);
+          setBootstrap(outcome.bootstrap);
+          saveBootstrapCache(outcome.bootstrap);
+          if (outcome.bootstrap.user.role === 'owner') {
+            setActiveTab((prev) => (prev === 'entry' ? 'audit' : prev));
           }
+          // App start (and fresh login) syncs pending entries for this user
+          void runSync(outcome.bootstrap.user.id);
+          return outcome.bootstrap;
         }
-        const data = await apiJson<BootstrapPayload>('/api/ledger/bootstrap');
-        setServerReachable(true);
-        setBootstrap(data);
-        saveBootstrapCache(data);
-        if (data.user.role === 'owner') {
-          setActiveTab((prev) => (prev === 'entry' ? 'audit' : prev));
-        }
-        // App start (and fresh login) syncs pending entries for this user
-        void runSync(data.user.id);
-        return data;
-      } catch (err) {
-        const outcome = resolveBootstrapOutcome(err, loadBootstrapCache());
+
         if (outcome.action === 'use-cache') {
           setServerReachable(false);
           setBootstrap(outcome.bootstrap);
@@ -206,6 +222,7 @@ export function App() {
           }
           return outcome.bootstrap;
         }
+
         if (outcome.clearCache) {
           clearBootstrapCache();
         }
@@ -257,7 +274,12 @@ export function App() {
   useEffect(() => {
     const onOnline = () => {
       setOnline(true);
-      void runSync();
+      void handleReconnectWithPendingLogout({
+        isPendingLogout,
+        setPendingLogout,
+        callServerLogout: () => apiJson('/api/auth/logout', { method: 'POST' }),
+        syncUser: () => runSync(),
+      });
     };
     const onOffline = () => setOnline(false);
     window.addEventListener('online', onOnline);
@@ -269,6 +291,7 @@ export function App() {
   }, [runSync]);
 
   const handleLoginSuccess = async (_user: ApiUser) => {
+    setPendingLogout(false);
     const data = await loadBootstrap(true);
     if (data) {
       setActiveTab(data.user.role === 'owner' ? 'audit' : 'entry');
@@ -277,15 +300,21 @@ export function App() {
   };
 
   const handleLogout = async () => {
-    try {
-      await apiJson('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // Ignore offline logout error
-    }
-    performLogoutCleanup({ clearBootstrapCache });
     setBootstrap(null);
     setLedgerData(null);
     setAdminOverview(null);
+    await logoutWithServer({
+      setPendingLogout,
+      clearBootstrapCache,
+      callServerLogout: () => apiJson('/api/auth/logout', { method: 'POST' }),
+    });
+  };
+
+  const handleRetryRejected = async (clientMutationId: string) => {
+    if (!bootstrap?.user) return;
+    await retryOutboxEntry(clientMutationId, bootstrap.user.id);
+    await refreshOutbox();
+    await runSync(bootstrap.user.id);
   };
 
   const handleClaimLegacy = async (clientMutationId: string) => {
@@ -492,6 +521,7 @@ export function App() {
               outbox={visibleOutbox}
               syncing={syncing}
               onSyncNow={() => void runSync(bootstrap.user.id)}
+              onRetryRejected={(id) => void handleRetryRejected(id)}
               onClaimLegacy={(id) => void handleClaimLegacy(id)}
               onDiscardOutbox={(id) => void handleDiscardOutbox(id)}
               data={ledgerData}
@@ -517,6 +547,7 @@ export function App() {
                   sites={bootstrap.sites}
                   heads={bootstrap.heads}
                   onSyncNow={() => void runSync(bootstrap.user.id)}
+                  onRetryRejected={(id) => void handleRetryRejected(id)}
                   onClaimLegacy={(id) => void handleClaimLegacy(id)}
                   onDiscard={(id) => void handleDiscardOutbox(id)}
                 />

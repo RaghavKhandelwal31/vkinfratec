@@ -26,6 +26,7 @@ interface SupervisorHistoryProps {
   outbox: OutboxEntry[];
   syncing: boolean;
   onSyncNow: () => void;
+  onRetryRejected: (clientMutationId: string) => void;
   onClaimLegacy: (clientMutationId: string) => void;
   onDiscardOutbox: (clientMutationId: string) => void;
   data: TransactionsResponse | null;
@@ -43,6 +44,7 @@ export function SupervisorHistory({
   outbox,
   syncing,
   onSyncNow,
+  onRetryRejected,
   onClaimLegacy,
   onDiscardOutbox,
   data,
@@ -92,6 +94,7 @@ export function SupervisorHistory({
         sites={sites}
         heads={heads}
         onSyncNow={onSyncNow}
+        onRetryRejected={onRetryRejected}
         onClaimLegacy={onClaimLegacy}
         onDiscard={onDiscardOutbox}
       />

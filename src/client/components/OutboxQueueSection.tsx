@@ -17,6 +17,7 @@ interface OutboxQueueSectionProps {
   sites: SiteItem[];
   heads: HeadItem[];
   onSyncNow: () => void;
+  onRetryRejected: (clientMutationId: string) => void;
   onClaimLegacy: (clientMutationId: string) => void;
   onDiscard: (clientMutationId: string) => void;
 }
@@ -30,6 +31,7 @@ export function OutboxQueueSection({
   sites,
   heads,
   onSyncNow,
+  onRetryRejected,
   onClaimLegacy,
   onDiscard,
 }: OutboxQueueSectionProps) {
@@ -155,7 +157,16 @@ export function OutboxQueueSection({
                     {photoOnly ? t.rejectedPhotoOnlyNote : t.rejectedEntryNotSaved}
                     {item.lastError ? `: ${item.lastError}` : ''}
                   </div>
-                  <div className="flex justify-end">
+                  <div className="flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={() => onRetryRejected(item.clientMutationId)}
+                      className="min-h-9 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                      <span>{t.tryAgain}</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleDiscardClick(item)}
