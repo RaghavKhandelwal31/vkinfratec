@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Banknote,
   Calculator,
   ClipboardCheck,
   ClipboardList,
@@ -19,12 +20,16 @@ import {
   apiJson,
   type AdminCashCountsResponse,
   type AdminOverview,
+  type AdminSalaryPaymentsResponse,
   type ApiUser,
   type BootstrapPayload,
   type CashCountStatusResponse,
   type CashHandoverItem,
   type CorrectionRequestItem,
+  type CourierSalaryJobItem,
   type DailySummaryResponse,
+  type PayeeMySalaryResponse,
+  type SalaryPayeeItem,
   type TransactionItem,
   type TransactionsResponse,
 } from './lib/api';
@@ -59,8 +64,21 @@ import { HandoversPanel } from './components/HandoversPanel';
 import { CashCountPanel } from './components/CashCountPanel';
 import { DailyReviewPanel } from './components/DailyReviewPanel';
 import { DailySummaryPanel, type SummaryTargetScreen } from './components/DailySummaryPanel';
+import { SalaryOwnerPanel } from './components/SalaryOwnerPanel';
+import { CourierSalaryCard } from './components/CourierSalaryCard';
+import { PayeeSalaryPanel } from './components/PayeeSalaryPanel';
 
-type ActiveTab = 'summary' | 'entry' | 'history' | 'handovers' | 'counts' | 'review' | 'audit' | 'admin';
+type ActiveTab =
+  | 'summary'
+  | 'entry'
+  | 'history'
+  | 'handovers'
+  | 'counts'
+  | 'review'
+  | 'audit'
+  | 'salary'
+  | 'my-salary'
+  | 'admin';
 
 export function App() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -93,6 +111,10 @@ export function App() {
   const [reviewLoading, setReviewLoading] = useState(false);
   const [dailySummary, setDailySummary] = useState<DailySummaryResponse | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
+  const [salaryPayees, setSalaryPayees] = useState<SalaryPayeeItem[]>([]);
+  const [adminSalaryData, setAdminSalaryData] = useState<AdminSalaryPaymentsResponse | null>(null);
+  const [courierJobs, setCourierJobs] = useState<CourierSalaryJobItem[]>([]);
+  const [mySalaryData, setMySalaryData] = useState<PayeeMySalaryResponse | null>(null);
   const [filters, setFilters] = useState<FilterState>({
     siteId: '',
     supervisorId: '',
@@ -179,6 +201,34 @@ export function App() {
       // Ignore offline/transient fetch errors
     } finally {
       setSummaryLoading(false);
+    }
+  }, []);
+
+  const loadAdminSalary = useCallback(async () => {
+    if (!navigator.onLine) return;
+    try {
+      const [payeesRes, paymentsRes] = await Promise.all([
+        apiJson<{ payees: SalaryPayeeItem[] }>('/api/salary/payees'),
+        apiJson<AdminSalaryPaymentsResponse>('/api/salary/payments'),
+      ]);
+      setSalaryPayees(payeesRes.payees);
+      setAdminSalaryData(paymentsRes);
+    } catch {
+      // Ignore offline/transient fetch errors
+    }
+  }, []);
+
+  const loadSupervisorSalary = useCallback(async () => {
+    if (!navigator.onLine) return;
+    try {
+      const [jobsRes, myRes] = await Promise.all([
+        apiJson<{ jobs: CourierSalaryJobItem[] }>('/api/salary/courier-jobs'),
+        apiJson<PayeeMySalaryResponse>('/api/salary/my-payments'),
+      ]);
+      setCourierJobs(jobsRes.jobs);
+      setMySalaryData(myRes);
+    } catch {
+      // Ignore offline/transient fetch errors
     }
   }, []);
 
@@ -357,8 +407,11 @@ export function App() {
       void loadAdminOverview();
       void loadDailyReviews();
       void loadDailySummary();
+      void loadAdminSalary();
+    } else if (bootstrap?.user.role === 'supervisor') {
+      void loadSupervisorSalary();
     }
-  }, [bootstrap?.user.role, loadAdminOverview, loadDailyReviews, loadDailySummary]);
+  }, [bootstrap?.user.role, loadAdminOverview, loadDailyReviews, loadDailySummary, loadAdminSalary, loadSupervisorSalary]);
 
   useEffect(() => {
     const resumeRefresh = createResumeRefreshController(async () => {
@@ -370,6 +423,7 @@ export function App() {
           loadCashCounts(refreshed.user.role),
           loadHandovers(),
           loadTransactions(filtersRef.current),
+          refreshed.user.role === 'owner' ? loadAdminSalary() : loadSupervisorSalary(),
         ]);
       }
     });
@@ -404,7 +458,7 @@ export function App() {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', onFocus);
     };
-  }, [loadBootstrap, runSync, loadCashCounts, loadHandovers, loadTransactions]);
+  }, [loadBootstrap, runSync, loadCashCounts, loadHandovers, loadTransactions, loadAdminSalary, loadSupervisorSalary]);
 
   const handleLoginSuccess = async (_user: ApiUser) => {
     setPendingLogout(false);
@@ -425,6 +479,10 @@ export function App() {
     setAdminCashCounts(null);
     setReviewEntries([]);
     setDailySummary(null);
+    setSalaryPayees([]);
+    setAdminSalaryData(null);
+    setCourierJobs([]);
+    setMySalaryData(null);
     await logoutWithServer({
       setPendingLogout,
       clearBootstrapCache,
@@ -496,9 +554,15 @@ export function App() {
   ];
   const countBadge = isOwner
     ? (adminCashCounts?.supervisors.filter((s) => s.isOverdue || (s.lastCount && s.lastCount.differencePaise !== 0) || Boolean(s.pendingSurpriseRequest)).length ?? 0)
-    : supCountStatus?.pendingSurpriseRequest || supCountStatus?.isOverdue
+    : supCountStatus?.pendingSurpriseRequest || supCountStatus?.isOverdue || supCountStatus?.hasPendingSalaryConfirmation
       ? 1
       : 0;
+  const salaryPendingBadge = dailySummary
+    ? (dailySummary.pending.salaryAwaitingCourierCount ?? 0) +
+      (dailySummary.pending.salaryOverdueDepositCount ?? 0) +
+      (dailySummary.pending.salaryMismatchCount ?? 0) +
+      (dailySummary.pending.salaryAwaitingPayeeCount ?? 0)
+    : 0;
   const supervisorsForFilter = adminOverview
     ? adminOverview.users
         .filter((u) => u.role === 'supervisor' || u.role === 'owner')
@@ -680,6 +744,41 @@ export function App() {
           {isOwner ? (
             <button
               type="button"
+              onClick={() => setActiveTab('salary')}
+              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                activeTab === 'salary'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              <Banknote className="w-4 h-4" />
+              {t.tabSalary}
+              {salaryPendingBadge > 0 ? (
+                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">
+                  {salaryPendingBadge}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
+
+          {!isOwner && mySalaryData?.payee ? (
+            <button
+              type="button"
+              onClick={() => setActiveTab('my-salary')}
+              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                activeTab === 'my-salary'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              <Banknote className="w-4 h-4" />
+              {t.tabMySalary}
+            </button>
+          ) : null}
+
+          {isOwner ? (
+            <button
+              type="button"
               onClick={() => setActiveTab('admin')}
               className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                 activeTab === 'admin'
@@ -723,6 +822,18 @@ export function App() {
       ) : null}
 
       <main className={`mx-auto px-3 sm:px-5 pt-4 ${isOwner && activeTab !== 'entry' ? 'max-w-5xl' : 'max-w-xl'}`}>
+        {!isOwner ? (
+          <CourierSalaryCard
+            lang={lang}
+            t={t}
+            jobs={courierJobs}
+            onChanged={() => {
+              void loadSupervisorSalary();
+              void loadCashCounts('supervisor');
+            }}
+          />
+        ) : null}
+
         <div className={activeTab === 'entry' ? '' : 'hidden'}>
           <SupervisorEntry
             lang={lang}
@@ -786,6 +897,7 @@ export function App() {
               void loadCorrectionRequests();
               void loadHandovers();
               void loadCashCounts('owner');
+              void loadAdminSalary();
             }}
             onNavigate={handleSummaryNavigate}
           />
@@ -884,6 +996,39 @@ export function App() {
               void loadTransactions(filters);
               if (isOwner) void loadDailySummary();
             }}
+          />
+        ) : null}
+
+        {isOwner && activeTab === 'salary' ? (
+          <SalaryOwnerPanel
+            lang={lang}
+            t={t}
+            payees={salaryPayees}
+            data={adminSalaryData}
+            sites={adminOverview?.sites ?? bootstrap.sites}
+            supervisors={
+              adminOverview
+                ? adminOverview.users.filter((u) => u.role === 'supervisor')
+                : []
+            }
+            allUsers={adminOverview ? adminOverview.users : []}
+            onChanged={() => {
+              void loadAdminSalary();
+              void loadCashCounts('owner');
+              void loadDailySummary();
+              void loadAdminOverview();
+            }}
+            onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
+          />
+        ) : null}
+
+        {!isOwner && activeTab === 'my-salary' && mySalaryData?.payee ? (
+          <PayeeSalaryPanel
+            lang={lang}
+            t={t}
+            data={mySalaryData}
+            onRefresh={() => void loadSupervisorSalary()}
+            onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
           />
         ) : null}
 

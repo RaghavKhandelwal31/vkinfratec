@@ -186,6 +186,9 @@ export interface CashCountStatusResponse {
   hasAcceptedBaseline: boolean;
   pendingSurpriseRequest: SurpriseCountRequestItem | null;
   hasPendingHandover?: boolean;
+  hasPendingSalaryConfirmation?: boolean;
+  heldSalaryCashPaise?: number;
+  siteExpectedCashPaise?: number;
   isOverdue: boolean;
   voidedWeeklyRecount?: boolean;
   balanceHidden: boolean;
@@ -200,6 +203,8 @@ export interface AdminCashCountsResponse {
     phone: string;
     isActive: boolean;
     expectedCashPaise: number;
+    siteExpectedCashPaise?: number;
+    heldSalaryCashPaise?: number;
     lastCount: CashCountItem | null;
     firstCountId: string | null;
     hasAcceptedBaseline: boolean;
@@ -221,6 +226,8 @@ export interface DailySummaryResponse {
     todayCashReceivedPaise: number;
     todayCashSpentPaise: number;
     expectedCashInHandPaise: number;
+    siteExpectedCashInHandPaise?: number;
+    heldSalaryCashPaise?: number;
     lastCountDifferencePaise: number | null;
     isOverdue: boolean;
     hasPendingSurprise: boolean;
@@ -235,7 +242,128 @@ export interface DailySummaryResponse {
     cashCountDifferencesCount: number;
     overdueCountsCount: number;
     pendingSurpriseCountsCount: number;
+    salaryAwaitingCourierCount?: number;
+    salaryOverdueDepositCount?: number;
+    salaryMismatchCount?: number;
+    salaryAwaitingPayeeCount?: number;
   };
+}
+
+export interface SalaryPayeeItem {
+  id: string;
+  name: string;
+  linkedUserId: string | null;
+  linkedUserName: string | null;
+  note: string;
+  isActive: boolean;
+  advanceBalancePaise?: number;
+  totalSalaryPaidPaise?: number;
+  createdAt: number;
+}
+
+export interface SalaryMonthlyRow {
+  payeeId: string;
+  payeeName: string;
+  month: string;
+  salaryPaidPaise: number;
+  advancesPaise: number;
+  recoveriesPaise: number;
+  runningAdvanceBalancePaise: number;
+}
+
+export interface SalaryPaymentItem {
+  id: string;
+  payeeId: string;
+  payeeName: string;
+  payeeHasAccount: boolean;
+  month: string;
+  kind: 'salary' | 'advance' | 'recovery';
+  method: 'direct_bank' | 'cash_courier' | 'recovery';
+  amountPaise: number;
+  paymentDate: string;
+  note: string;
+  siteId: string | null;
+  siteName: string | null;
+  siteCode: string | null;
+  proofPhotoKey: string | null;
+  courierSupervisorId: string | null;
+  courierName: string | null;
+  courierConfirmedAt: number | null;
+  courierDepositedAt: number | null;
+  depositedAmountPaise: number | null;
+  depositSlipKey: string | null;
+  depositMismatchFlag: boolean;
+  mismatchResolvedAt: number | null;
+  payeeConfirmedAt: number | null;
+  payeeConfirmedBy: string | null;
+  cancelledAt: number | null;
+  cancelReason: string | null;
+  createdAt: number;
+}
+
+export interface AdminSalaryPaymentsResponse {
+  payments: SalaryPaymentItem[];
+  monthlySummary: SalaryMonthlyRow[];
+  advanceBalances: Array<{
+    payeeId: string;
+    payeeName: string;
+    isActive: boolean;
+    totalSalaryPaidPaise: number;
+    totalAdvancesPaise: number;
+    totalRecoveriesPaise: number;
+    currentAdvanceBalancePaise: number;
+  }>;
+}
+
+export interface CourierSalaryJobItem {
+  id: string;
+  payeeName: string;
+  amountPaise: number;
+  paymentDate: string;
+  courierConfirmedAt: number | null;
+  courierDepositedAt: number | null;
+  depositedAmountPaise: number | null;
+  depositMismatchFlag: boolean;
+  hasDepositSlip: boolean;
+  cancelledAt: number | null;
+  cancelReason: string | null;
+}
+
+export interface PayeeMySalaryResponse {
+  payee: {
+    id: string;
+    name: string;
+    note: string;
+    isActive: boolean;
+  } | null;
+  payments: Array<{
+    id: string;
+    month: string;
+    kind: 'salary' | 'advance' | 'recovery';
+    method: 'direct_bank' | 'cash_courier' | 'recovery';
+    amountPaise: number;
+    paymentDate: string;
+    note: string;
+    siteName: string | null;
+    hasProofPhoto: boolean;
+    hasDepositSlip: boolean;
+    courierName: string | null;
+    courierConfirmedAt: number | null;
+    courierDepositedAt: number | null;
+    depositedAmountPaise: number | null;
+    depositMismatchFlag?: boolean;
+    payeeConfirmedAt: number | null;
+    cancelledAt: number | null;
+    cancelReason: string | null;
+  }>;
+  monthlySummary: Array<{
+    month: string;
+    salaryPaidPaise: number;
+    advancesPaise: number;
+    recoveriesPaise: number;
+    runningAdvanceBalancePaise: number;
+  }>;
+  currentAdvanceBalancePaise: number;
 }
 
 export interface TransactionsResponse {

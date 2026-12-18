@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Banknote,
   Calculator,
   ClipboardCheck,
   FileEdit,
@@ -16,6 +17,7 @@ export type SummaryTargetScreen =
   | { tab: 'review' }
   | { tab: 'handovers' }
   | { tab: 'counts' }
+  | { tab: 'salary' }
   | { tab: 'audit'; supervisorId?: string; onlyUnverified?: boolean };
 
 interface DailySummaryPanelProps {
@@ -105,6 +107,42 @@ export function DailySummaryPanel({
       urgent: countIssuesTotal > 0,
       Icon: Calculator,
       target: { tab: 'counts' },
+    },
+    {
+      key: 'salary-courier',
+      label: t.pendingSalaryAwaitingCourier,
+      sublabel: lang === 'hi' ? 'कोरियर ने पैसा लिया या नहीं' : 'Courier receipt confirmation',
+      count: pending?.salaryAwaitingCourierCount ?? 0,
+      urgent: (pending?.salaryAwaitingCourierCount ?? 0) > 0,
+      Icon: Banknote,
+      target: { tab: 'salary' },
+    },
+    {
+      key: 'salary-overdue',
+      label: t.pendingSalaryOverdueDeposit,
+      sublabel: lang === 'hi' ? '2 दिन से अधिक बिना जमा' : 'Deposit slip pending 2+ days',
+      count: pending?.salaryOverdueDepositCount ?? 0,
+      urgent: (pending?.salaryOverdueDepositCount ?? 0) > 0,
+      Icon: Banknote,
+      target: { tab: 'salary' },
+    },
+    {
+      key: 'salary-mismatch',
+      label: t.pendingSalaryMismatch,
+      sublabel: lang === 'hi' ? 'जमा राशि और दी गई राशि अलग' : 'Deposited amount differs',
+      count: pending?.salaryMismatchCount ?? 0,
+      urgent: (pending?.salaryMismatchCount ?? 0) > 0,
+      Icon: AlertTriangle,
+      target: { tab: 'salary' },
+    },
+    {
+      key: 'salary-payee',
+      label: t.pendingSalaryAwaitingPayee,
+      sublabel: lang === 'hi' ? 'पाने वाले की पुष्टि बाकी' : 'Payee receipt pending',
+      count: pending?.salaryAwaitingPayeeCount ?? 0,
+      urgent: false,
+      Icon: Banknote,
+      target: { tab: 'salary' },
     },
   ];
 
@@ -198,8 +236,16 @@ export function DailySummaryPanel({
                       </span>
                     ) : null}
                   </div>
-                  <div className="font-mono-num font-extrabold text-sm text-[#1E293B]">
-                    {t.expectedCashInHand}: {formatINR(s.expectedCashInHandPaise)}
+                  <div className="text-right">
+                    <div className="font-mono-num font-extrabold text-sm text-[#1E293B]">
+                      {t.expectedCashInHand}: {formatINR(s.expectedCashInHandPaise)}
+                    </div>
+                    {(s.heldSalaryCashPaise ?? 0) > 0 ? (
+                      <div className="text-[11px] font-bold text-amber-800 font-mono-num">
+                        {t.salarySiteExpectedLine}: {formatINR(s.siteExpectedCashInHandPaise ?? 0)} +{' '}
+                        {t.salaryHeldCashLine}: {formatINR(s.heldSalaryCashPaise ?? 0)}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2 text-xs">

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { amountToWords, formatINR, paiseToRupeesInput, rupeesToPaise, todayIST } from '../src/shared/money';
 import { CreateTransactionSchema, LoginSchema, PhoneSchema } from '../src/shared/schemas';
+import {
+  formatPayMonth,
+  getWaitingCourierJobs,
+  isSalaryJobOverdueDeposit,
+} from '../src/client/lib/salaryView';
 
 describe('money helpers', () => {
   it('parses integer and decimal rupees to integer paise', () => {
@@ -67,5 +72,24 @@ describe('zod schemas', () => {
       details: 'CG07AB1234',
     });
     expect(parsed.success).toBe(true);
+  });
+});
+
+describe('salary view helpers', () => {
+  it('filters waiting courier jobs strictly to unconfirmed or undeposited active jobs and flags 2-day overdue deposits', () => {
+    const now = Date.UTC(2026, 11, 20, 12, 0, 0);
+    const twoDaysAgo = now - 2 * 24 * 60 * 60 * 1000 - 1_000;
+    const jobs = [
+      { id: '1', courierConfirmedAt: null, courierDepositedAt: null, cancelledAt: null },
+      { id: '2', courierConfirmedAt: twoDaysAgo, courierDepositedAt: null, cancelledAt: null },
+      { id: '3', courierConfirmedAt: twoDaysAgo, courierDepositedAt: now - 1000, cancelledAt: null },
+      { id: '4', courierConfirmedAt: null, courierDepositedAt: null, cancelledAt: now - 500 },
+    ];
+    expect(getWaitingCourierJobs(jobs).map((j) => j.id)).toEqual(['1', '2']);
+    expect(isSalaryJobOverdueDeposit(jobs[0]!, now)).toBe(false);
+    expect(isSalaryJobOverdueDeposit(jobs[1]!, now)).toBe(true);
+    expect(isSalaryJobOverdueDeposit(jobs[2]!, now)).toBe(false);
+    expect(formatPayMonth('2026-12', 'en')).toBe('Dec 2026');
+    expect(formatPayMonth('2026-12', 'hi')).toBe('दिसंबर 2026');
   });
 });

@@ -59,6 +59,10 @@ export function CashCountPanel({
       setError(t.countPendingHandoverBlock);
       return;
     }
+    if (supStatus?.hasPendingSalaryConfirmation) {
+      setError(t.countPendingSalaryBlock);
+      return;
+    }
     const normalized = cashInput.replace(/,/g, '').trim();
     const paise = normalized === '0' || normalized === '0.00' ? 0 : rupeesToPaise(normalized);
     if (paise === null) {
@@ -208,6 +212,26 @@ export function CashCountPanel({
             </div>
           ) : null}
 
+          {supStatus?.hasPendingSalaryConfirmation ? (
+            <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-sm font-bold flex items-center gap-2">
+              <Lock className="w-5 h-5 shrink-0" />
+              <span>{t.countPendingSalaryBlock}</span>
+            </div>
+          ) : null}
+
+          {!supStatus?.balanceHidden && (supStatus?.heldSalaryCashPaise ?? 0) > 0 ? (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 font-bold flex flex-wrap justify-between gap-2">
+              <span>
+                {t.salarySiteExpectedLine}:{' '}
+                <strong className="font-mono-num">{formatINR(supStatus?.siteExpectedCashPaise ?? 0)}</strong>
+              </span>
+              <span>
+                {t.salaryHeldCashLine}:{' '}
+                <strong className="font-mono-num">{formatINR(supStatus?.heldSalaryCashPaise ?? 0)}</strong>
+              </span>
+            </div>
+          ) : null}
+
           <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
             <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
               <Calculator className="w-5 h-5 text-amber-600" />
@@ -243,7 +267,12 @@ export function CashCountPanel({
               />
               <button
                 type="submit"
-                disabled={busy || unsyncedCount > 0 || Boolean(supStatus?.hasPendingHandover)}
+                disabled={
+                  busy ||
+                  unsyncedCount > 0 ||
+                  Boolean(supStatus?.hasPendingHandover) ||
+                  Boolean(supStatus?.hasPendingSalaryConfirmation)
+                }
                 className="w-full min-h-12 rounded-xl bg-[#1E293B] text-white text-sm font-bold cursor-pointer disabled:opacity-50"
               >
                 {t.submitCount}
@@ -421,6 +450,9 @@ export function CashCountPanel({
                       </div>
                       <div className="text-slate-600">
                         {t.countExpected}: {formatINR(s.expectedCashPaise)}
+                        {(s.heldSalaryCashPaise ?? 0) > 0
+                          ? ` (${t.salarySiteExpectedLine}: ${formatINR(s.siteExpectedCashPaise ?? 0)} + ${t.salaryHeldCashLine}: ${formatINR(s.heldSalaryCashPaise ?? 0)})`
+                          : ''}
                         {s.lastCount
                           ? ` • Last ${formatINR(s.lastCount.countedPaise)} (${new Date(s.lastCount.createdAt).toLocaleDateString('en-IN')})`
                           : ' • No count yet'}
