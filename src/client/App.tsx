@@ -589,9 +589,9 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-2">
             <span
-              className={`px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 ${
+              className={`min-h-8 px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 ${
                 online ? 'bg-emerald-900/60 text-emerald-200' : 'bg-amber-600 text-slate-950'
               }`}
             >
@@ -602,7 +602,7 @@ export function App() {
             <button
               type="button"
               onClick={toggleLang}
-              className="min-h-10 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold flex items-center gap-1 cursor-pointer"
+              className="min-h-11 min-w-11 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0"
               aria-label="Switch language"
             >
               <Languages className="w-4 h-4 text-amber-400" />
@@ -613,7 +613,7 @@ export function App() {
               type="button"
               onClick={() => void handleLogout()}
               aria-label={t.signOut}
-              className="min-h-10 min-w-10 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+              className="min-h-11 min-w-11 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0"
             >
               <LogOut className="w-4 h-4" />
             </button>
@@ -621,12 +621,15 @@ export function App() {
         </div>
 
         {/* Navigation Tabs */}
-        <nav className="max-w-5xl mx-auto px-3 sm:px-5 flex gap-1.5 pb-2 overflow-x-auto">
+        <nav className="no-scrollbar max-w-5xl mx-auto px-3 sm:px-5 flex gap-2 pb-2.5 overflow-x-auto">
           {isOwner ? (
             <button
               type="button"
-              onClick={() => setActiveTab('summary')}
-              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              onClick={(e) => {
+                setActiveTab('summary');
+                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              }}
+              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'summary'
                   ? 'bg-amber-500 text-slate-950'
                   : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -640,8 +643,11 @@ export function App() {
           {isOwner ? (
             <button
               type="button"
-              onClick={() => setActiveTab('review')}
-              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              onClick={(e) => {
+                setActiveTab('review');
+                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              }}
+              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'review'
                   ? 'bg-amber-500 text-slate-950'
                   : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -660,8 +666,11 @@ export function App() {
           {isOwner ? (
             <button
               type="button"
-              onClick={() => setActiveTab('audit')}
-              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              onClick={(e) => {
+                setActiveTab('audit');
+                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              }}
+              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'audit'
                   ? 'bg-amber-500 text-slate-950'
                   : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -674,8 +683,11 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setActiveTab('entry')}
-            className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            onClick={(e) => {
+              setActiveTab('entry');
+              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+            }}
+            className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'entry'
                 ? 'bg-amber-500 text-slate-950'
                 : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -688,8 +700,11 @@ export function App() {
           {!isOwner ? (
             <button
               type="button"
-              onClick={() => setActiveTab('history')}
-              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              onClick={(e) => {
+                setActiveTab('history');
+                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              }}
+              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'history'
                   ? 'bg-amber-500 text-slate-950'
                   : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -707,8 +722,11 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setActiveTab('handovers')}
-            className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            onClick={(e) => {
+              setActiveTab('handovers');
+              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+            }}
+            className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'handovers'
                 ? 'bg-amber-500 text-slate-950'
                 : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -725,8 +743,11 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setActiveTab('counts')}
-            className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            onClick={(e) => {
+              setActiveTab('counts');
+              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+            }}
+            className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
               activeTab === 'counts'
                 ? 'bg-amber-500 text-slate-950'
                 : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -744,8 +765,11 @@ export function App() {
           {isOwner ? (
             <button
               type="button"
-              onClick={() => setActiveTab('salary')}
-              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              onClick={(e) => {
+                setActiveTab('salary');
+                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              }}
+              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'salary'
                   ? 'bg-amber-500 text-slate-950'
                   : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -764,8 +788,11 @@ export function App() {
           {!isOwner && mySalaryData?.payee ? (
             <button
               type="button"
-              onClick={() => setActiveTab('my-salary')}
-              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              onClick={(e) => {
+                setActiveTab('my-salary');
+                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              }}
+              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'my-salary'
                   ? 'bg-amber-500 text-slate-950'
                   : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -779,8 +806,11 @@ export function App() {
           {isOwner ? (
             <button
               type="button"
-              onClick={() => setActiveTab('admin')}
-              className={`min-h-10 px-3.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              onClick={(e) => {
+                setActiveTab('admin');
+                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              }}
+              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                 activeTab === 'admin'
                   ? 'bg-amber-500 text-slate-950'
                   : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
