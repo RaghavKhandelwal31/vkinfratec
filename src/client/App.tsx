@@ -1082,6 +1082,7 @@ export function App() {
 
       <ReceiptModal
         imageUrl={previewReceiptUrl}
+        lang={lang}
         onClose={() => setPreviewReceiptUrl(null)}
       />
     </div>

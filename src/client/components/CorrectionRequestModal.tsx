@@ -90,16 +90,17 @@ export function CorrectionRequestModal({
     >
       <div className="w-full max-w-md bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3.5 max-h-[90dvh] overflow-y-auto">
         <h3 className="text-lg font-extrabold text-slate-900">{t.requestChange}</h3>
-        <div className="p-2.5 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-xs text-slate-700">
-          Original: {formatINR(transaction.amountPaise)} • {transaction.type.toUpperCase()} •{' '}
-          {transaction.siteName} • {transaction.mode.toUpperCase()}
+        <div className="p-2.5 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-xs text-slate-700 break-words">
+          {lang === 'hi' ? 'मूल:' : 'Original:'} {formatINR(transaction.amountPaise)} •{' '}
+          {transaction.type === 'received' ? t.btnReceived : t.btnPaid} • {transaction.siteName} •{' '}
+          {t[transaction.mode]}
         </div>
 
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             onClick={() => setType('received')}
-            className={`min-h-10 rounded-xl font-bold text-xs border-2 cursor-pointer ${
+            className={`min-h-11 rounded-xl font-bold text-xs border-2 cursor-pointer ${
               type === 'received'
                 ? 'bg-[#047857] border-[#047857] text-white'
                 : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700'
@@ -110,7 +111,7 @@ export function CorrectionRequestModal({
           <button
             type="button"
             onClick={() => setType('paid')}
-            className={`min-h-10 rounded-xl font-bold text-xs border-2 cursor-pointer ${
+            className={`min-h-11 rounded-xl font-bold text-xs border-2 cursor-pointer ${
               type === 'paid'
                 ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
                 : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700'
@@ -131,7 +132,7 @@ export function CorrectionRequestModal({
           />
         </div>
 
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           <div>
             <label className="block text-xs font-bold text-slate-600 mb-1">{t.siteLabel}</label>
             <select

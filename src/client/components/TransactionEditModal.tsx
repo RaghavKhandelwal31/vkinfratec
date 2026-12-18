@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { Dict, Lang } from '@shared/i18n';
-import { paiseToRupeesInput, rupeesToPaise } from '@shared/money';
+import { formatINR, paiseToRupeesInput, rupeesToPaise } from '@shared/money';
 import type { PaymentMode, TxnType } from '@shared/schemas';
 import {
   apiJson,
@@ -101,95 +101,98 @@ export function TransactionEditModal({
       <div className="w-full max-w-md bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3.5 max-h-[90dvh] overflow-y-auto">
         <h3 className="text-lg font-extrabold text-slate-900">{t.edit}</h3>
         {fieldsLockedForSupervisor ? (
-          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-semibold">
-            {t.supervisorEditLimitedNote}
-          </div>
-        ) : null}
+          <>
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-semibold">
+              {t.supervisorEditLimitedNote}
+            </div>
+            <div className="p-2.5 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-xs text-slate-700 space-y-0.5 break-words">
+              <div className="font-extrabold text-slate-900">
+                {type === 'received' ? t.btnReceived : t.btnPaid} • {formatINR(transaction.amountPaise)} •{' '}
+                {t[mode]}
+              </div>
+              <div>
+                {transaction.siteName} • <span className="whitespace-nowrap">{txnDate}</span>
+              </div>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setType('received')}
+                className={`min-h-11 rounded-xl font-bold text-sm border-2 cursor-pointer ${
+                  type === 'received'
+                    ? 'bg-[#047857] border-[#047857] text-white'
+                    : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700'
+                }`}
+              >
+                {t.btnReceived}
+              </button>
+              <button
+                type="button"
+                onClick={() => setType('paid')}
+                className={`min-h-11 rounded-xl font-bold text-sm border-2 cursor-pointer ${
+                  type === 'paid'
+                    ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
+                    : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700'
+                }`}
+              >
+                {t.btnPaid}
+              </button>
+            </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            disabled={fieldsLockedForSupervisor}
-            onClick={() => setType('received')}
-            className={`min-h-11 rounded-xl font-bold text-sm border-2 ${
-              fieldsLockedForSupervisor ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
-            } ${
-              type === 'received'
-                ? 'bg-[#047857] border-[#047857] text-white'
-                : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700'
-            }`}
-          >
-            {t.btnReceived}
-          </button>
-          <button
-            type="button"
-            disabled={fieldsLockedForSupervisor}
-            onClick={() => setType('paid')}
-            className={`min-h-11 rounded-xl font-bold text-sm border-2 ${
-              fieldsLockedForSupervisor ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
-            } ${
-              type === 'paid'
-                ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
-                : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700'
-            }`}
-          >
-            {t.btnPaid}
-          </button>
-        </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">{t.amountLabel}</label>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))}
+                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] font-mono-num text-lg font-bold"
+              />
+            </div>
 
-        <div>
-          <label className="block text-xs font-bold text-slate-600 mb-1">{t.amountLabel}</label>
-          <input
-            type="text"
-            inputMode="decimal"
-            disabled={fieldsLockedForSupervisor}
-            value={amount}
-            onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))}
-            className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] font-mono-num text-lg font-bold disabled:bg-slate-100 disabled:text-slate-500"
-          />
-        </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">{t.dateLabel}</label>
+                <input
+                  type="date"
+                  value={txnDate}
+                  onChange={(e) => setTxnDate(e.target.value)}
+                  className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">{t.modeLabel}</label>
+                <select
+                  value={mode}
+                  onChange={(e) => setMode(e.target.value as PaymentMode)}
+                  className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+                >
+                  <option value="cash">{t.cash}</option>
+                  <option value="upi">{t.upi}</option>
+                  <option value="bank">{t.bank}</option>
+                </select>
+              </div>
+            </div>
 
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">{t.dateLabel}</label>
-            <input
-              type="date"
-              disabled={fieldsLockedForSupervisor}
-              value={txnDate}
-              onChange={(e) => setTxnDate(e.target.value)}
-              className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm disabled:bg-slate-100 disabled:text-slate-500"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-bold text-slate-600 mb-1">{t.modeLabel}</label>
-            <select
-              disabled={fieldsLockedForSupervisor}
-              value={mode}
-              onChange={(e) => setMode(e.target.value as PaymentMode)}
-              className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm disabled:bg-slate-100 disabled:text-slate-500"
-            >
-              <option value="cash">{t.cash}</option>
-              <option value="upi">{t.upi}</option>
-              <option value="bank">{t.bank}</option>
-            </select>
-          </div>
-        </div>
-
-        <div>
-          <label className="block text-xs font-bold text-slate-600 mb-1">{t.siteLabel}</label>
-          <select
-            disabled={fieldsLockedForSupervisor}
-            value={siteId}
-            onChange={(e) => setSiteId(e.target.value)}
-            className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm disabled:bg-slate-100 disabled:text-slate-500"
-          >
-            {sites.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">{t.siteLabel}</label>
+              <select
+                value={siteId}
+                onChange={(e) => setSiteId(e.target.value)}
+                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+              >
+                {sites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </>
+        )}
 
         <div>
           <label className="block text-xs font-bold text-slate-600 mb-1">{t.headLabel}</label>
