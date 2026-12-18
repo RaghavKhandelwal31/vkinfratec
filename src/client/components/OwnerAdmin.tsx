@@ -54,6 +54,10 @@ export function OwnerAdmin({
   const [editingSitesUserId, setEditingSitesUserId] = useState<string | null>(null);
   const [editingSiteIds, setEditingSiteIds] = useState<string[]>([]);
 
+  // Inline user display name editor
+  const [editingNameUserId, setEditingNameUserId] = useState<string | null>(null);
+  const [editUserName, setEditUserName] = useState('');
+
   // New Site form
   const [siteName, setSiteName] = useState('');
   const [siteCode, setSiteCode] = useState('');
@@ -142,6 +146,27 @@ export function OwnerAdmin({
       onMasterDataChanged();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to update sites');
+    }
+  };
+
+  const handleSaveUserName = async (userId: string) => {
+    const trimmed = editUserName.trim();
+    if (trimmed.length < 2) {
+      setActionError(lang === 'hi' ? 'कम से कम 2 अक्षर का नाम लिखें' : 'Name must be at least 2 characters');
+      return;
+    }
+    setActionError('');
+    try {
+      await apiJson(`/api/admin/users/${userId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: trimmed }),
+      });
+      setEditingNameUserId(null);
+      flash(lang === 'hi' ? 'नाम अपडेट हो गया' : 'Name updated');
+      await onReload();
+      onMasterDataChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update name');
     }
   };
 
@@ -454,9 +479,9 @@ export function OwnerAdmin({
               {overview.sites.map((site) => {
                 const checked = supSites.includes(site.id);
                 return (
-                  <label
-                    key={site.id}
-                    className={`min-h-9 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                <label
+                  key={site.id}
+                  className={`min-h-11 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
                       checked
                         ? site.isActive
                           ? 'bg-[#1E293B] text-white border-[#1E293B]'
@@ -502,8 +527,12 @@ export function OwnerAdmin({
                     <div>
                       <div className="font-bold text-slate-900 flex flex-wrap items-center gap-2">
                         <span>{u.name}</span>
-                        <span className="text-[11px] uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold">
-                          {u.role}
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold">
+                          {u.role === 'owner'
+                            ? lang === 'hi'
+                              ? 'विक्रम सर'
+                              : 'Vikram sir'
+                            : u.role.toUpperCase()}
                         </span>
                         {!u.isActive ? (
                           <span className="text-[11px] px-2 py-0.5 rounded-full bg-red-100 text-red-800 font-bold">
@@ -561,7 +590,7 @@ export function OwnerAdmin({
                               setEditingSiteIds(u.siteIds);
                             }
                           }}
-                          className="min-h-10 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          className="min-h-11 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
                         >
                           <MapPin className="w-3.5 h-3.5" />
                           Assign Sites
@@ -569,8 +598,19 @@ export function OwnerAdmin({
                       ) : null}
                       <button
                         type="button"
+                        onClick={() => {
+                          setEditingNameUserId(u.id);
+                          setEditUserName(u.name);
+                        }}
+                        className="min-h-11 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        {lang === 'hi' ? 'नाम बदलें' : 'Edit Name'}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void handleResetPin(u.id)}
-                        className="min-h-10 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                        className="min-h-11 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
                       >
                         <KeyRound className="w-3.5 h-3.5" />
                         {t.resetPin}
@@ -579,7 +619,7 @@ export function OwnerAdmin({
                         <button
                           type="button"
                           onClick={() => void handleUnlockUser(u.id)}
-                          className="min-h-10 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          className="min-h-11 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
                         >
                           <Unlock className="w-3.5 h-3.5" />
                           {t.unlock}
@@ -590,7 +630,7 @@ export function OwnerAdmin({
                           <button
                             type="button"
                             onClick={() => void handleToggleUser(u.id, u.isActive)}
-                            className="min-h-10 px-3 rounded-xl bg-white border border-slate-300 text-xs font-bold cursor-pointer"
+                            className="min-h-11 px-3 rounded-xl bg-white border border-slate-300 text-xs font-bold cursor-pointer"
                           >
                             {u.isActive ? 'Disable' : 'Enable'}
                           </button>
@@ -598,7 +638,7 @@ export function OwnerAdmin({
                             type="button"
                             onClick={() => void handleDeleteUser(u.id, u.name)}
                             aria-label={`Delete ${u.name}`}
-                            className="min-h-10 px-3 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                            className="min-h-11 px-3 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             Delete
@@ -608,6 +648,31 @@ export function OwnerAdmin({
                     </div>
                   </div>
 
+                  {editingNameUserId === u.id ? (
+                    <div className="bg-[#F7F5F0] border border-[#E2DFD7] rounded-xl p-2.5 flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={editUserName}
+                        onChange={(e) => setEditUserName(e.target.value)}
+                        aria-label={lang === 'hi' ? 'नया नाम' : 'New display name'}
+                        className="flex-1 min-w-40 min-h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveUserName(u.id)}
+                        className="min-h-11 px-3 rounded-xl bg-[#047857] text-white text-xs font-bold cursor-pointer"
+                      >
+                        {lang === 'hi' ? 'सेव करें' : 'Save'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingNameUserId(null)}
+                        className="min-h-11 px-3 rounded-xl bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                      >
+                        {t.cancel}
+                      </button>
+                    </div>
+                  ) : null}
                   {isEditingSites && overview ? (
                     <div className="bg-[#F7F5F0] border border-[#E2DFD7] rounded-xl p-3 flex flex-wrap items-center gap-2">
                       {overview.sites.map((site) => {
@@ -615,7 +680,7 @@ export function OwnerAdmin({
                         return (
                           <label
                             key={site.id}
-                            className={`min-h-9 px-2.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                            className={`min-h-11 px-3 rounded-xl border text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
                               checked
                                 ? site.isActive
                                   ? 'bg-[#1E293B] text-white border-[#1E293B]'
@@ -647,7 +712,7 @@ export function OwnerAdmin({
                       <button
                         type="button"
                         onClick={() => void handleSaveUserSites(u.id)}
-                        className="min-h-9 px-3 rounded-lg bg-[#047857] text-white text-xs font-bold cursor-pointer ml-auto"
+                        className="min-h-11 px-3.5 rounded-xl bg-[#047857] text-white text-xs font-bold cursor-pointer ml-auto"
                       >
                         Save Sites
                       </button>
@@ -713,22 +778,22 @@ export function OwnerAdmin({
                       <button
                         type="button"
                         onClick={() => void handleSaveSiteEdit(s.id)}
-                        className="min-h-9 px-3 rounded-lg bg-[#047857] text-white text-xs font-bold cursor-pointer"
+                        className="min-h-11 px-3 rounded-xl bg-[#047857] text-white text-xs font-bold cursor-pointer"
                       >
                         Save
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingSiteId(null)}
-                        className="min-h-9 px-2.5 rounded-lg bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                        className="min-h-11 px-3 rounded-xl bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
                       >
                         Cancel
                       </button>
                     </div>
                   ) : (
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className={`font-bold ${s.isActive ? '' : 'text-slate-500 line-through'}`}>
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span className={`font-bold break-words ${s.isActive ? '' : 'text-slate-500 line-through'}`}>
                           {s.name}
                         </span>
                         <span className="text-xs font-mono-num text-slate-500">({s.code})</span>
@@ -738,7 +803,7 @@ export function OwnerAdmin({
                           </span>
                         ) : null}
                       </div>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => {
@@ -747,7 +812,7 @@ export function OwnerAdmin({
                             setEditSiteCode(s.code);
                           }}
                           aria-label={`Edit ${s.name}`}
-                          className="min-h-9 px-2.5 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          className="min-h-11 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                           Rename
@@ -755,19 +820,19 @@ export function OwnerAdmin({
                         <button
                           type="button"
                           onClick={() => void handleToggleSite(s.id, s.isActive)}
-                          className={`min-h-9 px-2.5 rounded-lg border text-xs font-bold cursor-pointer ${
+                          className={`min-h-11 px-3 rounded-xl border text-xs font-bold cursor-pointer ${
                             s.isActive
-                              ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
-                              : 'bg-red-50 border-red-300 text-red-800'
+                              ? 'bg-white border-slate-300 text-slate-800'
+                              : 'bg-emerald-50 border-emerald-300 text-emerald-800'
                           }`}
                         >
-                          {s.isActive ? t.active : t.inactive}
+                          {s.isActive ? (lang === 'hi' ? 'बंद करें' : 'Disable') : lang === 'hi' ? 'चालू करें' : 'Enable'}
                         </button>
                         <button
                           type="button"
                           onClick={() => void handleDeleteSite(s.id, s.name)}
                           aria-label={`Remove ${s.name}`}
-                          className="min-h-9 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                          className="min-h-11 px-3 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           Remove
@@ -821,7 +886,7 @@ export function OwnerAdmin({
           </form>
 
           {overview ? (
-            <div className="flex flex-wrap gap-1.5 pt-2 max-h-48 overflow-y-auto">
+            <div className="flex flex-wrap gap-2 pt-2">
               {overview.heads
                 .filter((h) => h.isActive)
                 .map((h) => {
@@ -829,14 +894,14 @@ export function OwnerAdmin({
                   return (
                     <span
                       key={h.id}
-                      className="pl-2.5 pr-1.5 py-1 rounded-lg bg-[#F7F5F0] border border-[#E2DFD7] text-xs font-semibold text-slate-800 inline-flex items-center gap-1"
+                      className="min-h-10 pl-3 pr-1.5 py-1 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5"
                     >
                       <span>{label}</span>
                       <button
                         type="button"
                         onClick={() => void handleDeleteHead(h.id, label)}
                         aria-label={`Remove head ${label}`}
-                        className="p-0.5 rounded hover:bg-red-100 text-slate-500 hover:text-red-700 cursor-pointer"
+                        className="min-h-8 min-w-8 flex items-center justify-center rounded-lg hover:bg-red-100 text-slate-500 hover:text-red-700 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>
@@ -860,19 +925,23 @@ export function OwnerAdmin({
           ) : (
             overview?.auditLogs.map((log) => (
               <div key={log.id} className="p-2.5 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7]">
-                <div className="flex justify-between font-bold text-slate-800">
-                  <span>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-bold text-slate-800">
+                  <span className="break-words min-w-0">
                     {log.actorName} • {log.entityType}.{log.action}
                   </span>
-                  <span className="font-mono-num text-slate-500">
+                  <span className="font-mono-num text-[11px] text-slate-500 shrink-0">
                     {new Date(log.createdAt).toLocaleString('en-IN')}
                   </span>
                 </div>
                 {log.beforeJson ? (
-                  <div className="text-slate-600 mt-1 truncate">Before: {log.beforeJson}</div>
+                  <div className="text-slate-600 mt-1 break-all whitespace-pre-wrap line-clamp-3">
+                    Before: {log.beforeJson}
+                  </div>
                 ) : null}
                 {log.afterJson ? (
-                  <div className="text-slate-700 truncate">After: {log.afterJson}</div>
+                  <div className="text-slate-700 mt-0.5 break-all whitespace-pre-wrap line-clamp-3">
+                    After: {log.afterJson}
+                  </div>
                 ) : null}
               </div>
             ))

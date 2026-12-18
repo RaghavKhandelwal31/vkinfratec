@@ -158,7 +158,7 @@ export function SupervisorHistory({
             <button
               type="button"
               onClick={onOpenCashCount}
-              className="min-h-10 px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold cursor-pointer"
+              className="min-h-11 px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-extrabold cursor-pointer"
             >
               {t.tabCashCount}
             </button>
@@ -260,7 +260,7 @@ export function SupervisorHistory({
                     </div>
                     <div className="min-w-0">
                       <div className="font-bold text-slate-900 text-base flex items-center gap-1.5 flex-wrap">
-                        <span className="truncate">{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
+                        <span className="leading-snug">{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
                         {tx.verificationStatus === 'unverified' && !isCancelled ? (
                           <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">
                             {t.unverifiedBadge}
@@ -277,15 +277,11 @@ export function SupervisorHistory({
                           </span>
                         ) : null}
                       </div>
-                      <div className="text-xs font-medium text-slate-600 truncate">
-                        {tx.siteName} • {tx.txnDate} • {tx.mode.toUpperCase()}
-                        {tx.payerName ? ` • ${tx.payerName}` : ''}
-                      </div>
                     </div>
                   </div>
 
                   <div
-                    className={`font-mono-num font-extrabold text-lg shrink-0 ${
+                    className={`font-mono-num font-extrabold text-lg whitespace-nowrap shrink-0 ${
                       isCancelled
                         ? 'text-slate-400 line-through'
                         : isReceived
@@ -296,6 +292,12 @@ export function SupervisorHistory({
                     {isReceived ? '+' : '-'}
                     {formatINR(tx.amountPaise)}
                   </div>
+                </div>
+
+                <div className="text-xs font-medium text-slate-600 leading-snug">
+                  {tx.siteName} • <span className="whitespace-nowrap">{tx.txnDate}</span> •{' '}
+                  {t[tx.mode]}
+                  {tx.payerName ? ` • ${tx.payerName}` : ''}
                 </div>
 
                 {isCancelled && tx.cancelReason ? (
@@ -316,13 +318,13 @@ export function SupervisorHistory({
                       <button
                         type="button"
                         onClick={() => onPreviewReceipt(tx.id)}
-                        className="min-h-10 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-11 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                       >
                         <FileImage className="w-4 h-4" />
                         <span>{t.viewBill}</span>
                       </button>
                     ) : !isCancelled ? (
-                      <label className="min-h-10 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
+                      <label className="min-h-11 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
                         <Camera className="w-4 h-4" />
                         <span>
                           {photoUploadingId === tx.id ? '...' : t.attachPhotoNow}
@@ -352,7 +354,7 @@ export function SupervisorHistory({
                           setReplyNote('');
                           setReplyPhoto(null);
                         }}
-                        className="min-h-10 px-3 rounded-xl bg-orange-100 hover:bg-orange-200 text-orange-950 text-xs font-bold cursor-pointer"
+                        className="min-h-11 px-3 rounded-xl bg-orange-100 hover:bg-orange-200 text-orange-950 text-xs font-bold cursor-pointer"
                       >
                         {t.replyToQuery}
                       </button>
@@ -361,7 +363,7 @@ export function SupervisorHistory({
                       <button
                         type="button"
                         onClick={() => setEditing(tx)}
-                        className="min-h-10 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-11 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                         <span>{t.edit}</span>
@@ -380,7 +382,7 @@ export function SupervisorHistory({
                       <button
                         type="button"
                         onClick={() => setRequestingTx(tx)}
-                        className="min-h-10 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                        className="min-h-11 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
                       >
                         {t.requestChange}
                       </button>
@@ -399,7 +401,7 @@ export function SupervisorHistory({
                       className="w-full min-h-10 px-2.5 rounded-lg border border-orange-300 bg-white"
                     />
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="min-h-9 px-2.5 rounded-lg bg-white border border-slate-300 text-slate-700 font-bold inline-flex items-center gap-1 cursor-pointer">
+                      <label className="min-h-11 px-3 rounded-xl bg-white border border-slate-300 text-slate-700 font-bold inline-flex items-center gap-1.5 cursor-pointer">
                         <Camera className="w-3.5 h-3.5" />
                         <span>{replyPhoto ? t.photoReady : t.extraPhotoOptional}</span>
                         <input
@@ -417,9 +419,9 @@ export function SupervisorHistory({
                         type="button"
                         disabled={replyBusy}
                         onClick={() => void handleSubmitReply(tx.id)}
-                        className="min-h-9 px-3 rounded-lg bg-[#1E293B] text-white font-bold cursor-pointer disabled:opacity-60"
+                        className="min-h-11 px-4 rounded-xl bg-[#1E293B] text-white font-bold cursor-pointer disabled:opacity-60"
                       >
-                        {t.replyToQuery}
+                        {lang === 'hi' ? 'जवाब भेजें' : 'Send Reply'}
                       </button>
                     </div>
                   </div>
@@ -427,14 +429,26 @@ export function SupervisorHistory({
 
                 {tx.reviews && tx.reviews.length > 0 ? (
                   <div className="pt-1 space-y-1 border-t border-slate-100">
-                    {tx.reviews.map((rev) => (
-                      <div key={rev.id} className="text-[11px] text-slate-600 bg-[#F7F5F0] rounded-lg px-2 py-1">
-                        <span className="font-bold text-slate-800">
-                          {rev.actorName} ({rev.action}):
-                        </span>{' '}
-                        {rev.note}
-                      </div>
-                    ))}
+                    {tx.reviews.map((rev) => {
+                      const revActionLabel =
+                        lang === 'hi'
+                          ? rev.action === 'query'
+                            ? 'सवाल'
+                            : rev.action === 'reply'
+                              ? 'जवाब'
+                              : rev.action === 'checked'
+                                ? 'जाँच पूरी'
+                                : 'पुनः खुला'
+                          : rev.action;
+                      return (
+                        <div key={rev.id} className="text-[11px] text-slate-600 bg-[#F7F5F0] rounded-lg px-2 py-1 break-words">
+                          <span className="font-bold text-slate-800">
+                            {rev.actorName} ({revActionLabel}):
+                          </span>{' '}
+                          {rev.note}
+                        </div>
+                      );
+                    })}
                   </div>
                 ) : null}
 

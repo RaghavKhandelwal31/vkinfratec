@@ -239,7 +239,7 @@ ledgerRoutes.post('/transactions', async (c) => {
         return c.json(
           {
             error:
-              'Supervisors cannot manually record money received from Owner. Owner must record a cash handover.',
+              'Supervisors cannot manually record money received from Vikram sir. Vikram sir must record a cash handover.',
           },
           403
         );
@@ -341,7 +341,7 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
       return c.json({ error: 'Cannot edit another supervisor entry' }, 403);
     }
     if (now - existing.createdAt > SUPERVISOR_EDIT_WINDOW_MS) {
-      return c.json({ error: '30-minute edit window expired; ask Owner to edit' }, 403);
+      return c.json({ error: '30-minute edit window expired; ask Vikram sir to edit' }, 403);
     }
     if (
       (input.supervisorId !== undefined && input.supervisorId !== existing.supervisorId) ||
@@ -456,7 +456,7 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
 
 ledgerRoutes.delete('/transactions/:id', (c) => {
   return c.json(
-    { error: 'Entries cannot be deleted. Owner must cancel the entry with a reason.' },
+    { error: 'Entries cannot be deleted. Vikram sir must cancel the entry with a reason.' },
     403
   );
 });
@@ -464,7 +464,7 @@ ledgerRoutes.delete('/transactions/:id', (c) => {
 ledgerRoutes.post('/transactions/:id/cancel', async (c) => {
   const user = c.get('user')!;
   if (user.role !== 'owner') {
-    return c.json({ error: 'Owner access required' }, 403);
+    return c.json({ error: 'Vikram sir access required' }, 403);
   }
 
   const body = await c.req.json().catch(() => null);
@@ -885,10 +885,10 @@ ledgerRoutes.post('/handovers/:id/confirm', async (c) => {
     txnDate: existing.handoverDate,
     categoryId: 'cat_party',
     headId: 'hd_transfer',
-    details: existing.note ? `From Owner: ${existing.note}` : 'Cash handover from Owner',
+    details: existing.note ? `From Vikram sir: ${existing.note}` : 'Cash handover from Vikram sir',
     receiptKey: null,
     receivedSource: 'owner_handover' as const,
-    payerName: ownerRow?.name ?? 'Owner',
+    payerName: ownerRow?.name ?? 'Vikram sir',
     verificationStatus: 'verified' as const,
     verifiedBy: existing.ownerId,
     verifiedAt: txnCreatedAt,
@@ -1154,7 +1154,7 @@ ledgerRoutes.delete('/cash-counts/:id', (c) => {
 });
 
 ledgerRoutes.post('/cash-counts/:id/void', (c) => {
-  return c.json({ error: 'Only Owner can void a cash count' }, 403);
+  return c.json({ error: 'Only Vikram sir can void a cash count' }, 403);
 });
 
 ledgerRoutes.post('/transactions/:id/review-reply', async (c) => {

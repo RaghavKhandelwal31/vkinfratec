@@ -72,7 +72,7 @@ export function OutboxQueueSection({
               type="button"
               disabled={syncing}
               onClick={onSyncNow}
-              className="min-h-10 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              className="min-h-11 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
               <span>{syncing ? t.syncing : t.syncNow}</span>
@@ -82,15 +82,16 @@ export function OutboxQueueSection({
             {pending.map((item) => (
               <div
                 key={item.clientMutationId}
-                className="bg-white rounded-xl p-3 border border-amber-200 flex items-center justify-between gap-2 text-sm"
+                className="bg-white rounded-xl p-3 border border-amber-200 flex items-start justify-between gap-2 text-sm"
               >
                 <div className="min-w-0">
-                  <div className="font-bold text-slate-900 truncate">
+                  <div className="font-bold text-slate-900 break-words leading-snug">
                     {headMap.get(item.payload.headId) ?? 'Entry'} •{' '}
                     {siteMap.get(item.payload.siteId) ?? ''}
                   </div>
-                  <div className="text-xs text-slate-600 truncate">
-                    {item.payload.txnDate} {item.payload.details ? `• ${item.payload.details}` : ''}
+                  <div className="text-xs text-slate-600 break-words mt-0.5">
+                    <span className="whitespace-nowrap">{item.payload.txnDate}</span>{' '}
+                    {item.payload.details ? `• ${item.payload.details}` : ''}
                   </div>
                   {item.entrySavedOnServer ? (
                     <div className="text-xs text-amber-800 font-semibold mt-0.5">
@@ -99,7 +100,7 @@ export function OutboxQueueSection({
                   ) : null}
                 </div>
                 <div
-                  className={`font-mono-num font-bold shrink-0 ${
+                  className={`font-mono-num font-bold whitespace-nowrap shrink-0 ${
                     item.payload.type === 'received' ? 'text-[#047857]' : 'text-[#B91C1C]'
                   }`}
                 >
@@ -134,18 +135,18 @@ export function OutboxQueueSection({
                         <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-900 text-[11px] font-bold">
                           {t.rejectedTitle}
                         </span>
-                        <span className="font-bold text-slate-900 truncate">
+                        <span className="font-bold text-slate-900 break-words leading-snug">
                           {headMap.get(item.payload.headId) ?? 'Entry'} •{' '}
                           {siteMap.get(item.payload.siteId) ?? ''}
                         </span>
                       </div>
-                      <div className="text-xs text-slate-600 mt-0.5 truncate">
-                        {item.payload.txnDate}{' '}
+                      <div className="text-xs text-slate-600 mt-0.5 break-words">
+                        <span className="whitespace-nowrap">{item.payload.txnDate}</span>{' '}
                         {item.payload.details ? `• ${item.payload.details}` : ''}
                       </div>
                     </div>
                     <div
-                      className={`font-mono-num font-bold shrink-0 ${
+                      className={`font-mono-num font-bold whitespace-nowrap shrink-0 ${
                         item.payload.type === 'received' ? 'text-[#047857]' : 'text-[#B91C1C]'
                       }`}
                     >
@@ -162,7 +163,7 @@ export function OutboxQueueSection({
                       type="button"
                       disabled={syncing}
                       onClick={() => onRetryRejected(item.clientMutationId)}
-                      className="min-h-9 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      className="min-h-11 px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
                       <span>{t.tryAgain}</span>
@@ -170,7 +171,7 @@ export function OutboxQueueSection({
                     <button
                       type="button"
                       onClick={() => handleDiscardClick(item)}
-                      className="min-h-9 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-11 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>{t.discard}</span>
@@ -224,7 +225,7 @@ export function OutboxQueueSection({
                     type="button"
                     disabled={syncing}
                     onClick={() => handleClaimClick(item)}
-                    className="min-h-9 px-3 rounded-lg bg-[#1E293B] hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    className="min-h-11 px-3.5 rounded-xl bg-[#1E293B] hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     <span>{t.claimAndUpload}</span>
@@ -232,7 +233,7 @@ export function OutboxQueueSection({
                   <button
                     type="button"
                     onClick={() => handleDiscardClick(item)}
-                    className="min-h-9 px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-300 text-red-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-11 px-3.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-300 text-red-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     <span>{t.discard}</span>

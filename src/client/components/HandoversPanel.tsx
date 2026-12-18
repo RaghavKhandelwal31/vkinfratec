@@ -267,7 +267,7 @@ export function HandoversPanel({
               className="min-h-11 px-3 rounded-xl border border-[#E2DFD7] bg-[#F7F5F0] text-sm font-mono-num font-bold"
             />
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <select
                 aria-label="Mode"
                 value={mode}
@@ -311,7 +311,9 @@ export function HandoversPanel({
           <h3 className="text-sm font-extrabold text-amber-950 flex items-center gap-1.5">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>
-              {t.handoverPendingLabel} / {t.handoverDisputedLabel} ({pendingOrDisputed.length})
+              {lang === 'hi'
+                ? `पुष्टि बाकी / विवादित (${pendingOrDisputed.length}) — बैलेंस में शामिल नहीं`
+                : `${t.handoverPendingLabel} / ${t.handoverDisputedLabel} (${pendingOrDisputed.length})`}
             </span>
           </h3>
           <div className="space-y-2">
@@ -337,7 +339,8 @@ export function HandoversPanel({
                       </span>
                     </div>
                     <div className="text-xs text-slate-600">
-                      {h.siteName} • {h.handoverDate} • {h.mode.toUpperCase()} • By {h.ownerName}
+                      {h.siteName} • <span className="whitespace-nowrap">{h.handoverDate}</span> •{' '}
+                      {t[h.mode]} • {lang === 'hi' ? `द्वारा ${h.ownerName}` : `By ${h.ownerName}`}
                     </div>
                     {h.note ? <div className="text-xs text-slate-700 mt-0.5">{h.note}</div> : null}
                     {h.disputeReason ? (
@@ -358,7 +361,7 @@ export function HandoversPanel({
                         type="button"
                         disabled={busyId === h.id}
                         onClick={() => void handleConfirm(h.id)}
-                        className="min-h-10 px-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        className="min-h-11 px-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                       >
                         <Check className="w-4 h-4" />
                         {t.handoverConfirm}
@@ -370,7 +373,7 @@ export function HandoversPanel({
                           setDisputeTargetId(disputeTargetId === h.id ? null : h.id);
                           setDisputeReason('');
                         }}
-                        className="min-h-10 px-3.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-300 text-red-800 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-11 px-3.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-300 text-red-800 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <XCircle className="w-4 h-4" />
                         {t.handoverDispute}
@@ -383,15 +386,15 @@ export function HandoversPanel({
                           value={disputeReason}
                           onChange={(e) => setDisputeReason(e.target.value)}
                           placeholder={lang === 'hi' ? 'कारण लिखें...' : 'Enter dispute reason...'}
-                          className="flex-1 min-h-10 px-2.5 rounded-xl border border-red-300 text-xs"
+                          className="flex-1 min-h-11 px-3 rounded-xl border border-red-300 text-xs"
                         />
                         <button
                           type="button"
                           disabled={busyId === h.id}
                           onClick={() => void handleDisputeSubmit(h.id)}
-                          className="min-h-10 px-3 rounded-xl bg-red-700 text-white text-xs font-bold cursor-pointer"
+                          className="min-h-11 px-3.5 rounded-xl bg-red-700 text-white text-xs font-bold cursor-pointer"
                         >
-                          Submit
+                          {lang === 'hi' ? 'भेजें' : 'Submit'}
                         </button>
                       </div>
                     ) : null}
@@ -408,7 +411,7 @@ export function HandoversPanel({
                         setCancelReason('');
                         setError('');
                       }}
-                      className="min-h-9 px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      className="min-h-11 px-3.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                     >
                       <XCircle className="w-3.5 h-3.5" />
                       {t.cancelHandoverBtn}
@@ -436,11 +439,12 @@ export function HandoversPanel({
                     {h.supervisorName} • {h.siteName}
                   </div>
                   <div className="text-slate-600">
-                    {h.handoverDate} • {h.mode.toUpperCase()} {h.note ? `• ${h.note}` : ''}
+                    <span className="whitespace-nowrap">{h.handoverDate}</span> • {t[h.mode]}{' '}
+                    {h.note ? `• ${h.note}` : ''}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <div className="font-mono-num font-bold text-[#047857]">
+                  <div className="font-mono-num font-bold text-[#047857] whitespace-nowrap">
                     +{formatINR(h.amountPaise)}
                   </div>
                   {userRole === 'owner' ? (
@@ -452,7 +456,7 @@ export function HandoversPanel({
                         setCancelReason('');
                         setError('');
                       }}
-                      className="min-h-8 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                      className="min-h-11 px-3 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold cursor-pointer disabled:opacity-60"
                     >
                       {t.cancel}
                     </button>
@@ -480,7 +484,8 @@ export function HandoversPanel({
                     </span>
                   </div>
                   <div className="text-slate-600">
-                    {h.handoverDate} • {h.mode.toUpperCase()} {h.note ? `• ${h.note}` : ''}
+                    <span className="whitespace-nowrap">{h.handoverDate}</span> • {t[h.mode]}{' '}
+                    {h.note ? `• ${h.note}` : ''}
                   </div>
                   {h.cancelReason ? (
                     <div className="text-red-800 font-semibold">
@@ -489,7 +494,7 @@ export function HandoversPanel({
                     </div>
                   ) : null}
                 </div>
-                <div className="font-mono-num font-bold text-slate-500 line-through shrink-0">
+                <div className="font-mono-num font-bold text-slate-500 line-through whitespace-nowrap shrink-0">
                   {formatINR(h.amountPaise)}
                 </div>
               </div>
@@ -504,7 +509,7 @@ export function HandoversPanel({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3">
             <h3 className="text-lg font-extrabold text-slate-900">{t.cancelHandoverTitle}</h3>
             <p className="text-sm font-bold text-slate-700">
               {cancelTarget.supervisorName} • {cancelTarget.siteName} • {formatINR(cancelTarget.amountPaise)}
@@ -547,7 +552,7 @@ export function HandoversPanel({
                 onClick={() => setCancelTarget(null)}
                 className="min-h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer"
               >
-                {t.cancel}
+                {lang === 'hi' ? 'वापस जाएं' : 'Back'}
               </button>
             </div>
           </div>
@@ -560,7 +565,7 @@ export function HandoversPanel({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl overflow-hidden border-2 border-[#E2DFD7] shadow-xl">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] shadow-xl">
             <div className="px-5 py-4 bg-[#1E293B] text-white flex items-center gap-3">
               <HandCoins className="w-6 h-6 text-amber-400" />
               <h2 className="text-lg font-extrabold">{t.confirmHandoverTitle}</h2>
@@ -575,7 +580,7 @@ export function HandoversPanel({
                   {amountToWords(pendingConfirm.amountPaise, lang)}
                 </div>
                 <div className="text-xs font-semibold text-slate-600">
-                  {pendingConfirm.handoverDate} • {pendingConfirm.mode.toUpperCase()}
+                  {pendingConfirm.handoverDate} • {t[pendingConfirm.mode]}
                 </div>
               </div>
 

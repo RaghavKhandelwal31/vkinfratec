@@ -331,8 +331,10 @@ export function SupervisorEntry({
               className="w-full min-h-12 px-3.5 text-base font-medium bg-[#F7F5F0] border-2 border-[#E2DFD7] rounded-xl focus:outline-none focus:border-amber-600"
             />
           ) : (
-            <div className="w-full min-h-12 px-3.5 py-2.5 bg-[#F7F5F0] border-2 border-[#E2DFD7] rounded-xl flex items-center justify-between gap-2">
-              <span className="text-base font-mono-num font-bold text-slate-900">{txnDate}</span>
+            <div className="w-full min-h-12 px-3.5 py-2.5 bg-[#F7F5F0] border-2 border-[#E2DFD7] rounded-xl flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <span className="text-base font-mono-num font-bold text-slate-900 whitespace-nowrap shrink-0">
+                {txnDate}
+              </span>
               <span className="text-[11px] font-semibold text-slate-500">{t.dateLockedNote}</span>
             </div>
           )}
@@ -345,8 +347,8 @@ export function SupervisorEntry({
           {sites.length === 0 ? (
             <div className="p-3 rounded-xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-sm font-semibold">
               {lang === 'hi'
-                ? 'आपकी आईडी में कोई साइट जुड़ी नहीं है। मालिक से "Manage" में साइट जुड़वाएं।'
-                : 'No sites assigned to your account yet. Ask Owner to assign a site in Manage.'}
+                ? 'आपकी आईडी में कोई साइट जुड़ी नहीं है। विक्रम सर से "Manage" में साइट जुड़वाएं।'
+                : 'No sites assigned to your account yet. Ask Vikram sir to assign a site in Manage.'}
             </div>
           ) : sites.length <= 4 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -364,7 +366,7 @@ export function SupervisorEntry({
                     }`}
                   >
                     <Building2 className="w-4 h-4 shrink-0 opacity-80" />
-                    <span className="font-semibold text-sm truncate">{site.name}</span>
+                    <span className="font-semibold text-sm leading-snug line-clamp-2 text-left">{site.name}</span>
                   </button>
                 );
               })}
@@ -398,11 +400,11 @@ export function SupervisorEntry({
         </div>
 
         {/* Category Filter Pills (All selected by default so all 15 Heads show in 1 tap) */}
-        <div className="flex gap-1.5 overflow-x-auto pb-1">
+        <div className="no-scrollbar flex gap-2 overflow-x-auto pb-1">
           <button
             type="button"
             onClick={() => setFilterCatId('all')}
-            className={`min-h-9 px-3 rounded-lg border text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+            className={`min-h-11 px-3 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
               filterCatId === 'all'
                 ? 'bg-[#1E293B] border-[#1E293B] text-white'
                 : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700 hover:bg-slate-200/70'
@@ -417,7 +419,7 @@ export function SupervisorEntry({
                 key={cat.id}
                 type="button"
                 onClick={() => setFilterCatId(cat.id)}
-                className={`min-h-9 px-3 rounded-lg border text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
+                className={`min-h-11 px-3 rounded-xl border text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   active
                     ? 'bg-[#1E293B] border-[#1E293B] text-white'
                     : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-700 hover:bg-slate-200/70'
@@ -439,14 +441,14 @@ export function SupervisorEntry({
                 key={head.id}
                 type="button"
                 onClick={() => setHeadId(head.id)}
-                className={`min-h-13 px-3 py-2.5 rounded-xl border-2 text-left flex items-center gap-2 cursor-pointer transition-colors ${
+                className={`min-h-13 px-2.5 py-2.5 rounded-xl border-2 text-left flex items-center gap-1.5 min-w-0 cursor-pointer transition-colors ${
                   active
                     ? 'bg-amber-500 border-amber-600 text-slate-950 shadow-xs'
                     : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-900 hover:bg-slate-200/70'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0 opacity-85" strokeWidth={2.2} />
-                <span className="text-sm font-bold leading-tight">
+                <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 opacity-85" strokeWidth={2.2} />
+                <span className="text-xs sm:text-sm font-bold leading-tight min-w-0">
                   {lang === 'hi' ? head.nameHi : head.nameEn}
                 </span>
               </button>
@@ -485,14 +487,14 @@ export function SupervisorEntry({
           <label htmlFor="txn-details" className="block text-sm font-bold text-slate-700 mb-1.5">
             {t.detailsLabel}
           </label>
-          <input
+          <textarea
             id="txn-details"
-            type="text"
+            rows={2}
             maxLength={200}
             value={details}
             onChange={(e) => setDetails(e.target.value)}
             placeholder={t.detailsPlaceholder}
-            className="w-full min-h-12 px-3.5 text-base bg-[#F7F5F0] border-2 border-[#E2DFD7] rounded-xl focus:outline-none focus:border-amber-600"
+            className="w-full min-h-12 px-3.5 py-2.5 text-base leading-snug bg-[#F7F5F0] border-2 border-[#E2DFD7] rounded-xl focus:outline-none focus:border-amber-600 resize-y"
           />
         </div>
 
@@ -588,7 +590,7 @@ export function SupervisorEntry({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl overflow-hidden border-2 border-[#E2DFD7] shadow-xl">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] shadow-xl">
             <div
               className={`px-5 py-4 text-white flex items-center gap-3 ${
                 confirmType === 'received' ? 'bg-[#047857]' : 'bg-[#B91C1C]'
@@ -618,22 +620,26 @@ export function SupervisorEntry({
                 </div>
               </div>
 
-              <dl className="text-sm space-y-1.5">
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-500">{t.siteLabel}</dt>
-                  <dd className="font-bold text-slate-900 text-right">{selectedSite?.name}</dd>
+              <dl className="text-sm space-y-2">
+                <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-2">
+                  <dt className="text-xs sm:text-sm text-slate-500">{t.siteLabel}</dt>
+                  <dd className="font-bold text-slate-900 sm:text-right break-words min-w-0">
+                    {selectedSite?.name}
+                  </dd>
                 </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-500">{t.headLabel}</dt>
-                  <dd className="font-bold text-slate-900 text-right">
+                <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-2">
+                  <dt className="text-xs sm:text-sm text-slate-500">{t.headLabel}</dt>
+                  <dd className="font-bold text-slate-900 sm:text-right break-words min-w-0">
                     {lang === 'hi' ? selectedHead.nameHi : selectedHead.nameEn}
                     {selectedCategory ? ` (${lang === 'hi' ? selectedCategory.nameHi : selectedCategory.nameEn})` : ''}
                   </dd>
                 </div>
                 {details.trim() ? (
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-slate-500">{t.detailsLabel}</dt>
-                    <dd className="font-bold text-slate-900 text-right">{details.trim()}</dd>
+                  <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-2">
+                    <dt className="text-xs sm:text-sm text-slate-500">{t.detailsLabel}</dt>
+                    <dd className="font-bold text-slate-900 sm:text-right break-words line-clamp-3 min-w-0">
+                      {details.trim()}
+                    </dd>
                   </div>
                 ) : null}
               </dl>

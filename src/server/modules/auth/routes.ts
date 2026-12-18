@@ -90,7 +90,7 @@ authRoutes.post('/login', async (c) => {
       const waitText =
         minsLeft >= 60 ? `${Math.ceil(minsLeft / 60)} hr` : `${minsLeft} min`;
       return c.json(
-        { error: `PIN locked after too many tries. Wait ${waitText} or ask Owner to unlock.` },
+        { error: `PIN locked after too many tries. Wait ${waitText} or ask Vikram sir to unlock.` },
         423
       );
     }
