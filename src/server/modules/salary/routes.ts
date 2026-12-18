@@ -887,7 +887,7 @@ salaryRoutes.get('/payments/:id/proof', async (c) => {
 
   const obj = await c.env.RECEIPTS.get(existing.proofPhotoKey);
   if (!obj) return c.json({ error: 'Proof photo missing in storage' }, 404);
-  return new Response(await obj.arrayBuffer(), {
+  return new Response(obj.body, {
     headers: {
       'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
@@ -912,7 +912,7 @@ salaryRoutes.get('/payments/:id/deposit-slip', async (c) => {
 
   const obj = await c.env.RECEIPTS.get(existing.depositSlipKey);
   if (!obj) return c.json({ error: 'Deposit slip missing in storage' }, 404);
-  return new Response(await obj.arrayBuffer(), {
+  return new Response(obj.body, {
     headers: {
       'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',

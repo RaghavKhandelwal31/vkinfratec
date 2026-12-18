@@ -113,25 +113,39 @@ export function computeSalarySummaries(
  * Total undeposited salary cash currently held by a courier supervisor
  * (confirmed as received by the courier, not yet deposited, and not cancelled).
  */
+async function withMissingSalaryTableFallback<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('no such table: salary_payments')) {
+      return fallback;
+    }
+    throw err;
+  }
+}
+
 export async function getCourierHeldSalaryCashPaise(
   db: AppDatabase,
   supervisorId: string
 ): Promise<number> {
-  const rows = await db
-    .select({
-      total: sql<number>`COALESCE(SUM(${salaryPayments.amountPaise}), 0)`,
-    })
-    .from(salaryPayments)
-    .where(
-      and(
-        eq(salaryPayments.method, 'cash_courier'),
-        eq(salaryPayments.courierSupervisorId, supervisorId),
-        isNull(salaryPayments.cancelledAt),
-        sql`${salaryPayments.courierConfirmedAt} IS NOT NULL`,
-        isNull(salaryPayments.courierDepositedAt)
-      )
-    );
-  return Number(rows[0]?.total ?? 0);
+  return withMissingSalaryTableFallback(async () => {
+    const rows = await db
+      .select({
+        total: sql<number>`COALESCE(SUM(${salaryPayments.amountPaise}), 0)`,
+      })
+      .from(salaryPayments)
+      .where(
+        and(
+          eq(salaryPayments.method, 'cash_courier'),
+          eq(salaryPayments.courierSupervisorId, supervisorId),
+          isNull(salaryPayments.cancelledAt),
+          sql`${salaryPayments.courierConfirmedAt} IS NOT NULL`,
+          isNull(salaryPayments.courierDepositedAt)
+        )
+      );
+    return Number(rows[0]?.total ?? 0);
+  }, 0);
 }
 
 /**
@@ -143,41 +157,45 @@ export async function getCourierHeldSalaryCashAtTimePaise(
   supervisorId: string,
   atMs: number
 ): Promise<number> {
-  const rows = await db
-    .select({
-      total: sql<number>`COALESCE(SUM(${salaryPayments.amountPaise}), 0)`,
-    })
-    .from(salaryPayments)
-    .where(
-      and(
-        eq(salaryPayments.method, 'cash_courier'),
-        eq(salaryPayments.courierSupervisorId, supervisorId),
-        sql`${salaryPayments.courierConfirmedAt} IS NOT NULL`,
-        lte(salaryPayments.courierConfirmedAt, atMs),
-        or(isNull(salaryPayments.courierDepositedAt), gt(salaryPayments.courierDepositedAt, atMs)),
-        or(isNull(salaryPayments.cancelledAt), gt(salaryPayments.cancelledAt, atMs))
-      )
-    );
-  return Number(rows[0]?.total ?? 0);
+  return withMissingSalaryTableFallback(async () => {
+    const rows = await db
+      .select({
+        total: sql<number>`COALESCE(SUM(${salaryPayments.amountPaise}), 0)`,
+      })
+      .from(salaryPayments)
+      .where(
+        and(
+          eq(salaryPayments.method, 'cash_courier'),
+          eq(salaryPayments.courierSupervisorId, supervisorId),
+          sql`${salaryPayments.courierConfirmedAt} IS NOT NULL`,
+          lte(salaryPayments.courierConfirmedAt, atMs),
+          or(isNull(salaryPayments.courierDepositedAt), gt(salaryPayments.courierDepositedAt, atMs)),
+          or(isNull(salaryPayments.cancelledAt), gt(salaryPayments.cancelledAt, atMs))
+        )
+      );
+    return Number(rows[0]?.total ?? 0);
+  }, 0);
 }
 
 export async function hasPendingCourierSalaryConfirmation(
   db: AppDatabase,
   supervisorId: string
 ): Promise<boolean> {
-  const rows = await db
-    .select({ id: salaryPayments.id })
-    .from(salaryPayments)
-    .where(
-      and(
-        eq(salaryPayments.method, 'cash_courier'),
-        eq(salaryPayments.courierSupervisorId, supervisorId),
-        isNull(salaryPayments.cancelledAt),
-        isNull(salaryPayments.courierConfirmedAt)
+  return withMissingSalaryTableFallback(async () => {
+    const rows = await db
+      .select({ id: salaryPayments.id })
+      .from(salaryPayments)
+      .where(
+        and(
+          eq(salaryPayments.method, 'cash_courier'),
+          eq(salaryPayments.courierSupervisorId, supervisorId),
+          isNull(salaryPayments.cancelledAt),
+          isNull(salaryPayments.courierConfirmedAt)
+        )
       )
-    )
-    .limit(1);
-  return Boolean(rows[0]);
+      .limit(1);
+    return Boolean(rows[0]);
+  }, false);
 }
 
 export async function getSalaryDailySummaryCounts(
@@ -189,58 +207,68 @@ export async function getSalaryDailySummaryCounts(
   salaryMismatchCount: number;
   salaryAwaitingPayeeCount: number;
 }> {
-  const overdueCutoff = now - OVERDUE_SALARY_DEPOSIT_MS;
-  const [courierWait, overdueDeposit, mismatch, payeeWait] = await Promise.all([
-    db
-      .select({ count: sql<number>`COUNT(*)` })
-      .from(salaryPayments)
-      .where(
-        and(
-          eq(salaryPayments.method, 'cash_courier'),
-          isNull(salaryPayments.cancelledAt),
-          isNull(salaryPayments.courierConfirmedAt)
-        )
-      ),
-    db
-      .select({ count: sql<number>`COUNT(*)` })
-      .from(salaryPayments)
-      .where(
-        and(
-          eq(salaryPayments.method, 'cash_courier'),
-          isNull(salaryPayments.cancelledAt),
-          sql`${salaryPayments.courierConfirmedAt} IS NOT NULL`,
-          isNull(salaryPayments.courierDepositedAt),
-          lte(salaryPayments.courierConfirmedAt, overdueCutoff)
-        )
-      ),
-    db
-      .select({ count: sql<number>`COUNT(*)` })
-      .from(salaryPayments)
-      .where(
-        and(
-          eq(salaryPayments.method, 'cash_courier'),
-          isNull(salaryPayments.cancelledAt),
-          eq(salaryPayments.depositMismatchFlag, true),
-          isNull(salaryPayments.mismatchResolvedAt)
-        )
-      ),
-    db
-      .select({ count: sql<number>`COUNT(*)` })
-      .from(salaryPayments)
-      .where(
-        and(
-          eq(salaryPayments.method, 'cash_courier'),
-          isNull(salaryPayments.cancelledAt),
-          sql`${salaryPayments.courierDepositedAt} IS NOT NULL`,
-          isNull(salaryPayments.payeeConfirmedAt)
-        )
-      ),
-  ]);
+  return withMissingSalaryTableFallback(
+    async () => {
+      const overdueCutoff = now - OVERDUE_SALARY_DEPOSIT_MS;
+      const [courierWait, overdueDeposit, mismatch, payeeWait] = await Promise.all([
+        db
+          .select({ count: sql<number>`COUNT(*)` })
+          .from(salaryPayments)
+          .where(
+            and(
+              eq(salaryPayments.method, 'cash_courier'),
+              isNull(salaryPayments.cancelledAt),
+              isNull(salaryPayments.courierConfirmedAt)
+            )
+          ),
+        db
+          .select({ count: sql<number>`COUNT(*)` })
+          .from(salaryPayments)
+          .where(
+            and(
+              eq(salaryPayments.method, 'cash_courier'),
+              isNull(salaryPayments.cancelledAt),
+              sql`${salaryPayments.courierConfirmedAt} IS NOT NULL`,
+              isNull(salaryPayments.courierDepositedAt),
+              lte(salaryPayments.courierConfirmedAt, overdueCutoff)
+            )
+          ),
+        db
+          .select({ count: sql<number>`COUNT(*)` })
+          .from(salaryPayments)
+          .where(
+            and(
+              eq(salaryPayments.method, 'cash_courier'),
+              isNull(salaryPayments.cancelledAt),
+              eq(salaryPayments.depositMismatchFlag, true),
+              isNull(salaryPayments.mismatchResolvedAt)
+            )
+          ),
+        db
+          .select({ count: sql<number>`COUNT(*)` })
+          .from(salaryPayments)
+          .where(
+            and(
+              eq(salaryPayments.method, 'cash_courier'),
+              isNull(salaryPayments.cancelledAt),
+              sql`${salaryPayments.courierDepositedAt} IS NOT NULL`,
+              isNull(salaryPayments.payeeConfirmedAt)
+            )
+          ),
+      ]);
 
-  return {
-    salaryAwaitingCourierCount: Number(courierWait[0]?.count ?? 0),
-    salaryOverdueDepositCount: Number(overdueDeposit[0]?.count ?? 0),
-    salaryMismatchCount: Number(mismatch[0]?.count ?? 0),
-    salaryAwaitingPayeeCount: Number(payeeWait[0]?.count ?? 0),
-  };
+      return {
+        salaryAwaitingCourierCount: Number(courierWait[0]?.count ?? 0),
+        salaryOverdueDepositCount: Number(overdueDeposit[0]?.count ?? 0),
+        salaryMismatchCount: Number(mismatch[0]?.count ?? 0),
+        salaryAwaitingPayeeCount: Number(payeeWait[0]?.count ?? 0),
+      };
+    },
+    {
+      salaryAwaitingCourierCount: 0,
+      salaryOverdueDepositCount: 0,
+      salaryMismatchCount: 0,
+      salaryAwaitingPayeeCount: 0,
+    }
+  );
 }

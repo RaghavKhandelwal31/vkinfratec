@@ -18,6 +18,7 @@ import {
 } from '../../db/schema';
 import { todayIST } from '../../../shared/money';
 import { computeExpectedCashBalance, getSupervisorCashCountMeta } from '../ledger/cashCount';
+import { getSalaryDailySummaryCounts } from '../salary/helpers';
 import {
   getLargeExpenseLimitPaise,
   LARGE_EXPENSE_LIMIT_KEY,
@@ -923,6 +924,8 @@ adminRoutes.get('/cash-counts', async (c) => {
         phone: s.phone,
         isActive: s.isActive,
         expectedCashPaise: exp.expectedPaise,
+        siteExpectedCashPaise: exp.siteExpectedPaise,
+        heldSalaryCashPaise: exp.heldSalaryCashPaise,
         lastCount: meta.lastCount,
         firstCountId: meta.firstCount?.id ?? null,
         hasAcceptedBaseline: meta.hasAcceptedBaseline,
@@ -1415,35 +1418,40 @@ adminRoutes.get('/daily-summary', async (c) => {
   let overdueCountsCount = 0;
   let pendingSurpriseCountsCount = 0;
 
-  const supervisors = await Promise.all(
-    supRows.map(async (s) => {
-      const [exp, meta] = await Promise.all([
-        computeExpectedCashBalance(db, s.id),
-        getSupervisorCashCountMeta(db, s.id, s.createdAt, now),
-      ]);
-      const td = todayMap.get(s.id) ?? { cashReceived: 0, cashSpent: 0 };
-      const isOverdue = s.isActive ? meta.isOverdue : false;
-      if (s.isActive) {
-        if (isOverdue) overdueCountsCount += 1;
-        if (meta.pendingSurpriseRequest) pendingSurpriseCountsCount += 1;
-        if (meta.lastCount && meta.lastCount.differencePaise !== 0) {
-          cashCountDifferencesCount += 1;
+  const [salaryPending, supervisors] = await Promise.all([
+    getSalaryDailySummaryCounts(db, now),
+    Promise.all(
+      supRows.map(async (s) => {
+        const [exp, meta] = await Promise.all([
+          computeExpectedCashBalance(db, s.id),
+          getSupervisorCashCountMeta(db, s.id, s.createdAt, now),
+        ]);
+        const td = todayMap.get(s.id) ?? { cashReceived: 0, cashSpent: 0 };
+        const isOverdue = s.isActive ? meta.isOverdue : false;
+        if (s.isActive) {
+          if (isOverdue) overdueCountsCount += 1;
+          if (meta.pendingSurpriseRequest) pendingSurpriseCountsCount += 1;
+          if (meta.lastCount && meta.lastCount.differencePaise !== 0) {
+            cashCountDifferencesCount += 1;
+          }
         }
-      }
-      return {
-        supervisorId: s.id,
-        supervisorName: s.name,
-        phone: s.phone,
-        isActive: s.isActive,
-        todayCashReceivedPaise: td.cashReceived,
-        todayCashSpentPaise: td.cashSpent,
-        expectedCashInHandPaise: exp.expectedPaise,
-        lastCountDifferencePaise: meta.lastCount?.differencePaise ?? null,
-        isOverdue,
-        hasPendingSurprise: Boolean(meta.pendingSurpriseRequest),
-      };
-    })
-  );
+        return {
+          supervisorId: s.id,
+          supervisorName: s.name,
+          phone: s.phone,
+          isActive: s.isActive,
+          todayCashReceivedPaise: td.cashReceived,
+          todayCashSpentPaise: td.cashSpent,
+          expectedCashInHandPaise: exp.expectedPaise,
+          siteExpectedCashInHandPaise: exp.siteExpectedPaise,
+          heldSalaryCashPaise: exp.heldSalaryCashPaise,
+          lastCountDifferencePaise: meta.lastCount?.differencePaise ?? null,
+          isOverdue,
+          hasPendingSurprise: Boolean(meta.pendingSurpriseRequest),
+        };
+      })
+    ),
+  ]);
 
   return c.json({
     today,
@@ -1458,6 +1466,7 @@ adminRoutes.get('/daily-summary', async (c) => {
       cashCountDifferencesCount,
       overdueCountsCount,
       pendingSurpriseCountsCount,
+      ...salaryPending,
     },
   });
 });

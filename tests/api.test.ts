@@ -4777,4 +4777,235 @@ describe('API integration', () => {
     expect(csvOwner.status).toBe(200);
     expect(await csvOwner.text()).toContain('Hari Mason');
   });
+
+  it('integrates courier held salary cash into cash counts (with pending block and separate line), enforces strict privacy, and computes salary Daily Summary items', async () => {
+    await seedTestFixtures(db);
+    const { hash, salt } = await hashPin('3333');
+    const now = Date.now();
+    await db
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, is_active, created_at)
+         VALUES ('usr_courier2', 'Courier Kishan', '8888888884', ?, ?, 'supervisor', 1, ?),
+                ('usr_payee_a', 'Payee Asha', '8888888885', ?, ?, 'supervisor', 1, ?),
+                ('usr_payee_b', 'Payee Bala', '8888888886', ?, ?, 'supervisor', 1, ?)`
+      )
+      .bind(hash, salt, now, hash, salt, now, hash, salt, now)
+      .run();
+
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const courierCookie = await loginCookie('8888888884', '3333');
+    const payeeACookie = await loginCookie('8888888885', '3333');
+    const payeeBCookie = await loginCookie('8888888886', '3333');
+    const otherSupCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const today = new Date().toISOString().slice(0, 10);
+
+    const payeeA = ((await (
+      await app.request('/api/salary/payees', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Asha Worker', linkedUserId: 'usr_payee_a' }),
+      }, env)
+    ).json()) as { payee: { id: string } }).payee;
+    const payeeB = ((await (
+      await app.request('/api/salary/payees', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Bala Worker', linkedUserId: 'usr_payee_b' }),
+      }, env)
+    ).json()) as { payee: { id: string } }).payee;
+
+    // Owner records courier job ₹7,000 for Asha via Courier Kishan (+ proof photo)
+    const job1 = ((await (
+      await app.request('/api/salary/payments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId: payeeA.id,
+          month: '2026-12',
+          kind: 'salary',
+          method: 'cash_courier',
+          courierSupervisorId: 'usr_courier2',
+          amountPaise: 700000,
+          paymentDate: today,
+          note: 'Secret private salary note',
+          siteId: TEST_SITE.id,
+        }),
+      }, env)
+    ).json()) as { payment: { id: string } }).payment;
+
+    const proofPut = await app.request(`/api/salary/payments/${job1.id}/proof`, {
+      method: 'PUT',
+      headers: { Cookie: ownerCookie, 'Content-Type': 'image/jpeg' },
+      body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+    }, env);
+    expect(proofPut.status).toBe(200);
+
+    // Job 2: Direct bank ₹4,000 for Bala
+    const job2 = ((await (
+      await app.request('/api/salary/payments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId: payeeB.id,
+          month: '2026-12',
+          kind: 'advance',
+          method: 'direct_bank',
+          amountPaise: 400000,
+          paymentDate: today,
+          note: 'Secret Bala advance',
+        }),
+      }, env)
+    ).json()) as { payment: { id: string } }).payment;
+
+    // --- PRIVACY CHECKS ---
+    // Other supervisor & Payee B cannot hit Owner register, Payees, CSV, Daily Summary, or Asha's proof
+    for (const badCookie of [otherSupCookie, payeeBCookie, courierCookie]) {
+      expect((await app.request('/api/salary/payments', { headers: { Cookie: badCookie } }, env)).status).toBe(403);
+      expect((await app.request('/api/salary/payees', { headers: { Cookie: badCookie } }, env)).status).toBe(403);
+      expect((await app.request('/api/salary/export.csv', { headers: { Cookie: badCookie } }, env)).status).toBe(403);
+      expect((await app.request('/api/admin/daily-summary', { headers: { Cookie: badCookie } }, env)).status).toBe(403);
+    }
+    // Courier & Payee B & Other Sup cannot read Asha's proof photo; Asha & Owner CAN
+    expect((await app.request(`/api/salary/payments/${job1.id}/proof`, { headers: { Cookie: payeeBCookie } }, env)).status).toBe(403);
+    expect((await app.request(`/api/salary/payments/${job1.id}/proof`, { headers: { Cookie: courierCookie } }, env)).status).toBe(403);
+    expect((await app.request(`/api/salary/payments/${job1.id}/proof`, { headers: { Cookie: payeeACookie } }, env)).status).toBe(200);
+
+    // Other supervisor has 0 courier jobs and 0 my-payments
+    const otherJobs = await (await app.request('/api/salary/courier-jobs', { headers: { Cookie: otherSupCookie } }, env)).json() as { jobs: unknown[] };
+    const otherMy = await (await app.request('/api/salary/my-payments', { headers: { Cookie: otherSupCookie } }, env)).json() as { payments: unknown[] };
+    expect(otherJobs.jobs.length).toBe(0);
+    expect(otherMy.payments.length).toBe(0);
+
+    // Payee A sees ONLY Asha's job, never Bala's
+    const ashaMy = await (await app.request('/api/salary/my-payments', { headers: { Cookie: payeeACookie } }, env)).json() as {
+      payments: Array<{ id: string }>;
+    };
+    expect(ashaMy.payments.map((p) => p.id)).toEqual([job1.id]);
+
+    // Payee B cannot confirm Asha's job or deposit/confirm courier's job
+    expect((await app.request(`/api/salary/payments/${job1.id}/payee-confirm`, { method: 'POST', headers: { Cookie: payeeBCookie } }, env)).status).toBe(403);
+    expect((await app.request(`/api/salary/payments/${job1.id}/courier-confirm`, { method: 'POST', headers: { Cookie: payeeBCookie } }, env)).status).toBe(403);
+
+    // Courier sees ONLY payeeName & amountPaise of jobs assigned to him (no kind, month, note, siteName, etc.)
+    const courierJobs = await (await app.request('/api/salary/courier-jobs', { headers: { Cookie: courierCookie } }, env)).json() as {
+      jobs: Array<Record<string, unknown>>;
+    };
+    expect(courierJobs.jobs.length).toBe(1);
+    expect(courierJobs.jobs[0]!.payeeName).toBe('Asha Worker');
+    expect(courierJobs.jobs[0]!.amountPaise).toBe(700000);
+    expect(courierJobs.jobs[0]!).not.toHaveProperty('kind');
+    expect(courierJobs.jobs[0]!).not.toHaveProperty('month');
+    expect(courierJobs.jobs[0]!).not.toHaveProperty('note');
+    expect(courierJobs.jobs[0]!).not.toHaveProperty('siteName');
+
+    // Salary NEVER leaks into site ledger, CSV, large flags, or daily review
+    const siteLedger = await (await app.request('/api/ledger/transactions', { headers: { Cookie: ownerCookie } }, env)).json() as {
+      summary: { receivedPaise: number; paidPaise: number; count: number };
+      bySite: unknown[];
+    };
+    expect(siteLedger.summary.count).toBe(0);
+    expect(siteLedger.summary.paidPaise).toBe(0);
+    const ledgerCsv = await (await app.request('/api/admin/export.csv', { headers: { Cookie: ownerCookie } }, env)).text();
+    expect(ledgerCsv).not.toContain('Asha Worker');
+    expect(ledgerCsv).not.toContain('Secret private salary note');
+    const revQueue = await (await app.request('/api/admin/reviews', { headers: { Cookie: ownerCookie } }, env)).json() as { entries: unknown[] };
+    expect(revQueue.entries.length).toBe(0);
+
+    // --- CASH COUNT & DAILY SUMMARY INTEGRATION ---
+    // While job1 awaits courier confirm: status hasPendingSalaryConfirmation = true & cash count blocked (409)
+    const statusBeforeConfirm = await (
+      await app.request('/api/ledger/cash-counts/status', { headers: { Cookie: courierCookie } }, env)
+    ).json() as { hasPendingSalaryConfirmation?: boolean; heldSalaryCashPaise?: number };
+    expect(statusBeforeConfirm.hasPendingSalaryConfirmation).toBe(true);
+    expect(statusBeforeConfirm.heldSalaryCashPaise).toBe(0);
+
+    const blockedCount = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: courierCookie },
+        body: JSON.stringify({ countedPaise: 0 }),
+      },
+      env
+    );
+    expect(blockedCount.status).toBe(409);
+
+    // Courier confirms "I received ₹7,000" -> unblocked & heldSalaryCashPaise = 700,000
+    await app.request(`/api/salary/payments/${job1.id}/courier-confirm`, { method: 'POST', headers: { Cookie: courierCookie } }, env);
+    const statusAfterConfirm = await (
+      await app.request('/api/ledger/cash-counts/status', { headers: { Cookie: courierCookie } }, env)
+    ).json() as { hasPendingSalaryConfirmation?: boolean; heldSalaryCashPaise?: number };
+    expect(statusAfterConfirm.hasPendingSalaryConfirmation).toBe(false);
+    expect(statusAfterConfirm.heldSalaryCashPaise).toBe(700000);
+
+    // Cash count expects ₹7,000 (0 site cash + 7,000 held salary cash), separate from courier's normal ledger balance (still 0!)
+    const courierLedger = await (await app.request('/api/ledger/transactions', { headers: { Cookie: courierCookie } }, env)).json() as {
+      summary: { balancePaise: number };
+    };
+    expect(courierLedger.summary.balancePaise).toBe(0);
+
+    const cntRes = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: courierCookie },
+        body: JSON.stringify({ countedPaise: 700000, note: 'Holding salary cash' }),
+      },
+      env
+    );
+    expect(cntRes.status).toBe(201);
+    const cntJson = (await cntRes.json()) as { count: { id: string; expectedPaise: number; differencePaise: number } };
+    expect(cntJson.count.expectedPaise).toBe(700000);
+    expect(cntJson.count.differencePaise).toBe(0);
+
+    // Accept baseline while holding ₹7,000 salary cash, then confirm it does NOT double-count (expected still 700,000; drops to 0 after deposit!)
+    await app.request(`/api/admin/cash-counts/${cntJson.count.id}/accept`, { method: 'POST', headers: { Cookie: ownerCookie } }, env);
+
+    const adminCountsWhileHeld = await (
+      await app.request('/api/admin/cash-counts', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as { supervisors: Array<{ supervisorId: string; expectedCashPaise: number; siteExpectedCashPaise?: number; heldSalaryCashPaise?: number }> };
+    const kishanWhileHeld = adminCountsWhileHeld.supervisors.find((s) => s.supervisorId === 'usr_courier2')!;
+    expect(kishanWhileHeld.heldSalaryCashPaise).toBe(700000);
+    expect(kishanWhileHeld.expectedCashPaise).toBe(700000);
+
+    // Simulate > 2 days passing before deposit -> Daily Summary detects salaryOverdueDepositCount = 1
+    await db
+      .prepare('UPDATE salary_payments SET courier_confirmed_at = ? WHERE id = ?')
+      .bind(Date.now() - 3 * 24 * 60 * 60 * 1000, job1.id)
+      .run();
+    // Adjust baseline created_at earlier slightly or leave baseline later? Keeping baseline earlier so heldAtBaseline stays valid!
+    await db
+      .prepare('UPDATE cash_counts SET created_at = ? WHERE id = ?')
+      .bind(Date.now() - 2 * 24 * 60 * 60 * 1000, cntJson.count.id)
+      .run();
+
+    const sumOverdue = await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as {
+      supervisors: Array<{ supervisorId: string; expectedCashInHandPaise: number; heldSalaryCashPaise?: number }>;
+      pending: { salaryAwaitingCourierCount: number; salaryOverdueDepositCount: number; salaryMismatchCount: number; salaryAwaitingPayeeCount: number };
+    };
+    expect(sumOverdue.pending.salaryOverdueDepositCount).toBe(1);
+    expect(sumOverdue.pending.salaryAwaitingCourierCount).toBe(0);
+    expect(sumOverdue.supervisors.find((s) => s.supervisorId === 'usr_courier2')?.heldSalaryCashPaise).toBe(700000);
+
+    // Courier deposits ₹6,800 (mismatch!) -> heldSalaryCashPaise drops to 0, expectedCashInHand drops to 0, mismatch = 1 & awaitingPayee = 1
+    const slip = new FormData();
+    slip.append('depositedAmountPaise', '680000');
+    slip.append('file', new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], 's.jpg', { type: 'image/jpeg' }));
+    await app.request(`/api/salary/payments/${job1.id}/courier-deposit`, { method: 'POST', headers: { Cookie: courierCookie }, body: slip }, env);
+
+    const sumAfterDep = await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as {
+      supervisors: Array<{ supervisorId: string; expectedCashInHandPaise: number; heldSalaryCashPaise?: number }>;
+      pending: { salaryOverdueDepositCount: number; salaryMismatchCount: number; salaryAwaitingPayeeCount: number };
+    };
+    expect(sumAfterDep.pending.salaryOverdueDepositCount).toBe(0);
+    expect(sumAfterDep.pending.salaryMismatchCount).toBe(1);
+    expect(sumAfterDep.pending.salaryAwaitingPayeeCount).toBe(1);
+    expect(sumAfterDep.supervisors.find((s) => s.supervisorId === 'usr_courier2')?.heldSalaryCashPaise).toBe(0);
+    expect(sumAfterDep.supervisors.find((s) => s.supervisorId === 'usr_courier2')?.expectedCashInHandPaise).toBe(0);
+    expect(job2.id).toBeTruthy();
+  });
 });

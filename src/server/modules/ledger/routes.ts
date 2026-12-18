@@ -23,7 +23,12 @@ import {
   SupervisorReplySchema,
   UpdateTransactionSchema,
 } from '../../../shared/schemas';
-import { computeExpectedCashBalance, getSupervisorCashCountMeta, hasPendingCashHandover } from './cashCount';
+import { hasPendingCourierSalaryConfirmation } from '../salary/helpers';
+import {
+  computeExpectedCashBalance,
+  getSupervisorCashCountMeta,
+  hasPendingCashHandover,
+} from './cashCount';
 import {
   cancelTransactionAndHandoverAtomically,
   findHandoverForTransaction,
@@ -1039,7 +1044,10 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
       .where(eq(users.id, user.id))
       .limit(1)
   )[0];
-  const meta = await getSupervisorCashCountMeta(db, user.id, userRow?.createdAt ?? Date.now());
+  const [meta, exp] = await Promise.all([
+    getSupervisorCashCountMeta(db, user.id, userRow?.createdAt ?? Date.now()),
+    computeExpectedCashBalance(db, user.id),
+  ]);
 
   return c.json({
     lastCount: meta.lastCount,
@@ -1047,6 +1055,9 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
     hasAcceptedBaseline: meta.hasAcceptedBaseline,
     pendingSurpriseRequest: meta.pendingSurpriseRequest,
     hasPendingHandover: meta.hasPendingHandover,
+    hasPendingSalaryConfirmation: meta.hasPendingSalaryConfirmation,
+    heldSalaryCashPaise: meta.balanceHidden ? undefined : exp.heldSalaryCashPaise,
+    siteExpectedCashPaise: meta.balanceHidden ? undefined : exp.siteExpectedPaise,
     isOverdue: meta.isOverdue,
     voidedWeeklyRecount: meta.voidedWeeklyRecount,
     balanceHidden: meta.balanceHidden,
@@ -1072,6 +1083,12 @@ ledgerRoutes.post('/cash-counts', async (c) => {
   if (await hasPendingCashHandover(db, user.id)) {
     return c.json(
       { error: 'Confirm or dispute pending cash handovers before submitting a cash count' },
+      409
+    );
+  }
+  if (await hasPendingCourierSalaryConfirmation(db, user.id)) {
+    return c.json(
+      { error: 'Confirm pending salary cash receipt before submitting a cash count' },
       409
     );
   }

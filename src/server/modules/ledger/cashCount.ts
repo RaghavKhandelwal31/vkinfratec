@@ -1,6 +1,11 @@
 import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { AppDatabase } from '../../types';
 import { cashCountRequests, cashCounts, cashHandovers, transactions } from '../../db/schema';
+import {
+  getCourierHeldSalaryCashAtTimePaise,
+  getCourierHeldSalaryCashPaise,
+  hasPendingCourierSalaryConfirmation,
+} from '../salary/helpers';
 
 export async function hasPendingCashHandover(
   db: AppDatabase,
@@ -21,6 +26,8 @@ export async function computeExpectedCashBalance(
   supervisorId: string
 ): Promise<{
   expectedPaise: number;
+  siteExpectedPaise: number;
+  heldSalaryCashPaise: number;
   baselineCount: { id: string; countedPaise: number; createdAt: number } | null;
 }> {
   const baselineRows = await db
@@ -51,17 +58,26 @@ export async function computeExpectedCashBalance(
     conds.push(gt(transactions.createdAt, baseline.createdAt));
   }
 
-  const rows = await db
-    .select({
-      receivedCash: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
-      paidCash: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'paid' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
-    })
-    .from(transactions)
-    .where(and(...conds));
+  const [rows, heldSalaryCashPaise, heldAtBaseline] = await Promise.all([
+    db
+      .select({
+        receivedCash: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+        paidCash: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'paid' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+      })
+      .from(transactions)
+      .where(and(...conds)),
+    getCourierHeldSalaryCashPaise(db, supervisorId),
+    baseline ? getCourierHeldSalaryCashAtTimePaise(db, supervisorId, baseline.createdAt) : Promise.resolve(0),
+  ]);
 
   const delta = Number(rows[0]?.receivedCash ?? 0) - Number(rows[0]?.paidCash ?? 0);
+  const siteBaselinePortion = baseline ? baseline.countedPaise - heldAtBaseline : 0;
+  const siteExpectedPaise = siteBaselinePortion + delta;
+
   return {
-    expectedPaise: (baseline?.countedPaise ?? 0) + delta,
+    expectedPaise: siteExpectedPaise + heldSalaryCashPaise,
+    siteExpectedPaise,
+    heldSalaryCashPaise,
     baselineCount: baseline,
   };
 }
@@ -80,6 +96,7 @@ export async function getSupervisorCashCountMeta(
     latestVoidedWeeklyRows,
     pendingSurpriseRows,
     hasPendingHandover,
+    hasPendingSalaryConfirmation,
   ] = await Promise.all([
     db
       .select()
@@ -132,6 +149,7 @@ export async function getSupervisorCashCountMeta(
       .orderBy(desc(cashCountRequests.requestedAt))
       .limit(1),
     hasPendingCashHandover(db, supervisorId),
+    hasPendingCourierSalaryConfirmation(db, supervisorId),
   ]);
 
   const lastCount = validLatestRows[0] ?? null;
@@ -154,6 +172,7 @@ export async function getSupervisorCashCountMeta(
     recentCounts,
     pendingSurpriseRequest,
     hasPendingHandover,
+    hasPendingSalaryConfirmation,
     hasAcceptedBaseline,
     isOverdue,
     voidedWeeklyRecount,
