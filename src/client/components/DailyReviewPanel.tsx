@@ -76,10 +76,10 @@ export function DailyReviewPanel({
           type="button"
           disabled={loading}
           onClick={onRefresh}
-          className="min-h-10 px-3 rounded-xl bg-white border border-[#E2DFD7] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          className="min-h-11 px-3.5 rounded-xl bg-white border border-[#E2DFD7] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
+          <span>{lang === 'hi' ? 'रिफ्रेश' : 'Refresh'}</span>
         </button>
       </div>
 
@@ -127,14 +127,15 @@ export function DailyReviewPanel({
                       <span>{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
                     </div>
                     <div className="text-xs text-slate-600">
-                      {tx.supervisorName} • {tx.siteName} • {tx.txnDate} • {tx.mode.toUpperCase()}
+                      {tx.supervisorName} • {tx.siteName} •{' '}
+                      <span className="whitespace-nowrap">{tx.txnDate}</span> • {t[tx.mode]}
                     </div>
                     <div className="text-[11px] font-semibold text-slate-500">
                       {t.savedTimeLabel}: {new Date(tx.createdAt).toLocaleString('en-IN')}
                     </div>
                   </div>
                   <div
-                    className={`font-mono-num font-extrabold text-lg shrink-0 ${
+                    className={`font-mono-num font-extrabold text-lg whitespace-nowrap shrink-0 ${
                       isCancelled
                         ? 'text-slate-400 line-through'
                         : isRec
@@ -170,10 +171,10 @@ export function DailyReviewPanel({
                           <button
                             type="button"
                             onClick={() => onPreviewUrl(`/api/ledger/reviews/${rev.id}/photo`)}
-                            className="mt-1 min-h-8 px-2.5 rounded-lg bg-white border border-slate-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                            className="mt-1 min-h-11 px-3 rounded-lg bg-white border border-slate-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                           >
                             <FileImage className="w-3.5 h-3.5" />
-                            {t.viewBill}
+                            {lang === 'hi' ? 'जवाब फोटो' : 'Reply Photo'}
                           </button>
                         ) : null}
                       </div>
@@ -186,7 +187,7 @@ export function DailyReviewPanel({
                     <button
                       type="button"
                       onClick={() => onPreviewUrl(`/api/ledger/transactions/${tx.id}/receipt`)}
-                      className="min-h-10 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-11 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <FileImage className="w-4 h-4" />
                       {t.viewBill}
@@ -196,7 +197,7 @@ export function DailyReviewPanel({
                     type="button"
                     disabled={busyId === tx.id}
                     onClick={() => void handleChecked(tx.id)}
-                    className="min-h-10 px-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    className="min-h-11 px-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                   >
                     <Check className="w-4 h-4" />
                     {t.markChecked}
@@ -208,7 +209,7 @@ export function DailyReviewPanel({
                       setQueryTargetId(queryTargetId === tx.id ? null : tx.id);
                       setQueryNote('');
                     }}
-                    className="min-h-10 px-3.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-11 px-3.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <HelpCircle className="w-4 h-4" />
                     {t.queryBtn}
@@ -222,15 +223,15 @@ export function DailyReviewPanel({
                       value={queryNote}
                       onChange={(e) => setQueryNote(e.target.value)}
                       placeholder={lang === 'hi' ? 'सवाल लिखें...' : 'Ask supervisor about this entry...'}
-                      className="flex-1 min-h-10 px-3 rounded-xl border-2 border-amber-300 text-xs"
+                      className="flex-1 min-h-11 px-3 rounded-xl border-2 border-amber-300 text-xs"
                     />
                     <button
                       type="button"
                       disabled={busyId === tx.id}
                       onClick={() => void handleQuerySubmit(tx.id)}
-                      className="min-h-10 px-3.5 rounded-xl bg-[#1E293B] text-white text-xs font-bold cursor-pointer"
+                      className="min-h-11 px-4 rounded-xl bg-[#1E293B] text-white text-xs font-bold cursor-pointer"
                     >
-                      Send
+                      {lang === 'hi' ? 'भेजें' : 'Send'}
                     </button>
                   </div>
                 ) : null}

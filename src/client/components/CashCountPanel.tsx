@@ -180,7 +180,8 @@ export function CashCountPanel({
               <div>
                 <div>{t.surpriseCountBanner}</div>
                 <div className="text-xs font-normal mt-0.5">
-                  Requested: {new Date(supStatus.pendingSurpriseRequest.requestedAt).toLocaleString('en-IN')}
+                  {lang === 'hi' ? 'मांग समय: ' : 'Requested: '}
+                  {new Date(supStatus.pendingSurpriseRequest.requestedAt).toLocaleString('en-IN')}
                   {supStatus.pendingSurpriseRequest.note ? ` • ${supStatus.pendingSurpriseRequest.note}` : ''}
                 </div>
               </div>
@@ -292,7 +293,7 @@ export function CashCountPanel({
 
           <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
             <h3 className="text-sm font-extrabold text-slate-700">
-              {t.recentTitle} ({supStatus?.recentCounts.length ?? 0})
+              {lang === 'hi' ? 'पिछली कैश गिनती' : 'Past Cash Counts'} ({supStatus?.recentCounts.length ?? 0})
             </h3>
             {!supStatus || supStatus.recentCounts.length === 0 ? (
               <div className="text-xs text-slate-500">{t.noEntries}</div>
@@ -350,7 +351,7 @@ export function CashCountPanel({
               role="dialog"
               aria-modal="true"
             >
-              <div className="w-full max-w-md bg-white rounded-2xl overflow-hidden border-2 border-[#E2DFD7] shadow-xl">
+              <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] shadow-xl">
                 <div className="px-5 py-4 bg-[#1E293B] text-white flex items-center gap-3">
                   <Calculator className="w-6 h-6 text-amber-400" />
                   <h2 className="text-lg font-extrabold">{t.confirmCountTitle}</h2>
@@ -439,7 +440,7 @@ export function CashCountPanel({
                         <span>{s.supervisorName}</span>
                         {s.isOverdue ? (
                           <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-extrabold">
-                            {t.countOverdueBadge} ({s.daysSinceLast}d)
+                            {lang === 'hi' ? `बाकी (${s.daysSinceLast} दिन)` : `Overdue (${s.daysSinceLast}d)`}
                           </span>
                         ) : null}
                         {s.pendingSurpriseRequest ? (
@@ -449,19 +450,22 @@ export function CashCountPanel({
                         ) : null}
                       </div>
                       <div className="text-slate-600">
-                        {t.countExpected}: {formatINR(s.expectedCashPaise)}
+                        {t.countExpected}:{' '}
+                        <span className="whitespace-nowrap">{formatINR(s.expectedCashPaise)}</span>
                         {(s.heldSalaryCashPaise ?? 0) > 0
                           ? ` (${t.salarySiteExpectedLine}: ${formatINR(s.siteExpectedCashPaise ?? 0)} + ${t.salaryHeldCashLine}: ${formatINR(s.heldSalaryCashPaise ?? 0)})`
                           : ''}
                         {s.lastCount
-                          ? ` • Last ${formatINR(s.lastCount.countedPaise)} (${new Date(s.lastCount.createdAt).toLocaleDateString('en-IN')})`
-                          : ' • No count yet'}
+                          ? ` • ${lang === 'hi' ? 'अंतिम' : 'Last'} ${formatINR(s.lastCount.countedPaise)} (${new Date(s.lastCount.createdAt).toLocaleDateString('en-IN')})`
+                          : lang === 'hi'
+                            ? ' • अभी कोई गिनती नहीं'
+                            : ' • No count yet'}
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       {s.lastCount ? (
                         <span
-                          className={`font-mono-num font-extrabold ${
+                          className={`font-mono-num font-extrabold whitespace-nowrap ${
                             s.lastCount.differencePaise === 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
                           }`}
                         >
@@ -473,7 +477,7 @@ export function CashCountPanel({
                           type="button"
                           disabled={busy}
                           onClick={() => void handleRequestSurprise(s.supervisorId)}
-                          className="min-h-9 px-3 rounded-lg bg-[#1E293B] text-white font-bold cursor-pointer disabled:opacity-60"
+                          className="min-h-11 px-3.5 rounded-xl bg-[#1E293B] text-white font-bold cursor-pointer disabled:opacity-60"
                         >
                           {t.requestSurpriseCount}
                         </button>
@@ -501,20 +505,29 @@ export function CashCountPanel({
                             sr.status === 'pending' ? 'text-amber-800' : 'text-emerald-800'
                           }
                         >
-                          {sr.status.toUpperCase()}
+                          {sr.status === 'pending'
+                            ? lang === 'hi'
+                              ? 'बाकी'
+                              : 'PENDING'
+                            : lang === 'hi'
+                              ? 'जमा'
+                              : 'SUBMITTED'}
                         </span>
                       </div>
                       <div className="text-slate-600">
-                        Requested: {new Date(sr.requestedAt).toLocaleString('en-IN')}
+                        {lang === 'hi' ? 'मांगा गया: ' : 'Requested: '}
+                        {new Date(sr.requestedAt).toLocaleString('en-IN')}
                         {sr.submittedAt
-                          ? ` • Submitted: ${new Date(sr.submittedAt).toLocaleString('en-IN')}`
-                          : ' • Awaiting supervisor'}
+                          ? ` • ${lang === 'hi' ? 'सबमिट: ' : 'Submitted: '}${new Date(sr.submittedAt).toLocaleString('en-IN')}`
+                          : lang === 'hi'
+                            ? ' • सुपरवाइज़र की प्रतीक्षा'
+                            : ' • Awaiting supervisor'}
                       </div>
                       {sr.note ? <div className="text-slate-500">{sr.note}</div> : null}
                     </div>
                     {sr.differencePaise !== null && sr.differencePaise !== undefined ? (
                       <span
-                        className={`font-mono-num font-extrabold ${
+                        className={`font-mono-num font-extrabold whitespace-nowrap ${
                           sr.differencePaise === 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
                         }`}
                       >
@@ -529,7 +542,7 @@ export function CashCountPanel({
 
           <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
             <h3 className="text-sm font-extrabold text-slate-700">
-              Count History ({adminData?.counts.length ?? 0})
+              {lang === 'hi' ? 'गिनती इतिहास' : 'Count History'} ({adminData?.counts.length ?? 0})
             </h3>
             <div className="divide-y divide-slate-100 space-y-2">
               {adminData?.counts.map((cnt) => (
@@ -575,13 +588,13 @@ export function CashCountPanel({
                       </div>
                     ) : null}
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     {cnt.canAcceptBaseline ? (
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => void handleAcceptBaseline(cnt.id)}
-                        className="min-h-9 px-3 rounded-lg bg-[#047857] text-white font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        className="min-h-11 px-3 rounded-xl bg-[#047857] text-white font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         {t.acceptBaselineBtn}
@@ -596,7 +609,7 @@ export function CashCountPanel({
                           setVoidReason('');
                           setError('');
                         }}
-                        className="min-h-9 px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        className="min-h-11 px-3 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                       >
                         <XCircle className="w-3.5 h-3.5" />
                         {t.voidCountBtn}
@@ -614,7 +627,7 @@ export function CashCountPanel({
               role="dialog"
               aria-modal="true"
             >
-              <div className="w-full max-w-md bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3">
+              <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3">
                 <h3 className="text-lg font-extrabold text-slate-900">{t.voidCountTitle}</h3>
                 <p className="text-sm font-bold text-slate-700">
                   {voidTarget.supervisorName} • {formatINR(voidTarget.countedPaise)} ({t.countDifference}:{' '}
@@ -663,7 +676,7 @@ export function CashCountPanel({
                     onClick={() => setVoidTarget(null)}
                     className="min-h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer"
                   >
-                    {t.cancel}
+                    {lang === 'hi' ? 'वापस जाएं' : 'Back'}
                   </button>
                 </div>
               </div>
