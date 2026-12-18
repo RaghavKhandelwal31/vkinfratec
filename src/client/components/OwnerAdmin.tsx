@@ -15,6 +15,7 @@ import {
 import type { Dict, Lang } from '@shared/i18n';
 import { paiseToRupeesInput, rupeesToPaise } from '@shared/money';
 import { ApiError, apiJson, type AdminOverview } from '../lib/api';
+import { isValidFourDigitPin, sanitizeFourDigitPinInput } from '../lib/uiHelpers';
 
 interface OwnerAdminProps {
   lang: Lang;
@@ -57,6 +58,12 @@ export function OwnerAdmin({
   // Inline user display name editor
   const [editingNameUserId, setEditingNameUserId] = useState<string | null>(null);
   const [editUserName, setEditUserName] = useState('');
+
+  // Reset PIN modal
+  const [resetPinTarget, setResetPinTarget] = useState<{ id: string; name: string } | null>(null);
+  const [newPinInput, setNewPinInput] = useState('');
+  const [resetPinError, setResetPinError] = useState('');
+  const [resetPinBusy, setResetPinBusy] = useState(false);
 
   // New Site form
   const [siteName, setSiteName] = useState('');
@@ -170,18 +177,29 @@ export function OwnerAdmin({
     }
   };
 
-  const handleResetPin = async (userId: string) => {
-    const newPin = window.prompt('Enter new 4-digit PIN:');
-    if (!newPin) return;
+  const handleResetPinSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!resetPinTarget || resetPinBusy) return;
+    if (!isValidFourDigitPin(newPinInput)) {
+      setResetPinError(lang === 'hi' ? 'कृपया पूरे 4 अंकों का पिन लिखें' : 'Please enter a 4-digit PIN');
+      return;
+    }
+    setResetPinError('');
+    setResetPinBusy(true);
     try {
-      await apiJson(`/api/admin/users/${userId}/reset-pin`, {
+      await apiJson(`/api/admin/users/${resetPinTarget.id}/reset-pin`, {
         method: 'POST',
-        body: JSON.stringify({ pin: newPin }),
+        body: JSON.stringify({ pin: newPinInput }),
       });
-      flash('PIN updated');
+      const updatedName = resetPinTarget.name;
+      setResetPinTarget(null);
+      setNewPinInput('');
+      flash(lang === 'hi' ? `${updatedName} का पिन बदल गया` : `PIN updated for ${updatedName}`);
       await onReload();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'PIN reset failed');
+      setResetPinError(err instanceof Error ? err.message : 'PIN reset failed');
+    } finally {
+      setResetPinBusy(false);
     }
   };
 
@@ -609,7 +627,11 @@ export function OwnerAdmin({
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleResetPin(u.id)}
+                        onClick={() => {
+                          setResetPinTarget({ id: u.id, name: u.name });
+                          setNewPinInput('');
+                          setResetPinError('');
+                        }}
                         className="min-h-11 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
                       >
                         <KeyRound className="w-3.5 h-3.5" />
@@ -948,6 +970,64 @@ export function OwnerAdmin({
           )}
         </div>
       </section>
+
+      {resetPinTarget ? (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => void handleResetPinSubmit(e)}
+            className="w-full max-w-sm max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3"
+          >
+            <h3 className="text-lg font-extrabold text-slate-900">{t.resetPin}</h3>
+            <p className="text-sm font-bold text-slate-700">{resetPinTarget.name}</p>
+            <div>
+              <label htmlFor="reset-pin-input" className="block text-xs font-bold text-slate-700 mb-1">
+                {lang === 'hi' ? 'नया 4 अंकों का पिन' : 'New 4-digit PIN'}
+              </label>
+              <input
+                id="reset-pin-input"
+                type="password"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                maxLength={4}
+                autoComplete="new-password"
+                value={newPinInput}
+                onChange={(e) => {
+                  setResetPinError('');
+                  setNewPinInput(sanitizeFourDigitPinInput(e.target.value));
+                }}
+                placeholder="••••"
+                className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-2xl font-mono-num font-extrabold tracking-[0.4em] text-center"
+              />
+            </div>
+            {resetPinError ? (
+              <div role="alert" className="text-xs font-bold text-red-700">
+                {resetPinError}
+              </div>
+            ) : null}
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={resetPinBusy}
+                className="flex-1 min-h-11 px-4 rounded-xl bg-[#1E293B] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+              >
+                {lang === 'hi' ? 'नया पिन सेव करें' : 'Save New PIN'}
+              </button>
+              <button
+                type="button"
+                disabled={resetPinBusy}
+                onClick={() => setResetPinTarget(null)}
+                className="min-h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer"
+              >
+                {lang === 'hi' ? 'वापस जाएं' : 'Back'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
     </div>
   );
 }

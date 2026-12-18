@@ -42,6 +42,8 @@ export function CashCountPanel({
   const [pendingConfirm, setPendingConfirm] = useState<{ countedPaise: number; note: string } | null>(
     null
   );
+  const [surpriseTarget, setSurpriseTarget] = useState<{ id: string; name: string } | null>(null);
+  const [surpriseNote, setSurpriseNote] = useState('');
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -111,20 +113,17 @@ export function CashCountPanel({
     }
   };
 
-  const handleRequestSurprise = async (supervisorId: string) => {
-    if (busy) return;
-    const reqNote = window.prompt(
-      lang === 'hi' ? 'टिप / नोट (वैकल्पिक):' : 'Note for surprise count (optional):',
-      ''
-    );
-    if (reqNote === null) return;
+  const handleRequestSurprise = async () => {
+    if (!surpriseTarget || busy) return;
     setError('');
     setBusy(true);
     try {
       await apiJson('/api/admin/cash-counts/request', {
         method: 'POST',
-        body: JSON.stringify({ supervisorId, note: reqNote.trim() }),
+        body: JSON.stringify({ supervisorId: surpriseTarget.id, note: surpriseNote.trim() }),
       });
+      setSurpriseTarget(null);
+      setSurpriseNote('');
       onChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Request failed');
@@ -476,7 +475,11 @@ export function CashCountPanel({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void handleRequestSurprise(s.supervisorId)}
+                          onClick={() => {
+                            setError('');
+                            setSurpriseTarget({ id: s.supervisorId, name: s.supervisorName });
+                            setSurpriseNote('');
+                          }}
                           className="min-h-11 px-3.5 rounded-xl bg-[#1E293B] text-white font-bold cursor-pointer disabled:opacity-60"
                         >
                           {t.requestSurpriseCount}
@@ -620,6 +623,60 @@ export function CashCountPanel({
               ))}
             </div>
           </section>
+
+          {surpriseTarget ? (
+            <div
+              className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+              role="dialog"
+              aria-modal="true"
+            >
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleRequestSurprise();
+                }}
+                className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3"
+              >
+                <h3 className="text-lg font-extrabold text-slate-900">{t.requestSurpriseCount}</h3>
+                <p className="text-sm font-bold text-slate-700">{surpriseTarget.name}</p>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {lang === 'hi' ? 'टिप / नोट (वैकल्पिक)' : 'Note for surprise count (optional)'}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={200}
+                    value={surpriseNote}
+                    onChange={(e) => setSurpriseNote(e.target.value)}
+                    placeholder={lang === 'hi' ? 'कोई निर्देश लिखें (वैकल्पिक)...' : 'Optional instruction...'}
+                    className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+                  />
+                </div>
+                {error ? (
+                  <div role="alert" className="text-xs font-bold text-red-700">
+                    {error}
+                  </div>
+                ) : null}
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="flex-1 min-h-11 px-4 rounded-xl bg-[#1E293B] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {t.requestSurpriseCount}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setSurpriseTarget(null)}
+                    className="min-h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer"
+                  >
+                    {lang === 'hi' ? 'वापस जाएं' : 'Back'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          ) : null}
 
           {voidTarget ? (
             <div
