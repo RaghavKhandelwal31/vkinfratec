@@ -447,8 +447,8 @@ export function SupervisorEntry({
                     : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-900 hover:bg-slate-200/70'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0 opacity-85" strokeWidth={2.2} />
-                <span className="text-xs sm:text-sm font-bold leading-tight break-words min-w-0">
+                <Icon className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 opacity-85" strokeWidth={2.2} />
+                <span className="text-xs sm:text-sm font-bold leading-tight min-w-0">
                   {lang === 'hi' ? head.nameHi : head.nameEn}
                 </span>
               </button>
@@ -620,24 +620,24 @@ export function SupervisorEntry({
                 </div>
               </div>
 
-              <dl className="text-sm space-y-1.5">
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-500 shrink-0">{t.siteLabel}</dt>
-                  <dd className="font-bold text-slate-900 text-right break-words min-w-0">
+              <dl className="text-sm space-y-2">
+                <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-2">
+                  <dt className="text-xs sm:text-sm text-slate-500">{t.siteLabel}</dt>
+                  <dd className="font-bold text-slate-900 sm:text-right break-words min-w-0">
                     {selectedSite?.name}
                   </dd>
                 </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-500 shrink-0">{t.headLabel}</dt>
-                  <dd className="font-bold text-slate-900 text-right break-words min-w-0">
+                <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-2">
+                  <dt className="text-xs sm:text-sm text-slate-500">{t.headLabel}</dt>
+                  <dd className="font-bold text-slate-900 sm:text-right break-words min-w-0">
                     {lang === 'hi' ? selectedHead.nameHi : selectedHead.nameEn}
                     {selectedCategory ? ` (${lang === 'hi' ? selectedCategory.nameHi : selectedCategory.nameEn})` : ''}
                   </dd>
                 </div>
                 {details.trim() ? (
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-slate-500 shrink-0">{t.detailsLabel}</dt>
-                    <dd className="font-bold text-slate-900 text-right break-words min-w-0">
+                  <div className="flex flex-col sm:flex-row sm:justify-between gap-0.5 sm:gap-2">
+                    <dt className="text-xs sm:text-sm text-slate-500">{t.detailsLabel}</dt>
+                    <dd className="font-bold text-slate-900 sm:text-right break-words line-clamp-3 min-w-0">
                       {details.trim()}
                     </dd>
                   </div>

@@ -260,7 +260,7 @@ export function SupervisorHistory({
                     </div>
                     <div className="min-w-0">
                       <div className="font-bold text-slate-900 text-base flex items-center gap-1.5 flex-wrap">
-                        <span className="break-words">{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
+                        <span className="leading-snug">{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
                         {tx.verificationStatus === 'unverified' && !isCancelled ? (
                           <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold uppercase">
                             {t.unverifiedBadge}
@@ -277,11 +277,6 @@ export function SupervisorHistory({
                           </span>
                         ) : null}
                       </div>
-                      <div className="text-xs font-medium text-slate-600 break-words leading-snug">
-                        {tx.siteName} • <span className="whitespace-nowrap">{tx.txnDate}</span> •{' '}
-                        {t[tx.mode]}
-                        {tx.payerName ? ` • ${tx.payerName}` : ''}
-                      </div>
                     </div>
                   </div>
 
@@ -297,6 +292,12 @@ export function SupervisorHistory({
                     {isReceived ? '+' : '-'}
                     {formatINR(tx.amountPaise)}
                   </div>
+                </div>
+
+                <div className="text-xs font-medium text-slate-600 leading-snug">
+                  {tx.siteName} • <span className="whitespace-nowrap">{tx.txnDate}</span> •{' '}
+                  {t[tx.mode]}
+                  {tx.payerName ? ` • ${tx.payerName}` : ''}
                 </div>
 
                 {isCancelled && tx.cancelReason ? (
