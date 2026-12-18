@@ -70,3 +70,11 @@ export function buildSupervisorTodoItems(input: SupervisorTodoInput): Supervisor
   return items;
 }
 
+export function shouldShowMainAttachPhoto(tx: {
+  receiptKey?: string | null;
+  cancelledAt?: number | null;
+  reviewStatus?: string | null;
+}): boolean {
+  return !tx.receiptKey && !tx.cancelledAt && tx.reviewStatus !== 'queried';
+}
+

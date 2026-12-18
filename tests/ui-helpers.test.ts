@@ -3,6 +3,7 @@ import {
   buildSupervisorTodoItems,
   isValidFourDigitPin,
   sanitizeFourDigitPinInput,
+  shouldShowMainAttachPhoto,
 } from '../src/client/lib/uiHelpers';
 
 describe('PIN dialog input helpers', () => {
@@ -58,5 +59,22 @@ describe('buildSupervisorTodoItems', () => {
     expect(items).toEqual([
       { key: 'weekly_count', targetTab: 'counts', count: 1, urgent: true },
     ]);
+  });
+});
+
+describe('shouldShowMainAttachPhoto', () => {
+  it('hides main Attach Photo on queried entries so only the reply photo button shows', () => {
+    expect(
+      shouldShowMainAttachPhoto({ receiptKey: null, cancelledAt: null, reviewStatus: 'unreviewed' })
+    ).toBe(true);
+    expect(
+      shouldShowMainAttachPhoto({ receiptKey: null, cancelledAt: null, reviewStatus: 'queried' })
+    ).toBe(false);
+    expect(
+      shouldShowMainAttachPhoto({ receiptKey: 'r/1.jpg', cancelledAt: null, reviewStatus: 'unreviewed' })
+    ).toBe(false);
+    expect(
+      shouldShowMainAttachPhoto({ receiptKey: null, cancelledAt: 12345, reviewStatus: 'unreviewed' })
+    ).toBe(false);
   });
 });

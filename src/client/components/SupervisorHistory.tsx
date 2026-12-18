@@ -20,6 +20,7 @@ import {
 } from '../lib/api';
 import { compressReceiptImage } from '../lib/imageCompress';
 import type { OutboxEntry } from '../lib/offlineQueue';
+import { shouldShowMainAttachPhoto } from '../lib/uiHelpers';
 import { OutboxQueueSection } from './OutboxQueueSection';
 import { TransactionEditModal } from './TransactionEditModal';
 import { CorrectionRequestModal } from './CorrectionRequestModal';
@@ -323,7 +324,7 @@ export function SupervisorHistory({
                         <FileImage className="w-4 h-4" />
                         <span>{t.viewBill}</span>
                       </button>
-                    ) : !isCancelled ? (
+                    ) : shouldShowMainAttachPhoto(tx) ? (
                       <label className="min-h-11 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5 cursor-pointer">
                         <Camera className="w-4 h-4" />
                         <span>
