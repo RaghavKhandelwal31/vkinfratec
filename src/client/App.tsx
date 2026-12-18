@@ -67,6 +67,9 @@ import { DailySummaryPanel, type SummaryTargetScreen } from './components/DailyS
 import { SalaryOwnerPanel } from './components/SalaryOwnerPanel';
 import { CourierSalaryCard } from './components/CourierSalaryCard';
 import { PayeeSalaryPanel } from './components/PayeeSalaryPanel';
+import { SupervisorTodoCard } from './components/SupervisorTodoCard';
+import { getWaitingCourierJobs } from './lib/salaryView';
+import { buildSupervisorTodoItems } from './lib/uiHelpers';
 
 type ActiveTab =
   | 'summary'
@@ -74,6 +77,7 @@ type ActiveTab =
   | 'history'
   | 'handovers'
   | 'counts'
+  | 'courier-salary'
   | 'review'
   | 'audit'
   | 'salary'
@@ -563,6 +567,17 @@ export function App() {
       (dailySummary.pending.salaryMismatchCount ?? 0) +
       (dailySummary.pending.salaryAwaitingPayeeCount ?? 0)
     : 0;
+  const courierWaitingCount = getWaitingCourierJobs(courierJobs).length;
+  const supervisorTodoItems = !isOwner
+    ? buildSupervisorTodoItems({
+        pendingSurprise: Boolean(supCountStatus?.pendingSurpriseRequest),
+        overdueWeekly: Boolean(supCountStatus?.isOverdue),
+        voidedWeeklyRecount: Boolean(supCountStatus?.voidedWeeklyRecount),
+        pendingHandoversCount: pendingHandoverBadge,
+        courierWaitingCount,
+        unsyncedCount: visibleOutbox.length,
+      })
+    : [];
   const supervisorsForFilter = adminOverview
     ? adminOverview.users
         .filter((u) => u.role === 'supervisor' || u.role === 'owner')
@@ -576,7 +591,7 @@ export function App() {
     <div className="min-h-dvh bg-[#F7F5F0] text-[#111827]">
       {/* Top Bar */}
       <header className="sticky top-0 z-30 bg-[#1E293B] text-white border-b border-slate-700">
-        <div className="max-w-5xl mx-auto px-3 sm:px-5 h-15 flex items-center justify-between gap-2">
+        <div className="max-w-5xl mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
               <HardHat className="w-4 h-4 sm:w-5 sm:h-5" strokeWidth={2.4} />
@@ -785,6 +800,29 @@ export function App() {
             </button>
           ) : null}
 
+          {!isOwner && (courierWaitingCount > 0 || activeTab === 'courier-salary') ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                setActiveTab('courier-salary');
+                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              }}
+              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'courier-salary'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              <Banknote className="w-4 h-4" />
+              {lang === 'hi' ? 'वेतन नकद' : 'Salary Cash'}
+              {courierWaitingCount > 0 ? (
+                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">
+                  {courierWaitingCount}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
+
           {!isOwner && mySalaryData?.payee ? (
             <button
               type="button"
@@ -824,44 +862,49 @@ export function App() {
       </header>
 
       {!online ? (
-        <div className="bg-amber-100 border-b border-amber-300 text-amber-950 text-xs font-bold px-4 py-2 text-center">
+        <div className="bg-amber-100 border-b border-amber-300 text-amber-950 text-[11px] font-bold px-3 py-1.5 text-center leading-tight">
           {t.offlineBanner}
         </div>
       ) : !serverReachable ? (
-        <div className="bg-amber-100 border-b border-amber-300 text-amber-950 text-xs font-bold px-4 py-2 text-center">
+        <div className="bg-amber-100 border-b border-amber-300 text-amber-950 text-[11px] font-bold px-3 py-1.5 text-center leading-tight">
           {t.serverUnreachableBanner}
         </div>
       ) : null}
 
-      {!isOwner && activeTab !== 'counts' && supCountStatus?.pendingSurpriseRequest ? (
-        <button
-          type="button"
-          onClick={() => setActiveTab('counts')}
-          className="w-full bg-red-600 text-white text-xs font-extrabold px-4 py-2.5 text-center cursor-pointer"
-        >
-          {t.surpriseCountBanner}
-        </button>
-      ) : !isOwner && activeTab !== 'counts' && supCountStatus?.isOverdue ? (
-        <button
-          type="button"
-          onClick={() => setActiveTab('counts')}
-          className="w-full bg-amber-100 border-b border-amber-300 text-amber-950 text-xs font-bold px-4 py-2 text-center cursor-pointer"
-        >
-          {t.countOverdueBanner}
-        </button>
-      ) : null}
-
-      <main className={`mx-auto px-3 sm:px-5 pt-4 ${isOwner && activeTab !== 'entry' ? 'max-w-5xl' : 'max-w-xl'}`}>
+      <main className={`mx-auto px-3 sm:px-5 pt-2.5 ${isOwner && activeTab !== 'entry' ? 'max-w-5xl' : 'max-w-xl'}`}>
         {!isOwner ? (
-          <CourierSalaryCard
+          <SupervisorTodoCard
             lang={lang}
-            t={t}
-            jobs={courierJobs}
-            onChanged={() => {
-              void loadSupervisorSalary();
-              void loadCashCounts('supervisor');
-            }}
+            items={supervisorTodoItems}
+            onOpenTarget={(tab) => setActiveTab(tab)}
           />
+        ) : null}
+
+        {!isOwner && activeTab === 'courier-salary' ? (
+          <div className="space-y-3">
+            {courierWaitingCount > 0 ? (
+              <CourierSalaryCard
+                lang={lang}
+                t={t}
+                jobs={courierJobs}
+                onChanged={() => {
+                  void loadSupervisorSalary();
+                  void loadCashCounts('supervisor');
+                }}
+              />
+            ) : (
+              <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 text-sm text-slate-600 space-y-2">
+                <p>{t.noEntries}</p>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('entry')}
+              className="min-h-11 px-4 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-900 text-xs font-bold cursor-pointer"
+            >
+              {lang === 'hi' ? '← नई एंट्री पर वापस जाएं' : '← Back to New Entry'}
+            </button>
+          </div>
         ) : null}
 
         <div className={activeTab === 'entry' ? '' : 'hidden'}>

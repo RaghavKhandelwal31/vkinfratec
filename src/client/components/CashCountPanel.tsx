@@ -173,75 +173,22 @@ export function CashCountPanel({
 
       {userRole === 'supervisor' ? (
         <>
-          {supStatus?.pendingSurpriseRequest ? (
-            <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-400 text-red-950 text-sm font-bold flex items-start gap-2">
-              <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5" />
-              <div>
-                <div>{t.surpriseCountBanner}</div>
-                <div className="text-xs font-normal mt-0.5">
-                  {lang === 'hi' ? 'मांग समय: ' : 'Requested: '}
-                  {new Date(supStatus.pendingSurpriseRequest.requestedAt).toLocaleString('en-IN')}
-                  {supStatus.pendingSurpriseRequest.note ? ` • ${supStatus.pendingSurpriseRequest.note}` : ''}
-                </div>
-              </div>
+          <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                <Calculator className="w-5 h-5 text-amber-600" />
+                {t.cashCountTitle}
+              </h2>
+              {supStatus?.pendingSurpriseRequest ? (
+                <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-900 text-[10px] font-extrabold">
+                  {t.surpriseRequestedBadge}
+                </span>
+              ) : supStatus?.isOverdue ? (
+                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-950 text-[10px] font-extrabold">
+                  {t.countOverdueBadge}
+                </span>
+              ) : null}
             </div>
-          ) : null}
-
-          {supStatus?.isOverdue ? (
-            <div className="p-3.5 rounded-xl bg-amber-100 border-2 border-amber-400 text-amber-950 text-sm font-bold flex items-center gap-2">
-              <AlertTriangle className="w-5 h-5 shrink-0" />
-              <span>
-                {supStatus.voidedWeeklyRecount ? t.voidedWeeklyBanner : t.countOverdueBanner}
-              </span>
-            </div>
-          ) : null}
-
-          {unsyncedCount > 0 ? (
-            <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-sm font-bold flex items-center gap-2">
-              <Lock className="w-5 h-5 shrink-0" />
-              <span>
-                {t.countUnsyncedBlock} ({unsyncedCount})
-              </span>
-            </div>
-          ) : null}
-
-          {supStatus?.hasPendingHandover ? (
-            <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-sm font-bold flex items-center gap-2">
-              <Lock className="w-5 h-5 shrink-0" />
-              <span>{t.countPendingHandoverBlock}</span>
-            </div>
-          ) : null}
-
-          {supStatus?.hasPendingSalaryConfirmation ? (
-            <div className="p-3.5 rounded-xl bg-red-50 border-2 border-red-300 text-red-900 text-sm font-bold flex items-center gap-2">
-              <Lock className="w-5 h-5 shrink-0" />
-              <span>{t.countPendingSalaryBlock}</span>
-            </div>
-          ) : null}
-
-          {!supStatus?.balanceHidden && (supStatus?.heldSalaryCashPaise ?? 0) > 0 ? (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 font-bold flex flex-wrap justify-between gap-2">
-              <span>
-                {t.salarySiteExpectedLine}:{' '}
-                <strong className="font-mono-num">{formatINR(supStatus?.siteExpectedCashPaise ?? 0)}</strong>
-              </span>
-              <span>
-                {t.salaryHeldCashLine}:{' '}
-                <strong className="font-mono-num">{formatINR(supStatus?.heldSalaryCashPaise ?? 0)}</strong>
-              </span>
-            </div>
-          ) : null}
-
-          <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
-            <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-              <Calculator className="w-5 h-5 text-amber-600" />
-              {t.cashCountTitle}
-            </h2>
-            <p className="text-xs text-slate-600">
-              {lang === 'hi'
-                ? 'सिर्फ नकद (Cash) एंट्री के आधार पर मिलान होगा। सबमिट के बाद बदला या हटाया नहीं जा सकता।'
-                : 'Uses cash-mode entries only. Counts cannot be edited or deleted after saving.'}
-            </p>
             <form onSubmit={handleSubmit} className="space-y-2.5">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -265,6 +212,24 @@ export function CashCountPanel({
                 placeholder={lang === 'hi' ? 'टिप / नोट (वैकल्पिक)' : 'Note (optional)'}
                 className="w-full min-h-11 px-3 rounded-xl border border-[#E2DFD7] bg-[#F7F5F0] text-sm"
               />
+              {unsyncedCount > 0 ? (
+                <div className="p-2.5 rounded-xl bg-red-50 border border-red-300 text-red-900 text-xs font-bold flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>
+                    {t.countUnsyncedBlock} ({unsyncedCount})
+                  </span>
+                </div>
+              ) : supStatus?.hasPendingHandover ? (
+                <div className="p-2.5 rounded-xl bg-red-50 border border-red-300 text-red-900 text-xs font-bold flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>{t.countPendingHandoverBlock}</span>
+                </div>
+              ) : supStatus?.hasPendingSalaryConfirmation ? (
+                <div className="p-2.5 rounded-xl bg-red-50 border border-red-300 text-red-900 text-xs font-bold flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>{t.countPendingSalaryBlock}</span>
+                </div>
+              ) : null}
               <button
                 type="submit"
                 disabled={
@@ -278,6 +243,38 @@ export function CashCountPanel({
                 {t.submitCount}
               </button>
             </form>
+
+            {supStatus?.pendingSurpriseRequest ? (
+              <div className="p-2.5 rounded-xl bg-red-50 border border-red-300 text-red-950 text-xs font-bold flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <div>{t.surpriseCountBanner}</div>
+                  <div className="text-[11px] font-normal mt-0.5">
+                    {lang === 'hi' ? 'मांग समय: ' : 'Requested: '}
+                    {new Date(supStatus.pendingSurpriseRequest.requestedAt).toLocaleString('en-IN')}
+                    {supStatus.pendingSurpriseRequest.note ? ` • ${supStatus.pendingSurpriseRequest.note}` : ''}
+                  </div>
+                </div>
+              </div>
+            ) : supStatus?.isOverdue && supStatus?.voidedWeeklyRecount ? (
+              <div className="p-2.5 rounded-xl bg-amber-100 border border-amber-300 text-amber-950 text-xs font-bold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{t.voidedWeeklyBanner}</span>
+              </div>
+            ) : null}
+
+            {!supStatus?.balanceHidden && (supStatus?.heldSalaryCashPaise ?? 0) > 0 ? (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 font-bold flex flex-wrap justify-between gap-2">
+                <span>
+                  {t.salarySiteExpectedLine}:{' '}
+                  <strong className="font-mono-num">{formatINR(supStatus?.siteExpectedCashPaise ?? 0)}</strong>
+                </span>
+                <span>
+                  {t.salaryHeldCashLine}:{' '}
+                  <strong className="font-mono-num">{formatINR(supStatus?.heldSalaryCashPaise ?? 0)}</strong>
+                </span>
+              </div>
+            ) : null}
 
             {lastResult ? (
               <div className="p-3 rounded-xl bg-emerald-50 border-2 border-emerald-300 text-xs space-y-1 font-bold text-emerald-950">
