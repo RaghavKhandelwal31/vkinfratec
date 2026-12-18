@@ -347,8 +347,8 @@ export function SupervisorEntry({
           {sites.length === 0 ? (
             <div className="p-3 rounded-xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-sm font-semibold">
               {lang === 'hi'
-                ? 'आपकी आईडी में कोई साइट जुड़ी नहीं है। मालिक से "Manage" में साइट जुड़वाएं।'
-                : 'No sites assigned to your account yet. Ask Owner to assign a site in Manage.'}
+                ? 'आपकी आईडी में कोई साइट जुड़ी नहीं है। विक्रम सर से "Manage" में साइट जुड़वाएं।'
+                : 'No sites assigned to your account yet. Ask Vikram sir to assign a site in Manage.'}
             </div>
           ) : sites.length <= 4 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

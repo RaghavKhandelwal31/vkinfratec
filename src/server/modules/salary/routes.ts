@@ -369,11 +369,11 @@ salaryRoutes.put('/payments/:id/proof', requireOwner, async (c) => {
 });
 
 salaryRoutes.patch('/payments/:id', (c) => {
-  return c.json({ error: 'Salary payments cannot be edited; Owner may cancel with a reason' }, 403);
+  return c.json({ error: 'Salary payments cannot be edited; Vikram sir may cancel with a reason' }, 403);
 });
 
 salaryRoutes.delete('/payments/:id', (c) => {
-  return c.json({ error: 'Salary payments cannot be deleted; Owner may cancel with a reason' }, 403);
+  return c.json({ error: 'Salary payments cannot be deleted; Vikram sir may cancel with a reason' }, 403);
 });
 
 salaryRoutes.post('/payments/:id/cancel', requireOwner, async (c) => {
@@ -825,7 +825,7 @@ salaryRoutes.post('/payments/:id/payee-confirm', async (c) => {
       return c.json({ error: 'Only the payee can confirm receipt on this account' }, 403);
     }
   } else if (user.role !== 'owner') {
-    return c.json({ error: 'Only Owner can mark receipt confirmed for payees without an account' }, 403);
+    return c.json({ error: 'Only Vikram sir can mark receipt confirmed for payees without an account' }, 403);
   }
 
   if (existing.method !== 'cash_courier' || existing.cancelledAt) {

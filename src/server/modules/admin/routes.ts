@@ -289,7 +289,7 @@ adminRoutes.delete('/users/:id', async (c) => {
   const existing = rows[0];
   if (!existing) return c.json({ error: 'User not found' }, 404);
   if (existing.role === 'owner') {
-    return c.json({ error: 'Cannot delete an Owner account' }, 403);
+    return c.json({ error: 'Cannot delete Vikram sir account' }, 403);
   }
 
   const [txnCountRow, auditCountRow] = await Promise.all([

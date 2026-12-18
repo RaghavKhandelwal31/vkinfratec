@@ -502,8 +502,12 @@ export function OwnerAdmin({
                     <div>
                       <div className="font-bold text-slate-900 flex flex-wrap items-center gap-2">
                         <span>{u.name}</span>
-                        <span className="text-[11px] uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold">
-                          {u.role}
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold">
+                          {u.role === 'owner'
+                            ? lang === 'hi'
+                              ? 'विक्रम सर'
+                              : 'Vikram sir'
+                            : u.role.toUpperCase()}
                         </span>
                         {!u.isActive ? (
                           <span className="text-[11px] px-2 py-0.5 rounded-full bg-red-100 text-red-800 font-bold">

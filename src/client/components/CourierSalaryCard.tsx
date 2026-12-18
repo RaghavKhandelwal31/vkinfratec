@@ -194,8 +194,8 @@ export function CourierSalaryCard({ lang, t, jobs, onChanged }: CourierSalaryCar
                     {hasEnteredMismatch ? (
                       <div className="mt-1 text-[11px] font-bold text-red-700">
                         {lang === 'hi'
-                          ? `अंतर: ${formatINR((enteredPaise ?? 0) - job.amountPaise, true)} (मालिक को सूचना जाएगी)`
-                          : `Mismatch: ${formatINR((enteredPaise ?? 0) - job.amountPaise, true)} (will be flagged to Owner)`}
+                          ? `अंतर: ${formatINR((enteredPaise ?? 0) - job.amountPaise, true)} (विक्रम सर को सूचना जाएगी)`
+                          : `Mismatch: ${formatINR((enteredPaise ?? 0) - job.amountPaise, true)} (will be flagged to Vikram sir)`}
                       </div>
                     ) : null}
                   </div>

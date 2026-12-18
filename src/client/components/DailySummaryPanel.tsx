@@ -69,7 +69,7 @@ export function DailySummaryPanel({
     {
       key: 'corrections',
       label: t.pendingCorrectionsItem,
-      sublabel: lang === 'hi' ? 'मालिक की मंज़ूरी बाकी' : 'Awaiting approval',
+      sublabel: lang === 'hi' ? 'विक्रम सर की मंज़ूरी बाकी' : 'Awaiting approval',
       count: pending?.correctionRequestsCount ?? 0,
       urgent: (pending?.correctionRequestsCount ?? 0) > 0,
       Icon: FileEdit,

@@ -99,7 +99,7 @@ export async function requireOwner(c: Context<AppEnv>, next: Next): Promise<Resp
     return c.json({ error: 'Authentication required' }, 401);
   }
   if (user.role !== 'owner') {
-    return c.json({ error: 'Owner access required' }, 403);
+    return c.json({ error: 'Vikram sir access required' }, 403);
   }
   await next();
 }
