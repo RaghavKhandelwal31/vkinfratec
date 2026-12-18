@@ -1,44 +1,10 @@
 import { and, eq, or } from 'drizzle-orm';
 import type { AppDatabase } from '../../types';
+import { prepareAuditOnce } from '../../lib/audit';
 import { cashHandovers, correctionRequests, transactions } from '../../db/schema';
 
 export type HandoverRow = typeof cashHandovers.$inferSelect;
 export type TransactionRow = typeof transactions.$inferSelect;
-
-function prepareAuditOnce(
-  d1: D1Database,
-  params: {
-    entityType: 'transaction' | 'cash_handover' | 'correction_request' | 'cash_count' | 'cash_count_request';
-    entityId: string;
-    actorId: string;
-    action: string;
-    before?: unknown;
-    after?: unknown;
-    now: number;
-  }
-): D1PreparedStatement {
-  return d1
-    .prepare(
-      `INSERT INTO audit_logs (id, entity_type, entity_id, actor_id, action, before_json, after_json, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE NOT EXISTS (
-         SELECT 1 FROM audit_logs WHERE entity_type = ? AND entity_id = ? AND action = ?
-       )`
-    )
-    .bind(
-      `aud_${crypto.randomUUID()}`,
-      params.entityType,
-      params.entityId,
-      params.actorId,
-      params.action,
-      params.before !== undefined ? JSON.stringify(params.before) : null,
-      params.after !== undefined ? JSON.stringify(params.after) : null,
-      params.now,
-      params.entityType,
-      params.entityId,
-      params.action
-    );
-}
 
 /** Find any handover linked to a given transaction (by transaction_id or handover:<id> mutation id). */
 export async function findHandoverForTransaction(

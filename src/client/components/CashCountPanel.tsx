@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { AlertTriangle, Calculator, CheckCircle2, Lock } from 'lucide-react';
+import { AlertTriangle, Calculator, CheckCircle2, Lock, XCircle } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
 import { formatINR, rupeesToPaise } from '@shared/money';
 import {
@@ -33,6 +33,8 @@ export function CashCountPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [lastResult, setLastResult] = useState<CashCountItem | null>(null);
+  const [voidTarget, setVoidTarget] = useState<CashCountItem | null>(null);
+  const [voidReason, setVoidReason] = useState('');
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -113,6 +115,37 @@ export function CashCountPanel({
     }
   };
 
+  const handleConfirmVoid = async () => {
+    if (!voidTarget || busy) return;
+    setError('');
+    if (!navigator.onLine) {
+      setError(t.onlineRequiredForAction);
+      return;
+    }
+    if (voidReason.trim().length < 3) {
+      setError(
+        lang === 'hi'
+          ? 'रद्द करने का कारण कम से कम 3 अक्षर लिखें'
+          : 'Void reason must be at least 3 characters'
+      );
+      return;
+    }
+    setBusy(true);
+    try {
+      await apiJson(`/api/admin/cash-counts/${voidTarget.id}/void`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: voidReason.trim() }),
+      });
+      setVoidTarget(null);
+      setVoidReason('');
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Void failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-4 pb-10">
       {error ? (
@@ -139,7 +172,9 @@ export function CashCountPanel({
           {supStatus?.isOverdue ? (
             <div className="p-3.5 rounded-xl bg-amber-100 border-2 border-amber-400 text-amber-950 text-sm font-bold flex items-center gap-2">
               <AlertTriangle className="w-5 h-5 shrink-0" />
-              <span>{t.countOverdueBanner}</span>
+              <span>
+                {supStatus.voidedWeeklyRecount ? t.voidedWeeklyBanner : t.countOverdueBanner}
+              </span>
             </div>
           ) : null}
 
@@ -224,8 +259,14 @@ export function CashCountPanel({
                   <div key={cnt.id} className="pt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div>
                       <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                        <span>{new Date(cnt.createdAt).toLocaleString('en-IN')}</span>
-                        {cnt.isBaselineAccepted ? (
+                        <span className={cnt.voidedAt ? 'line-through text-slate-500' : ''}>
+                          {new Date(cnt.createdAt).toLocaleString('en-IN')}
+                        </span>
+                        {cnt.voidedAt ? (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-800 text-[10px] font-extrabold uppercase">
+                            {t.voidedBadge}
+                          </span>
+                        ) : cnt.isBaselineAccepted ? (
                           <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
                             {t.countBaselineAccepted}
                           </span>
@@ -236,10 +277,20 @@ export function CashCountPanel({
                         {formatINR(cnt.expectedPaise)}
                         {cnt.note ? ` • ${cnt.note}` : ''}
                       </div>
+                      {cnt.voidReason ? (
+                        <div className="text-red-800 font-semibold">
+                          {lang === 'hi' ? 'कारण: ' : 'Reason: '}
+                          {cnt.voidReason}
+                        </div>
+                      ) : null}
                     </div>
                     <div
                       className={`font-mono-num font-extrabold ${
-                        cnt.differencePaise === 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
+                        cnt.voidedAt
+                          ? 'text-slate-400 line-through'
+                          : cnt.differencePaise === 0
+                            ? 'text-[#047857]'
+                            : 'text-[#B91C1C]'
                       }`}
                     >
                       {formatINR(cnt.differencePaise, true)}
@@ -362,44 +413,134 @@ export function CashCountPanel({
                 <div key={cnt.id} className="pt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div>
                     <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                      <span>{cnt.supervisorName}</span>
+                      <span className={cnt.voidedAt ? 'line-through text-slate-500' : ''}>
+                        {cnt.supervisorName}
+                      </span>
                       <span className="text-slate-500 font-normal">
                         {new Date(cnt.createdAt).toLocaleString('en-IN')}
                       </span>
-                      {cnt.isBaselineAccepted ? (
+                      {cnt.voidedAt ? (
+                        <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-800 text-[10px] font-extrabold uppercase">
+                          {t.voidedBadge}
+                        </span>
+                      ) : cnt.isBaselineAccepted ? (
                         <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
                           {t.countBaselineAccepted}
                         </span>
                       ) : null}
                     </div>
-                    <div className="text-slate-600">
+                    <div className={`text-slate-600 ${cnt.voidedAt ? 'line-through text-slate-400' : ''}`}>
                       {t.countCounted}: {formatINR(cnt.countedPaise)} • {t.countExpected}:{' '}
                       {formatINR(cnt.expectedPaise)} • {t.countDifference}:{' '}
                       <span
                         className={
-                          cnt.differencePaise === 0 ? 'font-bold text-[#047857]' : 'font-bold text-[#B91C1C]'
+                          cnt.voidedAt
+                            ? 'font-bold text-slate-400'
+                            : cnt.differencePaise === 0
+                              ? 'font-bold text-[#047857]'
+                              : 'font-bold text-[#B91C1C]'
                         }
                       >
                         {formatINR(cnt.differencePaise, true)}
                       </span>
                       {cnt.note ? ` • ${cnt.note}` : ''}
                     </div>
+                    {cnt.voidReason ? (
+                      <div className="text-red-800 font-semibold">
+                        {lang === 'hi' ? 'कारण: ' : 'Reason: '}
+                        {cnt.voidReason}
+                      </div>
+                    ) : null}
                   </div>
-                  {cnt.canAcceptBaseline ? (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleAcceptBaseline(cnt.id)}
-                      className="min-h-9 px-3 rounded-lg bg-[#047857] text-white font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {t.acceptBaselineBtn}
-                    </button>
-                  ) : null}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {cnt.canAcceptBaseline ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleAcceptBaseline(cnt.id)}
+                        className="min-h-9 px-3 rounded-lg bg-[#047857] text-white font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {t.acceptBaselineBtn}
+                      </button>
+                    ) : null}
+                    {!cnt.voidedAt ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setVoidTarget(cnt);
+                          setVoidReason('');
+                          setError('');
+                        }}
+                        className="min-h-9 px-3 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        {t.voidCountBtn}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               ))}
             </div>
           </section>
+
+          {voidTarget ? (
+            <div
+              className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+              role="dialog"
+              aria-modal="true"
+            >
+              <div className="w-full max-w-md bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3">
+                <h3 className="text-lg font-extrabold text-slate-900">{t.voidCountTitle}</h3>
+                <p className="text-sm font-bold text-slate-700">
+                  {voidTarget.supervisorName} • {formatINR(voidTarget.countedPaise)} ({t.countDifference}:{' '}
+                  {formatINR(voidTarget.differencePaise, true)})
+                </p>
+                {voidTarget.isBaselineAccepted ? (
+                  <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg p-2.5">
+                    {t.voidCountWarnBaseline}
+                  </p>
+                ) : null}
+                {voidTarget.countKind === 'surprise' ? (
+                  <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg p-2.5">
+                    {t.voidCountWarnSurprise}
+                  </p>
+                ) : null}
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {t.voidReasonPrompt}
+                  </label>
+                  <input
+                    type="text"
+                    value={voidReason}
+                    onChange={(e) => setVoidReason(e.target.value)}
+                    maxLength={300}
+                    placeholder={lang === 'hi' ? 'कम से कम 3 अक्षर लिखें...' : 'Reason (min 3 characters)'}
+                    className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+                  />
+                </div>
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleConfirmVoid()}
+                    className="flex-1 min-h-11 rounded-xl bg-[#B91C1C] text-white text-sm font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {t.voidCountTitle}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setVoidTarget(null)}
+                    className="min-h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer"
+                  >
+                    {t.cancel}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </>
       )}
     </div>

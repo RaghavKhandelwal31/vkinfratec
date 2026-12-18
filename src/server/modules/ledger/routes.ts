@@ -1048,6 +1048,7 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
     pendingSurpriseRequest: meta.pendingSurpriseRequest,
     hasPendingHandover: meta.hasPendingHandover,
     isOverdue: meta.isOverdue,
+    voidedWeeklyRecount: meta.voidedWeeklyRecount,
     balanceHidden: meta.balanceHidden,
     daysSinceLast: meta.daysSinceLast,
     recentCounts: meta.recentCounts,
@@ -1133,6 +1134,10 @@ ledgerRoutes.patch('/cash-counts/:id', (c) => {
 
 ledgerRoutes.delete('/cash-counts/:id', (c) => {
   return c.json({ error: 'Cash counts cannot be edited or deleted' }, 403);
+});
+
+ledgerRoutes.post('/cash-counts/:id/void', (c) => {
+  return c.json({ error: 'Only Owner can void a cash count' }, 403);
 });
 
 ledgerRoutes.post('/transactions/:id/review-reply', async (c) => {

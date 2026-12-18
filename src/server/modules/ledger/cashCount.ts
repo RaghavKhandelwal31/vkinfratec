@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { AppDatabase } from '../../types';
 import { cashCountRequests, cashCounts, cashHandovers, transactions } from '../../db/schema';
 
@@ -30,7 +30,13 @@ export async function computeExpectedCashBalance(
       createdAt: cashCounts.createdAt,
     })
     .from(cashCounts)
-    .where(and(eq(cashCounts.supervisorId, supervisorId), eq(cashCounts.isBaselineAccepted, true)))
+    .where(
+      and(
+        eq(cashCounts.supervisorId, supervisorId),
+        eq(cashCounts.isBaselineAccepted, true),
+        isNull(cashCounts.voidedAt)
+      )
+    )
     .orderBy(asc(cashCounts.createdAt))
     .limit(1);
 
@@ -66,7 +72,15 @@ export async function getSupervisorCashCountMeta(
   userCreatedAt: number,
   now: number = Date.now()
 ) {
-  const [recentCounts, earliestRows, pendingSurpriseRows, hasPendingHandover] = await Promise.all([
+  const [
+    recentCounts,
+    validLatestRows,
+    validEarliestRows,
+    validAcceptedRows,
+    latestVoidedWeeklyRows,
+    pendingSurpriseRows,
+    hasPendingHandover,
+  ] = await Promise.all([
     db
       .select()
       .from(cashCounts)
@@ -76,8 +90,38 @@ export async function getSupervisorCashCountMeta(
     db
       .select()
       .from(cashCounts)
-      .where(eq(cashCounts.supervisorId, supervisorId))
+      .where(and(eq(cashCounts.supervisorId, supervisorId), isNull(cashCounts.voidedAt)))
+      .orderBy(desc(cashCounts.createdAt))
+      .limit(1),
+    db
+      .select()
+      .from(cashCounts)
+      .where(and(eq(cashCounts.supervisorId, supervisorId), isNull(cashCounts.voidedAt)))
       .orderBy(asc(cashCounts.createdAt))
+      .limit(1),
+    db
+      .select()
+      .from(cashCounts)
+      .where(
+        and(
+          eq(cashCounts.supervisorId, supervisorId),
+          eq(cashCounts.isBaselineAccepted, true),
+          isNull(cashCounts.voidedAt)
+        )
+      )
+      .orderBy(asc(cashCounts.createdAt))
+      .limit(1),
+    db
+      .select()
+      .from(cashCounts)
+      .where(
+        and(
+          eq(cashCounts.supervisorId, supervisorId),
+          eq(cashCounts.countKind, 'weekly'),
+          isNotNull(cashCounts.voidedAt)
+        )
+      )
+      .orderBy(desc(cashCounts.createdAt))
       .limit(1),
     db
       .select()
@@ -90,23 +134,29 @@ export async function getSupervisorCashCountMeta(
     hasPendingCashHandover(db, supervisorId),
   ]);
 
-  const lastCount = recentCounts[0] ?? null;
-  const firstCount = earliestRows[0] ?? null;
+  const lastCount = validLatestRows[0] ?? null;
+  const firstCount = validEarliestRows[0] ?? null;
+  const acceptedBaseline = validAcceptedRows[0] ?? null;
   const pendingSurpriseRequest = pendingSurpriseRows[0] ?? null;
-  const hasAcceptedBaseline = Boolean(firstCount?.isBaselineAccepted);
+  const hasAcceptedBaseline = Boolean(acceptedBaseline);
+  const voidedWeeklyRecount = Boolean(
+    latestVoidedWeeklyRows[0] && latestVoidedWeeklyRows[0].createdAt > (lastCount?.createdAt ?? 0)
+  );
   const anchorTime = lastCount?.createdAt ?? userCreatedAt;
   const elapsedMs = Math.max(0, now - anchorTime);
-  const isOverdue = elapsedMs >= WEEKLY_COUNT_INTERVAL_MS;
+  const isOverdue = elapsedMs >= WEEKLY_COUNT_INTERVAL_MS || voidedWeeklyRecount;
   const balanceHidden = Boolean(pendingSurpriseRequest) || isOverdue;
 
   return {
     lastCount,
     firstCount,
+    acceptedBaseline,
     recentCounts,
     pendingSurpriseRequest,
     hasPendingHandover,
     hasAcceptedBaseline,
     isOverdue,
+    voidedWeeklyRecount,
     balanceHidden,
     daysSinceLast: Math.floor(elapsedMs / (24 * 60 * 60 * 1000)),
   };

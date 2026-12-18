@@ -33,3 +33,35 @@ export async function recordAudit(db: AppDatabase, entry: AuditEntry): Promise<v
     createdAt: Date.now(),
   });
 }
+
+/**
+ * Prepare an idempotent audit insert inside an atomic D1 batch so parallel or
+ * retried requests record at most one row per (entityType, entityId, action).
+ */
+export function prepareAuditOnce(
+  d1: D1Database,
+  entry: AuditEntry & { now: number; dedupeAction?: string }
+): D1PreparedStatement {
+  const dedupeAction = entry.dedupeAction ?? entry.action;
+  return d1
+    .prepare(
+      `INSERT INTO audit_logs (id, entity_type, entity_id, actor_id, action, before_json, after_json, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM audit_logs WHERE entity_type = ? AND entity_id = ? AND action = ?
+       )`
+    )
+    .bind(
+      `aud_${crypto.randomUUID()}`,
+      entry.entityType,
+      entry.entityId,
+      entry.actorId,
+      entry.action,
+      entry.before !== undefined ? JSON.stringify(entry.before) : null,
+      entry.after !== undefined ? JSON.stringify(entry.after) : null,
+      entry.now,
+      entry.entityType,
+      entry.entityId,
+      dedupeAction
+    );
+}

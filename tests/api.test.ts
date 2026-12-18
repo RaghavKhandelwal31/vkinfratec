@@ -4133,4 +4133,289 @@ describe('API integration', () => {
     ).json() as { handovers: Array<{ id: string; status: string; cancelReason: string | null }> };
     expect(listHo.handovers.filter((h) => h.status === 'cancelled').length).toBe(4);
   });
+
+  it('allows Owner only to void cash counts with required reason, ignores voided counts, falls back baseline, reopens surprise requests, and restores weekly due status (Item 2)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const today = new Date().toISOString().slice(0, 10);
+
+    // Give supervisor ₹5,000 cash received (verified client entry for clean cash balance)
+    await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'received',
+          amountPaise: 500000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_party',
+          headId: 'hd_party_payment',
+          payerName: 'Client Start',
+          details: 'Float',
+        }),
+      },
+      env
+    );
+
+    // 1. Supervisor submits weekly count with ₹500 difference (counted ₹4,500 vs expected ₹5,000)
+    const wkRes = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 450000, note: 'Weekly miscounted' }),
+      },
+      env
+    );
+    expect(wkRes.status).toBe(201);
+    const wkCount = ((await wkRes.json()) as { count: { id: string } }).count;
+
+    // Owner accepts wkCount as baseline
+    const acc1 = await app.request(
+      `/api/admin/cash-counts/${wkCount.id}/accept`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(acc1.status).toBe(200);
+
+    // Supervisor cannot void or edit
+    const supVoidTry = await app.request(
+      `/api/admin/cash-counts/${wkCount.id}/void`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ reason: 'Supervisor trying void' }),
+      },
+      env
+    );
+    expect(supVoidTry.status).toBe(403);
+    const supVoidLedger = await app.request(
+      `/api/ledger/cash-counts/${wkCount.id}/void`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ reason: 'Supervisor trying void' }),
+      },
+      env
+    );
+    expect(supVoidLedger.status).toBe(403);
+
+    // Short/missing reason fails (400)
+    const badVoid = await app.request(
+      `/api/admin/cash-counts/${wkCount.id}/void`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'no' }),
+      },
+      env
+    );
+    expect(badVoid.status).toBe(400);
+
+    // Owner voids weekly count
+    const voidWk = await app.request(
+      `/api/admin/cash-counts/${wkCount.id}/void`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Entered wrong denomination' }),
+      },
+      env
+    );
+    expect(voidWk.status).toBe(200);
+
+    // Voided weekly count stays in history, ignored for lastCount/overdue/differences/baseline, AND makes supervisor due again
+    const supStatusAfterVoid = await (
+      await app.request('/api/ledger/cash-counts/status', { headers: { Cookie: supCookie } }, env)
+    ).json() as {
+      lastCount: unknown;
+      hasAcceptedBaseline: boolean;
+      isOverdue: boolean;
+      balanceHidden: boolean;
+      recentCounts: Array<{ id: string; voidedAt: number | null; voidReason: string | null }>;
+    };
+    expect(supStatusAfterVoid.lastCount).toBeNull();
+    expect(supStatusAfterVoid.hasAcceptedBaseline).toBe(false);
+    expect(supStatusAfterVoid.isOverdue).toBe(true);
+    expect(supStatusAfterVoid.balanceHidden).toBe(true);
+    const stayedInSupHist = supStatusAfterVoid.recentCounts.find((c) => c.id === wkCount.id);
+    expect(stayedInSupHist?.voidedAt).toBeTruthy();
+    expect(stayedInSupHist?.voidReason).toBe('Entered wrong denomination');
+
+    const adminAfterVoid = await (
+      await app.request('/api/admin/cash-counts', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as {
+      supervisors: Array<{ supervisorId: string; expectedCashPaise: number; lastCount: unknown; isOverdue: boolean; hasAcceptedBaseline: boolean }>;
+      counts: Array<{ id: string; voidedAt: number | null; canAcceptBaseline?: boolean }>;
+    };
+    const supMeta = adminAfterVoid.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id)!;
+    expect(supMeta.expectedCashPaise).toBe(500000); // falls back to no baseline (₹5,000 ledger)
+    expect(supMeta.lastCount).toBeNull();
+    expect(supMeta.isOverdue).toBe(true);
+    expect(supMeta.hasAcceptedBaseline).toBe(false);
+    expect(adminAfterVoid.counts.find((c) => c.id === wkCount.id)?.canAcceptBaseline).toBe(false);
+
+    const sumAfterVoid = await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as {
+      supervisors: Array<{ supervisorId: string; expectedCashInHandPaise: number; lastCountDifferencePaise: number | null; isOverdue: boolean }>;
+      pending: { cashCountDifferencesCount: number; overdueCountsCount: number };
+    };
+    expect(sumAfterVoid.pending.cashCountDifferencesCount).toBe(0);
+    expect(sumAfterVoid.pending.overdueCountsCount).toBeGreaterThanOrEqual(1);
+    expect(sumAfterVoid.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id)?.lastCountDifferencePaise).toBeNull();
+
+    // Audit recorded once (repeat void does nothing)
+    const voidRepeat = await app.request(
+      `/api/admin/cash-counts/${wkCount.id}/void`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Repeat void' }),
+      },
+      env
+    );
+    expect(voidRepeat.status).toBe(200);
+    const auditVoids = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE entity_type = 'cash_count' AND entity_id = ? AND action = 'void'")
+      .bind(wkCount.id)
+      .first<{ cnt: number }>();
+    expect(auditVoids?.cnt).toBe(1);
+
+    // Accepting voided count as baseline blocked (409)
+    const accVoided = await app.request(
+      `/api/admin/cash-counts/${wkCount.id}/accept`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(accVoided.status).toBe(409);
+
+    // 2. Supervisor submits replacement weekly count #2 -> clears due status and can be accepted as baseline
+    const wk2Res = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 500000, note: 'Replacement count' }),
+      },
+      env
+    );
+    expect(wk2Res.status).toBe(201);
+    const wk2 = ((await wk2Res.json()) as { count: { id: string } }).count;
+
+    const supStatusAfterWk2 = await (
+      await app.request('/api/ledger/cash-counts/status', { headers: { Cookie: supCookie } }, env)
+    ).json() as { isOverdue: boolean; balanceHidden: boolean; firstCountId: string };
+    expect(supStatusAfterWk2.isOverdue).toBe(false);
+    expect(supStatusAfterWk2.balanceHidden).toBe(false);
+    expect(supStatusAfterWk2.firstCountId).toBe(wk2.id);
+
+    const acc2 = await app.request(
+      `/api/admin/cash-counts/${wk2.id}/accept`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(acc2.status).toBe(200);
+
+    // Also verify next-oldest valid accepted count fallback directly
+    const nextAccId = 'cnt_next_accepted';
+    await db
+      .prepare(
+        `INSERT INTO cash_counts (id, supervisor_id, counted_paise, expected_paise, difference_paise, note, count_kind, is_baseline_accepted, accepted_by, accepted_at, created_at)
+         VALUES (?, ?, 480000, 500000, -20000, 'Second accepted baseline', 'weekly', 1, ?, ?, ?)`
+      )
+      .bind(nextAccId, TEST_SUPERVISOR.id, TEST_OWNER.id, Date.now(), Date.now() + 5)
+      .run();
+
+    // Void wk2 -> nextAccId automatically becomes the active baseline
+    const voidWk2 = await app.request(
+      `/api/admin/cash-counts/${wk2.id}/void`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Switch to next accepted' }),
+      },
+      env
+    );
+    expect(voidWk2.status).toBe(200);
+    const adminFallback = await (
+      await app.request('/api/admin/cash-counts', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as { supervisors: Array<{ supervisorId: string; expectedCashPaise: number; hasAcceptedBaseline: boolean }> };
+    const fbSup = adminFallback.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id)!;
+    expect(fbSup.hasAcceptedBaseline).toBe(true);
+    expect(fbSup.expectedCashPaise).toBe(480000);
+
+    // Void nextAccId -> now none remains as accepted baseline
+    await app.request(
+      `/api/admin/cash-counts/${nextAccId}/void`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Void second baseline' }),
+      },
+      env
+    );
+    // Cleanly submit a non-overdue baseline or test surprise request reopen
+    // 3. Surprise count voiding reopens its cash_count_request so supervisor must count again
+    const reqSurp = await app.request(
+      '/api/admin/cash-counts/request',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ supervisorId: TEST_SUPERVISOR.id, note: 'Surprise check' }),
+      },
+      env
+    );
+    expect(reqSurp.status).toBe(201);
+    const surpReq = ((await reqSurp.json()) as { request: { id: string } }).request;
+
+    const submitSurp = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 490000, note: 'Rushed count' }),
+      },
+      env
+    );
+    expect(submitSurp.status).toBe(201);
+    const surpCount = ((await submitSurp.json()) as { count: { id: string } }).count;
+
+    const voidSurp = await app.request(
+      `/api/admin/cash-counts/${surpCount.id}/void`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Photo or count was wrong' }),
+      },
+      env
+    );
+    expect(voidSurp.status).toBe(200);
+
+    const statusAfterSurpVoid = await (
+      await app.request('/api/ledger/cash-counts/status', { headers: { Cookie: supCookie } }, env)
+    ).json() as { pendingSurpriseRequest: { id: string; status: string } | null; balanceHidden: boolean };
+    expect(statusAfterSurpVoid.pendingSurpriseRequest?.id).toBe(surpReq.id);
+    expect(statusAfterSurpVoid.pendingSurpriseRequest?.status).toBe('pending');
+    expect(statusAfterSurpVoid.balanceHidden).toBe(true);
+
+    // Supervisor can now submit against reopened surprise request
+    const resubmitSurp = await app.request(
+      '/api/ledger/cash-counts',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ countedPaise: 500000, note: 'Proper surprise count' }),
+      },
+      env
+    );
+    expect(resubmitSurp.status).toBe(201);
+    const resubmitted = ((await resubmitSurp.json()) as { count: { countKind: string } }).count;
+    expect(resubmitted.countKind).toBe('surprise');
+  });
 });

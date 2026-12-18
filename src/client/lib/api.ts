@@ -160,6 +160,9 @@ export interface CashCountItem {
   isBaselineAccepted: boolean;
   canAcceptBaseline?: boolean;
   acceptedAt: number | null;
+  voidedAt?: number | null;
+  voidedBy?: string | null;
+  voidReason?: string | null;
   createdAt: number;
 }
 
@@ -184,6 +187,7 @@ export interface CashCountStatusResponse {
   pendingSurpriseRequest: SurpriseCountRequestItem | null;
   hasPendingHandover?: boolean;
   isOverdue: boolean;
+  voidedWeeklyRecount?: boolean;
   balanceHidden: boolean;
   daysSinceLast: number;
   recentCounts: CashCountItem[];

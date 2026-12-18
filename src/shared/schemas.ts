@@ -95,6 +95,10 @@ export const CreateCashCountSchema = z.object({
   hasUnsynced: z.boolean().optional(),
 });
 
+export const VoidCashCountSchema = z.object({
+  reason: z.string().trim().min(3, 'Void reason is required (min 3 chars)').max(300),
+});
+
 export const UpdateSettingsSchema = z.object({
   largeExpenseLimitPaise: z.number().int().positive('Limit must be greater than 0').max(1_000_000_000),
 });

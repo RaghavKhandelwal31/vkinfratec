@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import {
   appSettings,
@@ -36,9 +36,10 @@ import {
   ReviewCorrectionRequestSchema,
   UpdateSettingsSchema,
   UpdateUserSchema,
+  VoidCashCountSchema,
 } from '../../../shared/schemas';
 import { hashPin } from '../../lib/crypto';
-import { recordAudit } from '../../lib/audit';
+import { prepareAuditOnce, recordAudit } from '../../lib/audit';
 import {
   cancelPendingOrDisputedHandover,
   cancelTransactionAndHandoverAtomically,
@@ -949,7 +950,9 @@ adminRoutes.get('/cash-counts', async (c) => {
       return {
         ...cnt,
         supervisorName: supNameMap.get(cnt.supervisorId) ?? cnt.supervisorId,
-        canAcceptBaseline: Boolean(sm && sm.firstCountId === cnt.id && !sm.hasAcceptedBaseline),
+        canAcceptBaseline: Boolean(
+          !cnt.voidedAt && sm && sm.firstCountId === cnt.id && !sm.hasAcceptedBaseline
+        ),
       };
     }),
     surpriseRequests: surpriseReqRows.map((r) => {
@@ -1034,6 +1037,9 @@ adminRoutes.post('/cash-counts/:id/accept', async (c) => {
   const rows = await db.select().from(cashCounts).where(eq(cashCounts.id, id)).limit(1);
   const existing = rows[0];
   if (!existing) return c.json({ error: 'Cash count not found' }, 404);
+  if (existing.voidedAt) {
+    return c.json({ error: 'Voided cash count cannot be accepted as baseline' }, 409);
+  }
   if (existing.isBaselineAccepted) {
     return c.json({ ok: true, idempotent: true });
   }
@@ -1041,7 +1047,7 @@ adminRoutes.post('/cash-counts/:id/accept', async (c) => {
   const earliest = await db
     .select({ id: cashCounts.id })
     .from(cashCounts)
-    .where(eq(cashCounts.supervisorId, existing.supervisorId))
+    .where(and(eq(cashCounts.supervisorId, existing.supervisorId), isNull(cashCounts.voidedAt)))
     .orderBy(asc(cashCounts.createdAt))
     .limit(1);
   if (!earliest[0] || earliest[0].id !== existing.id) {
@@ -1054,7 +1060,8 @@ adminRoutes.post('/cash-counts/:id/accept', async (c) => {
     .where(
       and(
         eq(cashCounts.supervisorId, existing.supervisorId),
-        eq(cashCounts.isBaselineAccepted, true)
+        eq(cashCounts.isBaselineAccepted, true),
+        isNull(cashCounts.voidedAt)
       )
     )
     .limit(1);
@@ -1081,6 +1088,126 @@ adminRoutes.post('/cash-counts/:id/accept', async (c) => {
   });
 
   return c.json({ ok: true });
+});
+
+adminRoutes.post('/cash-counts/:id/void', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = VoidCashCountSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Void reason required' }, 400);
+  }
+
+  const rows = await db.select().from(cashCounts).where(eq(cashCounts.id, id)).limit(1);
+  const existing = rows[0];
+  if (!existing) return c.json({ error: 'Cash count not found' }, 404);
+  if (existing.voidedAt) {
+    return c.json({ ok: true, idempotent: true, count: existing });
+  }
+
+  const now = Date.now();
+  const reason = parsed.data.reason;
+  const updatedCount = {
+    ...existing,
+    voidedAt: now,
+    voidedBy: actor.id,
+    voidReason: reason,
+  };
+
+  let linkedReq: typeof cashCountRequests.$inferSelect | null = null;
+  if (existing.countKind === 'surprise' && existing.requestId) {
+    const [reqRows, otherPendingRows] = await Promise.all([
+      db
+        .select()
+        .from(cashCountRequests)
+        .where(eq(cashCountRequests.id, existing.requestId))
+        .limit(1),
+      db
+        .select({ id: cashCountRequests.id })
+        .from(cashCountRequests)
+        .where(
+          and(
+            eq(cashCountRequests.supervisorId, existing.supervisorId),
+            eq(cashCountRequests.status, 'pending'),
+            ne(cashCountRequests.id, existing.requestId)
+          )
+        )
+        .limit(1),
+    ]);
+    if (reqRows[0] && reqRows[0].status === 'submitted' && !otherPendingRows[0]) {
+      linkedReq = reqRows[0];
+    }
+  }
+
+  const d1 = c.env.DB;
+  const stmts: D1PreparedStatement[] = [
+    d1
+      .prepare(
+        `UPDATE cash_counts
+         SET voided_at = ?, voided_by = ?, void_reason = ?
+         WHERE id = ? AND voided_at IS NULL`
+      )
+      .bind(now, actor.id, reason, id),
+    prepareAuditOnce(d1, {
+      entityType: 'cash_count',
+      entityId: id,
+      actorId: actor.id,
+      action: 'void',
+      before: existing,
+      after: updatedCount,
+      now,
+    }),
+  ];
+
+  if (linkedReq) {
+    const reopenedReq = {
+      ...linkedReq,
+      status: 'pending' as const,
+      cashCountId: null,
+      submittedAt: null,
+    };
+    stmts.push(
+      d1
+        .prepare(
+          `UPDATE cash_count_requests
+           SET status = 'pending', cash_count_id = NULL, submitted_at = NULL
+           WHERE id = ? AND status = 'submitted'`
+        )
+        .bind(linkedReq.id),
+      d1
+        .prepare(
+          `INSERT INTO audit_logs (id, entity_type, entity_id, actor_id, action, before_json, after_json, created_at)
+           SELECT ?, 'cash_count_request', ?, ?, 'reopen_on_void', ?, ?, ?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM audit_logs
+             WHERE entity_type = 'cash_count_request' AND entity_id = ? AND action = 'reopen_on_void'
+               AND json_extract(after_json, '$.voidedCountId') = ?
+           )`
+        )
+        .bind(
+          `aud_${crypto.randomUUID()}`,
+          linkedReq.id,
+          actor.id,
+          JSON.stringify(linkedReq),
+          JSON.stringify({ ...reopenedReq, voidedCountId: id }),
+          now,
+          linkedReq.id,
+          id
+        )
+    );
+  }
+
+  await d1.batch(stmts);
+  const freshCount = (await db.select().from(cashCounts).where(eq(cashCounts.id, id)).limit(1))[0] ?? updatedCount;
+
+  return c.json({
+    ok: true,
+    idempotent: false,
+    count: freshCount,
+    reopenedRequestId: linkedReq?.id ?? null,
+  });
 });
 
 adminRoutes.get('/reviews', async (c) => {
