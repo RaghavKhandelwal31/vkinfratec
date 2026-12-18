@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vk-ledger-shell-v12';
+const CACHE_NAME = 'vk-ledger-shell-v13';
 const CORE_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 const BUILD_ASSETS = /* __SW_BUILD_ASSETS__ */ [];
 const APP_SHELL = Array.from(new Set([...CORE_SHELL, ...BUILD_ASSETS]));

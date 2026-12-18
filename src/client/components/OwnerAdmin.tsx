@@ -229,6 +229,29 @@ export function OwnerAdmin({
     }
   };
 
+  const handleToggleReviewer = async (userId: string, currentValue: boolean, name: string) => {
+    setActionError('');
+    try {
+      await apiJson(`/api/admin/users/${userId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ canReviewOthers: !currentValue }),
+      });
+      flash(
+        !currentValue
+          ? lang === 'hi'
+            ? `${name} को दूसरों की जाँच का अधिकार दिया गया`
+            : `Enabled Review Others for ${name}`
+          : lang === 'hi'
+            ? `${name} से दूसरों की जाँच का अधिकार हटाया गया`
+            : `Disabled Review Others for ${name}`
+      );
+      await onReload();
+      onMasterDataChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Update failed');
+    }
+  };
+
   const handleDeleteUser = async (userId: string, name: string) => {
     if (!window.confirm(`Delete supervisor "${name}"?`)) return;
     setActionError('');
@@ -552,6 +575,11 @@ export function OwnerAdmin({
                               : 'Vikram sir'
                             : u.role.toUpperCase()}
                         </span>
+                        {u.role === 'supervisor' && u.canReviewOthers ? (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 font-bold">
+                            {t.reviewerBadge}
+                          </span>
+                        ) : null}
                         {!u.isActive ? (
                           <span className="text-[11px] px-2 py-0.5 rounded-full bg-red-100 text-red-800 font-bold">
                             {t.inactive}
@@ -597,6 +625,21 @@ export function OwnerAdmin({
                     </div>
 
                     <div className="flex flex-wrap gap-2">
+                      {u.role === 'supervisor' ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleToggleReviewer(u.id, Boolean(u.canReviewOthers), u.name)
+                          }
+                          className={`min-h-11 px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                            u.canReviewOthers
+                              ? 'bg-indigo-100 hover:bg-indigo-200 border-indigo-300 text-indigo-950'
+                              : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
+                          }`}
+                        >
+                          {u.canReviewOthers ? t.reviewerToggleOn : t.reviewerToggleOff}
+                        </button>
+                      ) : null}
                       {u.role === 'supervisor' ? (
                         <button
                           type="button"

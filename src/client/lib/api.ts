@@ -15,6 +15,12 @@ export interface ApiUser {
   name: string;
   phone: string;
   role: UserRole;
+  canReviewOthers?: boolean;
+}
+
+export interface ReviewDirectoryResponse {
+  sites: SiteItem[];
+  supervisors: Array<{ id: string; name: string; isActive: boolean }>;
 }
 
 export interface SiteItem {
@@ -404,6 +410,7 @@ export interface AdminOverview {
     name: string;
     phone: string;
     role: 'owner' | 'supervisor';
+    canReviewOthers?: boolean;
     failedAttempts: number;
     lockedUntil: number | null;
     isActive: boolean;

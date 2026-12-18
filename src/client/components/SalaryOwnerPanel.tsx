@@ -36,6 +36,7 @@ interface SalaryOwnerPanelProps {
   sites: SiteItem[];
   supervisors: Array<{ id: string; name: string; isActive: boolean }>;
   allUsers: Array<{ id: string; name: string; role: 'owner' | 'supervisor'; isActive: boolean }>;
+  readOnly?: boolean;
   onChanged: () => void;
   onPreviewUrl: (url: string) => void;
 }
@@ -48,6 +49,7 @@ export function SalaryOwnerPanel({
   sites,
   supervisors,
   allUsers,
+  readOnly = false,
   onChanged,
   onPreviewUrl,
 }: SalaryOwnerPanelProps) {
@@ -335,14 +337,16 @@ export function SalaryOwnerPanel({
           <Banknote className="w-5 h-5 text-amber-600" />
           <span>{t.salaryModuleTitle}</span>
         </h1>
-        <a
-          href={exportHref}
-          download
-          className="min-h-11 px-3.5 rounded-xl bg-white border border-[#E2DFD7] text-xs font-bold flex items-center gap-1.5 text-slate-800 hover:bg-slate-50"
-        >
-          <Download className="w-4 h-4 text-amber-600" />
-          <span>{t.salaryExportCsv}</span>
-        </a>
+        {!readOnly ? (
+          <a
+            href={exportHref}
+            download
+            className="min-h-11 px-3.5 rounded-xl bg-white border border-[#E2DFD7] text-xs font-bold flex items-center gap-1.5 text-slate-800 hover:bg-slate-50"
+          >
+            <Download className="w-4 h-4 text-amber-600" />
+            <span>{t.salaryExportCsv}</span>
+          </a>
+        ) : null}
       </div>
 
       {/* Sub-navigation pills */}
@@ -350,7 +354,7 @@ export function SalaryOwnerPanel({
         {(
           [
             ['register', t.salarySubRegister],
-            ['record', t.salarySubRecord],
+            ...(readOnly ? [] : [['record', t.salarySubRecord]]),
             ['balances', t.salarySubBalances],
             ['payees', `${t.salarySubPayees} (${payees.length})`],
           ] as Array<[SalarySubView, string]>
@@ -381,7 +385,7 @@ export function SalaryOwnerPanel({
         </div>
       ) : null}
 
-      {subView === 'record' ? (
+      {!readOnly && subView === 'record' ? (
         <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
           <h2 className="text-base font-extrabold text-slate-900">{t.salarySubRecord}</h2>
           {activePayees.length === 0 ? (
@@ -808,7 +812,7 @@ export function SalaryOwnerPanel({
                             {lang === 'hi' ? 'स्लिप' : 'Slip'}
                           </button>
                         ) : null}
-                        {unresolvedMismatch ? (
+                        {!readOnly && unresolvedMismatch ? (
                           <button
                             type="button"
                             disabled={busy}
@@ -818,7 +822,7 @@ export function SalaryOwnerPanel({
                             {t.salaryAckMismatch}
                           </button>
                         ) : null}
-                        {awaitingPayee && !p.payeeHasAccount ? (
+                        {!readOnly && awaitingPayee && !p.payeeHasAccount ? (
                           <button
                             type="button"
                             disabled={busy}
@@ -829,7 +833,7 @@ export function SalaryOwnerPanel({
                             {t.salaryOwnerConfirmReceipt}
                           </button>
                         ) : null}
-                        {!p.cancelledAt ? (
+                        {!readOnly && !p.cancelledAt ? (
                           <button
                             type="button"
                             disabled={busy}
@@ -889,6 +893,7 @@ export function SalaryOwnerPanel({
 
       {subView === 'payees' ? (
         <div className="space-y-4">
+          {!readOnly ? (
           <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
             <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
               <Users className="w-4 h-4 text-amber-600" />
@@ -936,6 +941,7 @@ export function SalaryOwnerPanel({
               </button>
             </form>
           </section>
+          ) : null}
 
           <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
             <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
@@ -963,18 +969,20 @@ export function SalaryOwnerPanel({
                         {p.note ? ` • ${p.note}` : ''}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleTogglePayee(p)}
-                      className={`min-h-11 px-3.5 rounded-xl font-bold cursor-pointer disabled:opacity-60 ${
-                        p.isActive
-                          ? 'bg-red-50 border border-red-200 text-red-800'
-                          : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-                      }`}
-                    >
-                      {p.isActive ? (lang === 'hi' ? 'निष्क्रिय करें' : 'Disable') : lang === 'hi' ? 'सक्रिय करें' : 'Enable'}
-                    </button>
+                    {!readOnly ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleTogglePayee(p)}
+                        className={`min-h-11 px-3.5 rounded-xl font-bold cursor-pointer disabled:opacity-60 ${
+                          p.isActive
+                            ? 'bg-red-50 border border-red-200 text-red-800'
+                            : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                        }`}
+                      >
+                        {p.isActive ? (lang === 'hi' ? 'निष्क्रिय करें' : 'Disable') : lang === 'hi' ? 'सक्रिय करें' : 'Enable'}
+                      </button>
+                    ) : null}
                   </div>
                 ))}
               </div>

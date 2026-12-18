@@ -9,6 +9,7 @@ interface HandoversPanelProps {
   lang: Lang;
   t: Dict;
   userRole: 'owner' | 'supervisor';
+  readOnly?: boolean;
   handovers: CashHandoverItem[];
   sites: SiteItem[];
   supervisors: Array<{ id: string; name: string }>;
@@ -19,6 +20,7 @@ export function HandoversPanel({
   lang,
   t,
   userRole,
+  readOnly = false,
   handovers,
   sites,
   supervisors,
@@ -226,7 +228,7 @@ export function HandoversPanel({
         </div>
       ) : null}
 
-      {userRole === 'owner' ? (
+      {!readOnly && userRole === 'owner' ? (
         <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
           <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
             <HandCoins className="w-5 h-5 text-amber-600" />
@@ -356,7 +358,7 @@ export function HandoversPanel({
                   </div>
                 </div>
 
-                {userRole === 'supervisor' && h.status === 'pending' ? (
+                {!readOnly && userRole === 'supervisor' && h.status === 'pending' ? (
                   <div className="space-y-2 pt-1">
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -406,7 +408,7 @@ export function HandoversPanel({
                   </div>
                 ) : null}
 
-                {userRole === 'owner' ? (
+                {!readOnly && userRole === 'owner' ? (
                   <div className="pt-1">
                     <button
                       type="button"
@@ -452,7 +454,7 @@ export function HandoversPanel({
                   <div className="font-mono-num font-bold text-[#047857] whitespace-nowrap">
                     +{formatINR(h.amountPaise)}
                   </div>
-                  {userRole === 'owner' ? (
+                  {!readOnly && userRole === 'owner' ? (
                     <button
                       type="button"
                       disabled={busyId === h.id}

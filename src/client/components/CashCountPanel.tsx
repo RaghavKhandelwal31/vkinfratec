@@ -13,6 +13,7 @@ interface CashCountPanelProps {
   lang: Lang;
   t: Dict;
   userRole: 'owner' | 'supervisor';
+  readOnly?: boolean;
   supervisorName: string;
   assignedSiteNames: string[];
   unsyncedCount: number;
@@ -25,6 +26,7 @@ export function CashCountPanel({
   lang,
   t,
   userRole,
+  readOnly = false,
   supervisorName,
   assignedSiteNames,
   unsyncedCount,
@@ -468,7 +470,7 @@ export function CashCountPanel({
                           {t.countDifference}: {formatINR(s.lastCount.differencePaise, true)}
                         </span>
                       ) : null}
-                      {s.isActive && !s.pendingSurpriseRequest ? (
+                      {!readOnly && s.isActive && !s.pendingSurpriseRequest ? (
                         <button
                           type="button"
                           disabled={busy}
@@ -589,7 +591,7 @@ export function CashCountPanel({
                     ) : null}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {cnt.canAcceptBaseline ? (
+                    {!readOnly && cnt.canAcceptBaseline ? (
                       <button
                         type="button"
                         disabled={busy}
@@ -600,7 +602,7 @@ export function CashCountPanel({
                         {t.acceptBaselineBtn}
                       </button>
                     ) : null}
-                    {!cnt.voidedAt ? (
+                    {!readOnly && !cnt.voidedAt ? (
                       <button
                         type="button"
                         disabled={busy}

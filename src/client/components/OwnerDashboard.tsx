@@ -42,6 +42,7 @@ interface OwnerDashboardProps {
   correctionRequests?: CorrectionRequestItem[];
   loading?: boolean;
   error?: string;
+  readOnly?: boolean;
   sites: SiteItem[];
   categories: CategoryItem[];
   heads: HeadItem[];
@@ -59,6 +60,7 @@ export function OwnerDashboard({
   correctionRequests = [],
   loading = false,
   error = '',
+  readOnly = false,
   sites,
   categories,
   heads,
@@ -326,24 +328,30 @@ export function OwnerDashboard({
                     ) : null}
                   </div>
                   {cr.status === 'pending' ? (
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        disabled={corrBusyId === cr.id}
-                        onClick={() => void handleReviewCorrection(cr.id, 'approve')}
-                        className="min-h-11 px-3.5 rounded-xl bg-[#047857] text-white font-bold cursor-pointer disabled:opacity-60"
-                      >
-                        {t.approve}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={corrBusyId === cr.id}
-                        onClick={() => void handleReviewCorrection(cr.id, 'reject')}
-                        className="min-h-11 px-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold cursor-pointer disabled:opacity-60"
-                      >
-                        {t.reject}
-                      </button>
-                    </div>
+                    !readOnly ? (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={corrBusyId === cr.id}
+                          onClick={() => void handleReviewCorrection(cr.id, 'approve')}
+                          className="min-h-11 px-3.5 rounded-xl bg-[#047857] text-white font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {t.approve}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={corrBusyId === cr.id}
+                          onClick={() => void handleReviewCorrection(cr.id, 'reject')}
+                          className="min-h-11 px-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold cursor-pointer disabled:opacity-60"
+                        >
+                          {t.reject}
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-900">
+                        {t.correctionPendingBadge}
+                      </span>
+                    )
                   ) : (
                     <span
                       className={`px-2 py-0.5 rounded-full font-bold ${
@@ -386,14 +394,16 @@ export function OwnerDashboard({
             </button>
           </div>
 
-          <a
-            href={exportHref}
-            download="vkinfratec-ledger.csv"
-            className="min-h-11 px-4 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-sm font-bold flex items-center gap-2 cursor-pointer transition-colors"
-          >
-            <Download className="w-4 h-4" />
-            <span>{t.exportCsv}</span>
-          </a>
+          {!readOnly ? (
+            <a
+              href={exportHref}
+              download="vkinfratec-ledger.csv"
+              className="min-h-11 px-4 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-sm font-bold flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              <Download className="w-4 h-4" />
+              <span>{t.exportCsv}</span>
+            </a>
+          ) : null}
         </div>
 
         {showFilters ? (
@@ -568,7 +578,7 @@ export function OwnerDashboard({
                             <FileImage className="w-3.5 h-3.5" />
                           </button>
                         ) : null}
-                        {!isCancelled ? (
+                        {!readOnly && !isCancelled ? (
                           <>
                             {tx.verificationStatus === 'unverified' && tx.type === 'received' ? (
                               <button
@@ -680,7 +690,7 @@ export function OwnerDashboard({
                       {t.viewBill}
                     </button>
                   ) : null}
-                  {!isCancelled ? (
+                  {!readOnly && !isCancelled ? (
                     <>
                       {tx.verificationStatus === 'unverified' && tx.type === 'received' ? (
                         <button

@@ -43,20 +43,50 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
       const payload = await verifySessionToken(token, secret);
       if (payload) {
         const db = c.get('db');
-        const rows = await db
-          .select({
-            id: users.id,
-            name: users.name,
-            phone: users.phone,
-            role: users.role,
-            sessionVersion: users.sessionVersion,
-            canReviewOthers: users.canReviewOthers,
-            isActive: users.isActive,
-          })
-          .from(users)
-          .where(eq(users.id, payload.sub))
-          .limit(1);
-        const found = rows[0];
+        let found: {
+          id: string;
+          name: string;
+          phone: string;
+          role: 'owner' | 'supervisor';
+          sessionVersion: number;
+          canReviewOthers: boolean;
+          isActive: boolean;
+        } | undefined;
+        try {
+          const rows = await db
+            .select({
+              id: users.id,
+              name: users.name,
+              phone: users.phone,
+              role: users.role,
+              sessionVersion: users.sessionVersion,
+              canReviewOthers: users.canReviewOthers,
+              isActive: users.isActive,
+            })
+            .from(users)
+            .where(eq(users.id, payload.sub))
+            .limit(1);
+          found = rows[0];
+        } catch (err) {
+          // Pre-0012 schema fallback so deploying code before migration 0012 never logs everyone out
+          const msg = err instanceof Error ? err.message : String(err);
+          if (!msg.includes('can_review_others')) throw err;
+          const legacyRows = await db
+            .select({
+              id: users.id,
+              name: users.name,
+              phone: users.phone,
+              role: users.role,
+              sessionVersion: users.sessionVersion,
+              isActive: users.isActive,
+            })
+            .from(users)
+            .where(eq(users.id, payload.sub))
+            .limit(1);
+          if (legacyRows[0]) {
+            found = { ...legacyRows[0], canReviewOthers: false };
+          }
+        }
         const tokenVersion = payload.sv ?? 0;
         if (found && found.isActive && tokenVersion === found.sessionVersion) {
           c.set('user', {

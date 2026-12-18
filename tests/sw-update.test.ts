@@ -175,8 +175,10 @@ describe('Service Worker precache & offline update', () => {
 
     await harness.dispatchExtendable('activate');
     expect(harness.wasClientsClaimed()).toBe(true);
+    const activeCacheName = rawSw.match(/CACHE_NAME\s*=\s*'([^']+)'/)?.[1];
+    expect(activeCacheName).toBeTruthy();
     expect(harness.store.has('vk-ledger-shell-v11')).toBe(false);
-    expect(harness.store.has('vk-ledger-shell-v12')).toBe(true);
+    expect(harness.store.has(activeCacheName!)).toBe(true);
 
     // Stop server completely and reload
     serverOnline = false;

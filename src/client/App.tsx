@@ -4,6 +4,7 @@ import {
   Calculator,
   ClipboardCheck,
   ClipboardList,
+  Eye,
   HandCoins,
   HardHat,
   Languages,
@@ -68,6 +69,7 @@ import { SalaryOwnerPanel } from './components/SalaryOwnerPanel';
 import { CourierSalaryCard } from './components/CourierSalaryCard';
 import { PayeeSalaryPanel } from './components/PayeeSalaryPanel';
 import { SupervisorTodoCard } from './components/SupervisorTodoCard';
+import { ReviewOthersPanel } from './components/ReviewOthersPanel';
 import { getWaitingCourierJobs } from './lib/salaryView';
 import { buildSupervisorTodoItems } from './lib/uiHelpers';
 
@@ -78,6 +80,7 @@ type ActiveTab =
   | 'handovers'
   | 'counts'
   | 'courier-salary'
+  | 'review-others'
   | 'review'
   | 'audit'
   | 'salary'
@@ -823,6 +826,24 @@ export function App() {
             </button>
           ) : null}
 
+          {!isOwner && bootstrap.user.canReviewOthers ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                setActiveTab('review-others');
+                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              }}
+              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'review-others'
+                  ? 'bg-indigo-500 text-white'
+                  : 'bg-indigo-900/70 border border-indigo-400/50 text-indigo-100 hover:bg-indigo-800'
+              }`}
+            >
+              <Eye className="w-4 h-4" />
+              {t.tabReviewOthers}
+            </button>
+          ) : null}
+
           {!isOwner && mySalaryData?.payee ? (
             <button
               type="button"
@@ -871,12 +892,26 @@ export function App() {
         </div>
       ) : null}
 
-      <main className={`mx-auto px-3 sm:px-5 pt-2.5 ${isOwner && activeTab !== 'entry' ? 'max-w-5xl' : 'max-w-xl'}`}>
-        {!isOwner ? (
+      <main className={`mx-auto px-3 sm:px-5 pt-2.5 ${(isOwner && activeTab !== 'entry') || activeTab === 'review-others' ? 'max-w-5xl' : 'max-w-xl'}`}>
+        {!isOwner && activeTab !== 'review-others' ? (
           <SupervisorTodoCard
             lang={lang}
             items={supervisorTodoItems}
             onOpenTarget={(tab) => setActiveTab(tab)}
+          />
+        ) : null}
+
+        {!isOwner && activeTab === 'review-others' && bootstrap.user.canReviewOthers ? (
+          <ReviewOthersPanel
+            lang={lang}
+            t={t}
+            categories={bootstrap.categories}
+            heads={bootstrap.heads}
+            onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
+            onAccessRevoked={() => {
+              setActiveTab('entry');
+              void loadBootstrap(true);
+            }}
           />
         ) : null}
 

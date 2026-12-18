@@ -9,6 +9,7 @@ interface DailyReviewPanelProps {
   t: Dict;
   entries: TransactionItem[];
   loading: boolean;
+  readOnly?: boolean;
   onRefresh: () => void;
   onPreviewUrl: (url: string) => void;
 }
@@ -18,6 +19,7 @@ export function DailyReviewPanel({
   t,
   entries,
   loading,
+  readOnly = false,
   onRefresh,
   onPreviewUrl,
 }: DailyReviewPanelProps) {
@@ -193,30 +195,34 @@ export function DailyReviewPanel({
                       {t.viewBill}
                     </button>
                   ) : null}
-                  <button
-                    type="button"
-                    disabled={busyId === tx.id}
-                    onClick={() => void handleChecked(tx.id)}
-                    className="min-h-11 px-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                  >
-                    <Check className="w-4 h-4" />
-                    {t.markChecked}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busyId === tx.id}
-                    onClick={() => {
-                      setQueryTargetId(queryTargetId === tx.id ? null : tx.id);
-                      setQueryNote('');
-                    }}
-                    className="min-h-11 px-3.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <HelpCircle className="w-4 h-4" />
-                    {t.queryBtn}
-                  </button>
+                  {!readOnly ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={busyId === tx.id}
+                        onClick={() => void handleChecked(tx.id)}
+                        className="min-h-11 px-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <Check className="w-4 h-4" />
+                        {t.markChecked}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === tx.id}
+                        onClick={() => {
+                          setQueryTargetId(queryTargetId === tx.id ? null : tx.id);
+                          setQueryNote('');
+                        }}
+                        className="min-h-11 px-3.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <HelpCircle className="w-4 h-4" />
+                        {t.queryBtn}
+                      </button>
+                    </>
+                  ) : null}
                 </div>
 
-                {queryTargetId === tx.id ? (
+                {!readOnly && queryTargetId === tx.id ? (
                   <div className="flex gap-2 pt-1">
                     <input
                       type="text"
