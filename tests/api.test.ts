@@ -4477,4 +4477,304 @@ describe('API integration', () => {
       .all<{ name: string }>();
     expect(tables.results.map((r) => r.name)).toEqual(['salary_payees', 'salary_payments']);
   });
+
+  it('manages salary payees, direct bank payments, advances/recoveries, courier atomic flow with deposit slip/mismatch, and payee confirmation with audit logs (Salary Core)', async () => {
+    await seedTestFixtures(db);
+    // Add second supervisor: courier supervisor & a third supervisor (linked as payee)
+    const { hash, salt } = await hashPin('3333');
+    const now = Date.now();
+    await db
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, is_active, created_at)
+         VALUES ('usr_courier', 'Raju Courier', '8888888882', ?, ?, 'supervisor', 1, ?),
+                ('usr_payee_acc', 'Mohan Foreman', '8888888883', ?, ?, 'supervisor', 1, ?)`
+      )
+      .bind(hash, salt, now, hash, salt, now)
+      .run();
+
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const courierCookie = await loginCookie('8888888882', '3333');
+    const payeeUserCookie = await loginCookie('8888888883', '3333');
+    const otherSupCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+
+    // 1. Only Owner can create/list/update payees
+    const supCreatePayee = await app.request(
+      '/api/salary/payees',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: otherSupCookie },
+        body: JSON.stringify({ name: 'Blocked Payee' }),
+      },
+      env
+    );
+    expect(supCreatePayee.status).toBe(403);
+
+    const p1Res = await app.request(
+      '/api/salary/payees',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Hari Mason', linkedUserId: null, note: 'No app account' }),
+      },
+      env
+    );
+    expect(p1Res.status).toBe(201);
+    const p1 = ((await p1Res.json()) as { payee: { id: string } }).payee;
+
+    const p2Res = await app.request(
+      '/api/salary/payees',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Mohan Foreman', linkedUserId: 'usr_payee_acc', note: 'Has account' }),
+      },
+      env
+    );
+    expect(p2Res.status).toBe(201);
+    const p2 = ((await p2Res.json()) as { payee: { id: string } }).payee;
+
+    // 2. Direct bank advance & recovery (moves no cash) + running advance balance across months
+    const advDec = await app.request(
+      '/api/salary/payments',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId: p1.id,
+          month: '2026-11',
+          kind: 'advance',
+          method: 'direct_bank',
+          amountPaise: 500000,
+          paymentDate: '2026-11-10',
+          note: 'Nov advance',
+        }),
+      },
+      env
+    );
+    expect(advDec.status).toBe(201);
+
+    // Recovery cannot use cash_courier (moves no cash)
+    const badRec = await app.request(
+      '/api/salary/payments',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId: p1.id,
+          month: '2026-12',
+          kind: 'recovery',
+          method: 'cash_courier',
+          courierSupervisorId: 'usr_courier',
+          amountPaise: 200000,
+          paymentDate: '2026-12-05',
+          note: 'Bad courier recovery',
+        }),
+      },
+      env
+    );
+    expect(badRec.status).toBe(400);
+
+    const recDec = await app.request(
+      '/api/salary/payments',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId: p1.id,
+          month: '2026-12',
+          kind: 'recovery',
+          method: 'recovery',
+          amountPaise: 200000,
+          paymentDate: '2026-12-05',
+          note: 'Deducted from Dec salary',
+        }),
+      },
+      env
+    );
+    expect(recDec.status).toBe(201);
+
+    // Owner records Dec salary via cash courier for Mohan (linked account)
+    const salCourier = await app.request(
+      '/api/salary/payments',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId: p2.id,
+          month: '2026-12',
+          kind: 'salary',
+          method: 'cash_courier',
+          courierSupervisorId: 'usr_courier',
+          amountPaise: 1000000,
+          paymentDate: '2026-12-18',
+          note: 'Dec wages',
+          siteId: TEST_SITE.id,
+        }),
+      },
+      env
+    );
+    expect(salCourier.status).toBe(201);
+    const salJob = ((await salCourier.json()) as { payment: { id: string } }).payment;
+
+    // Never edited or deleted (even by Owner)
+    expect((await app.request(`/api/salary/payments/${salJob.id}`, { method: 'PATCH', headers: { Cookie: ownerCookie }, body: '{}' }, env)).status).toBe(403);
+    expect((await app.request(`/api/salary/payments/${salJob.id}`, { method: 'DELETE', headers: { Cookie: ownerCookie } }, env)).status).toBe(403);
+
+    // 3. Courier double-tap confirm: concurrent calls succeed atomically with 1 confirm audit log & 0 ledger transactions
+    const [c1, c2] = await Promise.all([
+      app.request(`/api/salary/payments/${salJob.id}/courier-confirm`, { method: 'POST', headers: { Cookie: courierCookie } }, env),
+      app.request(`/api/salary/payments/${salJob.id}/courier-confirm`, { method: 'POST', headers: { Cookie: courierCookie } }, env),
+    ]);
+    expect(c1.status).toBe(200);
+    expect(c2.status).toBe(200);
+    const cAudits = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE entity_type = 'salary_payment' AND entity_id = ? AND action = 'courier_confirm'")
+      .bind(salJob.id)
+      .first<{ cnt: number }>();
+    expect(cAudits?.cnt).toBe(1);
+
+    // No rows created in normal site transactions!
+    const ledgerTxCount = await db.prepare('SELECT COUNT(*) AS cnt FROM transactions').first<{ cnt: number }>();
+    expect(ledgerTxCount?.cnt).toBe(0);
+
+    // 4. Courier deposit requires slip photo & flags mismatched amount to Owner
+    const noSlipForm = new FormData();
+    noSlipForm.append('depositedAmountPaise', '1000000');
+    const noSlipRes = await app.request(
+      `/api/salary/payments/${salJob.id}/courier-deposit`,
+      { method: 'POST', headers: { Cookie: courierCookie }, body: noSlipForm },
+      env
+    );
+    expect(noSlipRes.status).toBe(400);
+
+    const depForm = new FormData();
+    depForm.append('depositedAmountPaise', '950000'); // ₹9,500 vs ₹10,000 mismatch!
+    depForm.append('file', new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], 'slip.jpg', { type: 'image/jpeg' }));
+    const depRes = await app.request(
+      `/api/salary/payments/${salJob.id}/courier-deposit`,
+      { method: 'POST', headers: { Cookie: courierCookie }, body: depForm },
+      env
+    );
+    expect(depRes.status).toBe(200);
+    const depBody = (await depRes.json()) as { payment: { depositMismatchFlag: boolean; depositedAmountPaise: number } };
+    expect(depBody.payment.depositMismatchFlag).toBe(true);
+    expect(depBody.payment.depositedAmountPaise).toBe(950000);
+
+    const mismatchAudit = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE entity_type = 'salary_payment' AND entity_id = ? AND action = 'deposit_mismatch'")
+      .bind(salJob.id)
+      .first<{ cnt: number }>();
+    expect(mismatchAudit?.cnt).toBe(1);
+
+    // 5. Payee confirm: linked payee MUST confirm their own; Owner is blocked on linked payee
+    const ownerPayeeConfBlocked = await app.request(
+      `/api/salary/payments/${salJob.id}/payee-confirm`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(ownerPayeeConfBlocked.status).toBe(403);
+
+    const linkedPayeeConf = await app.request(
+      `/api/salary/payments/${salJob.id}/payee-confirm`,
+      { method: 'POST', headers: { Cookie: payeeUserCookie } },
+      env
+    );
+    expect(linkedPayeeConf.status).toBe(200);
+
+    // For payee WITHOUT app account (Hari Mason), courier deposits & Owner marks payee confirmed
+    const p1Cash = await (
+      await app.request(
+        '/api/salary/payments',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({
+            payeeId: p1.id,
+            month: '2026-12',
+            kind: 'salary',
+            method: 'cash_courier',
+            courierSupervisorId: 'usr_courier',
+            amountPaise: 800000,
+            paymentDate: '2026-12-18',
+            note: 'Dec pay',
+          }),
+        },
+        env
+      )
+    ).json() as { payment: { id: string } };
+    await app.request(`/api/salary/payments/${p1Cash.payment.id}/courier-confirm`, { method: 'POST', headers: { Cookie: courierCookie } }, env);
+    const slip2 = new FormData();
+    slip2.append('depositedAmountPaise', '800000');
+    slip2.append('file', new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], 'slip2.jpg', { type: 'image/jpeg' }));
+    await app.request(`/api/salary/payments/${p1Cash.payment.id}/courier-deposit`, { method: 'POST', headers: { Cookie: courierCookie }, body: slip2 }, env);
+
+    const ownerMarksUnlinked = await app.request(
+      `/api/salary/payments/${p1Cash.payment.id}/payee-confirm`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(ownerMarksUnlinked.status).toBe(200);
+
+    // 6. Owner register monthly breakdown & running advance balance (Nov +5000 adv -> 5000; Dec +8000 salary, -2000 rec -> running balance 3000)
+    const reg = await (
+      await app.request('/api/salary/payments', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as {
+      monthlySummary: Array<{ payeeId: string; month: string; salaryPaidPaise: number; advancesPaise: number; recoveriesPaise: number; runningAdvanceBalancePaise: number }>;
+      advanceBalances: Array<{ payeeId: string; currentAdvanceBalancePaise: number }>;
+    };
+    const hariNov = reg.monthlySummary.find((m) => m.payeeId === p1.id && m.month === '2026-11')!;
+    const hariDec = reg.monthlySummary.find((m) => m.payeeId === p1.id && m.month === '2026-12')!;
+    expect(hariNov).toMatchObject({ advancesPaise: 500000, salaryPaidPaise: 0, recoveriesPaise: 0, runningAdvanceBalancePaise: 500000 });
+    expect(hariDec).toMatchObject({ advancesPaise: 0, salaryPaidPaise: 800000, recoveriesPaise: 200000, runningAdvanceBalancePaise: 300000 });
+    expect(reg.advanceBalances.find((a) => a.payeeId === p1.id)?.currentAdvanceBalancePaise).toBe(300000);
+
+    // 7. Cancel keeps history & excludes from totals/balances; disable payee keeps history & blocks new payments
+    const cancelAdv = await app.request(
+      `/api/salary/payments/${((await advDec.json()) as { payment: { id: string } }).payment.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Entered twice' }),
+      },
+      env
+    );
+    expect(cancelAdv.status).toBe(200);
+
+    await app.request(
+      `/api/salary/payees/${p1.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ isActive: false }),
+      },
+      env
+    );
+    const payDisabled = await app.request(
+      '/api/salary/payments',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId: p1.id,
+          month: '2026-12',
+          kind: 'salary',
+          method: 'direct_bank',
+          amountPaise: 100000,
+          paymentDate: '2026-12-18',
+        }),
+      },
+      env
+    );
+    expect(payDisabled.status).toBe(400);
+
+    // Disabled payee payments stay in history & CSV export works for Owner only
+    const regAfterDisable = await (
+      await app.request('/api/salary/payments', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as { payments: Array<{ payeeId: string; cancelledAt: number | null }> };
+    expect(regAfterDisable.payments.filter((p) => p.payeeId === p1.id).length).toBe(3);
+
+    const csvOwner = await app.request('/api/salary/export.csv', { headers: { Cookie: ownerCookie } }, env);
+    expect(csvOwner.status).toBe(200);
+    expect(await csvOwner.text()).toContain('Hari Mason');
+  });
 });

@@ -40,6 +40,7 @@ import {
 } from '../../../shared/schemas';
 import { hashPin } from '../../lib/crypto';
 import { prepareAuditOnce, recordAudit } from '../../lib/audit';
+import { csvCell } from '../../lib/csv';
 import {
   cancelPendingOrDisputedHandover,
   cancelTransactionAndHandoverAtomically,
@@ -53,15 +54,6 @@ import {
 
 export const adminRoutes = new Hono<AppEnv>();
 adminRoutes.use('*', requireOwner);
-
-function csvCell(value: string | number | null | undefined): string {
-  let str = String(value ?? '');
-  // Prevent CSV formula injection in Excel
-  if (/^[=+\-@\t\r]/.test(str)) {
-    str = `'${str}`;
-  }
-  return `"${str.replace(/"/g, '""')}"`;
-}
 
 adminRoutes.get('/overview', async (c) => {
   const db = c.get('db');
