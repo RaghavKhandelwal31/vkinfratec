@@ -1,11 +1,25 @@
-const CACHE_NAME = 'vk-ledger-shell-v11';
-const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'vk-ledger-shell-v12';
+const CORE_SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const BUILD_ASSETS = /* __SW_BUILD_ASSETS__ */ [];
+const APP_SHELL = Array.from(new Set([...CORE_SHELL, ...BUILD_ASSETS]));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).catch(() => undefined)
+    caches
+      .open(CACHE_NAME)
+      .then((cache) =>
+        Promise.all(
+          APP_SHELL.map(async (assetUrl) => {
+            const res = await fetch(assetUrl, { cache: 'reload' });
+            if (!res.ok) {
+              throw new Error(`Failed to precache ${assetUrl}: ${res.status}`);
+            }
+            await cache.put(assetUrl, res);
+          })
+        )
+      )
+      .then(() => self.skipWaiting())
   );
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -13,8 +27,8 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
-  self.clients.claim();
 });
 
 self.addEventListener('fetch', (event) => {
@@ -30,11 +44,14 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put('/', clone));
+          if (res.ok) {
+            const cloneA = res.clone();
+            const cloneB = res.clone();
+            caches.open(CACHE_NAME).then((c) => Promise.all([c.put('/', cloneA), c.put('/index.html', cloneB)]));
+          }
           return res;
         })
-        .catch(() => caches.match('/'))
+        .catch(async () => (await caches.match('/')) || (await caches.match('/index.html')))
     );
     return;
   }
@@ -43,7 +60,7 @@ self.addEventListener('fetch', (event) => {
     caches.match(req).then((cached) => {
       if (cached) return cached;
       return fetch(req).then((res) => {
-        if (res.ok && (url.pathname.startsWith('/assets/') || url.pathname === '/icon.svg')) {
+        if (res.ok && (url.pathname.startsWith('/assets/') || APP_SHELL.includes(url.pathname))) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, clone));
         }
