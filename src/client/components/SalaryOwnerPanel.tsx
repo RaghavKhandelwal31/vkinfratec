@@ -20,7 +20,11 @@ import {
   type SalaryPaymentItem,
   type SiteItem,
 } from '../lib/api';
-import { formatPayMonth, isSalaryJobOverdueDeposit } from '../lib/salaryView';
+import {
+  formatPayMonth,
+  formatSalaryMethodLabel,
+  isSalaryJobOverdueDeposit,
+} from '../lib/salaryView';
 
 type SalarySubView = 'register' | 'record' | 'balances' | 'payees';
 
@@ -745,11 +749,7 @@ export function SalaryOwnerPanel({
                           </div>
                           <div className="text-slate-600">
                             {formatPayMonth(p.month, lang)} • {p.paymentDate} •{' '}
-                            {p.method === 'direct_bank'
-                              ? t.salaryMethodDirectBank
-                              : p.method === 'recovery'
-                                ? t.salaryKindRecovery
-                                : `${t.salaryMethodCourier} (${p.courierName ?? '—'})`}
+                            {formatSalaryMethodLabel(p.method, p.courierName, t)}
                             {p.siteName ? ` • ${p.siteName}` : ''}
                           </div>
                           {p.depositedAmountPaise !== null && p.depositedAmountPaise !== p.amountPaise ? (

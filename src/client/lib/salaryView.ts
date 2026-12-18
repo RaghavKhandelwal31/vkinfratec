@@ -1,4 +1,5 @@
-import type { Lang } from '@shared/i18n';
+import type { Dict, Lang } from '@shared/i18n';
+import type { SalaryMethod } from '@shared/schemas';
 
 const MONTHS_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const MONTHS_HI = [
@@ -55,4 +56,15 @@ export function formatPayMonth(ym: string, lang: Lang): string {
   const names = lang === 'hi' ? MONTHS_HI : MONTHS_EN;
   const label = names[idx];
   return label ? `${label} ${m[1]}` : ym;
+}
+
+/** Localized display label for salary payment method (handling non-cash recoveries cleanly). */
+export function formatSalaryMethodLabel(
+  method: SalaryMethod,
+  courierName: string | null,
+  t: Pick<Dict, 'salaryMethodDirectBank' | 'salaryMethodCourier' | 'salaryKindRecovery'>
+): string {
+  if (method === 'direct_bank') return t.salaryMethodDirectBank;
+  if (method === 'recovery') return t.salaryKindRecovery;
+  return courierName ? `${t.salaryMethodCourier} (${courierName})` : t.salaryMethodCourier;
 }

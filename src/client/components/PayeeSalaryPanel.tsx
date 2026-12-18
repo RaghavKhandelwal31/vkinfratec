@@ -3,7 +3,7 @@ import { Banknote, CheckCircle2, Image, RefreshCw } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
 import { formatINR } from '@shared/money';
 import { apiJson, type PayeeMySalaryResponse } from '../lib/api';
-import { formatPayMonth } from '../lib/salaryView';
+import { formatPayMonth, formatSalaryMethodLabel } from '../lib/salaryView';
 
 interface PayeeSalaryPanelProps {
   lang: Lang;
@@ -167,8 +167,7 @@ export function PayeeSalaryPanel({
                         ) : null}
                       </div>
                       <div className="text-slate-600 mt-0.5">
-                        {p.paymentDate} •{' '}
-                        {p.method === 'direct_bank' ? t.salaryMethodDirectBank : `${t.salaryMethodCourier}${p.courierName ? ` (${p.courierName})` : ''}`}
+                        {p.paymentDate} • {formatSalaryMethodLabel(p.method, p.courierName, t)}
                       </div>
                       {p.note ? <div className="text-slate-700 mt-0.5">{p.note}</div> : null}
                       {p.cancelReason ? (

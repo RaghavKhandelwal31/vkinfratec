@@ -3,9 +3,11 @@ import { amountToWords, formatINR, paiseToRupeesInput, rupeesToPaise, todayIST }
 import { CreateTransactionSchema, LoginSchema, PhoneSchema } from '../src/shared/schemas';
 import {
   formatPayMonth,
+  formatSalaryMethodLabel,
   getWaitingCourierJobs,
   isSalaryJobOverdueDeposit,
 } from '../src/client/lib/salaryView';
+import { STRINGS } from '../src/shared/i18n';
 
 describe('money helpers', () => {
   it('parses integer and decimal rupees to integer paise', () => {
@@ -91,5 +93,10 @@ describe('salary view helpers', () => {
     expect(isSalaryJobOverdueDeposit(jobs[2]!, now)).toBe(false);
     expect(formatPayMonth('2026-12', 'en')).toBe('Dec 2026');
     expect(formatPayMonth('2026-12', 'hi')).toBe('दिसंबर 2026');
+    expect(formatSalaryMethodLabel('recovery', null, STRINGS.en)).toBe(STRINGS.en.salaryKindRecovery);
+    expect(formatSalaryMethodLabel('direct_bank', null, STRINGS.en)).toBe(STRINGS.en.salaryMethodDirectBank);
+    expect(formatSalaryMethodLabel('cash_courier', 'Ramesh', STRINGS.en)).toBe(
+      `${STRINGS.en.salaryMethodCourier} (Ramesh)`
+    );
   });
 });
