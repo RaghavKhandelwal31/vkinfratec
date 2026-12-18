@@ -205,65 +205,96 @@ export function DailySummaryPanel({
         </div>
       </section>
 
-      {/* Per-Supervisor Today's Cash Summary */}
+      {/* Per-Supervisor Today's Summary & Net Balance */}
       <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
         <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
           <UserCheck className="w-4 h-4 text-amber-600" />
-          {t.todayCashIn} / {t.todayCashOut} / {t.expectedCashInHand}
+          {t.todayTotalIn} / {t.todayTotalOut} / {t.netBalanceLabel}
         </h2>
         {!summary || summary.supervisors.length === 0 ? (
           <div className="text-sm text-slate-500">{t.noEntries}</div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {summary.supervisors.map((s) => (
-              <button
-                key={s.supervisorId}
-                type="button"
-                onClick={() => onNavigate({ tab: 'audit', supervisorId: s.supervisorId })}
-                className="w-full text-left py-3 hover:bg-[#F7F5F0]/60 rounded-xl px-2 transition-colors cursor-pointer space-y-1.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
-                    <span>{s.supervisorName}</span>
-                    {!s.isActive ? (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-bold">
-                        {t.inactive}
-                      </span>
-                    ) : null}
-                    {s.isOverdue ? (
-                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-bold">
-                        {t.countOverdueBadge}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="text-right">
-                    <div className="font-mono-num font-extrabold text-sm text-[#1E293B]">
-                      {t.expectedCashInHand}: {formatINR(s.expectedCashInHandPaise)}
+            {summary.supervisors.map((s) => {
+              const netPaise = s.netBalancePaise ?? s.expectedCashInHandPaise;
+              const todayIn = s.todayTotalReceivedPaise ?? s.todayCashReceivedPaise;
+              const todayOut = s.todayTotalSpentPaise ?? s.todayCashSpentPaise;
+              const showCashNote =
+                s.expectedCashInHandPaise !== netPaise || (s.heldSalaryCashPaise ?? 0) > 0;
+              return (
+                <button
+                  key={s.supervisorId}
+                  type="button"
+                  onClick={() => onNavigate({ tab: 'audit', supervisorId: s.supervisorId })}
+                  className="w-full text-left py-3 hover:bg-[#F7F5F0]/60 rounded-xl px-2 transition-colors cursor-pointer space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                      <span>{s.supervisorName}</span>
+                      {!s.isActive ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-bold">
+                          {t.inactive}
+                        </span>
+                      ) : null}
+                      {s.isOverdue ? (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-800 font-bold">
+                          {t.countOverdueBadge}
+                        </span>
+                      ) : null}
                     </div>
-                    {(s.heldSalaryCashPaise ?? 0) > 0 ? (
-                      <div className="text-[11px] font-bold text-amber-800 font-mono-num">
-                        {t.salarySiteExpectedLine}: {formatINR(s.siteExpectedCashInHandPaise ?? 0)} +{' '}
-                        {t.salaryHeldCashLine}: {formatINR(s.heldSalaryCashPaise ?? 0)}
+                    <div className="text-right">
+                      <div
+                        className={`font-mono-num font-extrabold text-sm ${
+                          netPaise < 0 ? 'text-[#B91C1C]' : 'text-[#1E293B]'
+                        }`}
+                      >
+                        {t.netBalanceLabel}: {formatINR(netPaise)}
+                        {netPaise < 0 ? (
+                          <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-800">
+                            {t.reimburseNote} {formatINR(-netPaise)}
+                          </span>
+                        ) : null}
                       </div>
-                    ) : null}
+                      {showCashNote ? (
+                        <div className="text-[11px] font-semibold text-slate-600 font-mono-num">
+                          {t.salarySiteExpectedLine}: {formatINR(s.siteExpectedCashInHandPaise ?? s.expectedCashInHandPaise)}
+                          {(s.heldSalaryCashPaise ?? 0) > 0 ? (
+                            <span className="text-amber-800 font-bold">
+                              {' '}
+                              + {t.salaryHeldCashLine}: {formatINR(s.heldSalaryCashPaise ?? 0)}
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 text-emerald-900 font-semibold">
-                    {t.todayCashIn}:{' '}
-                    <span className="font-mono-num font-extrabold">
-                      +{formatINR(s.todayCashReceivedPaise)}
-                    </span>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 text-emerald-900 font-semibold">
+                      {t.todayTotalIn}:{' '}
+                      <span className="font-mono-num font-extrabold">
+                        +{formatINR(todayIn)}
+                      </span>
+                      {todayIn !== s.todayCashReceivedPaise ? (
+                        <span className="ml-1 text-[10px] text-emerald-800/80 font-mono-num">
+                          ({t.cash}: +{formatINR(s.todayCashReceivedPaise)})
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="bg-red-50 border border-red-200 rounded-lg px-2.5 py-1 text-red-900 font-semibold">
+                      {t.todayTotalOut}:{' '}
+                      <span className="font-mono-num font-extrabold">
+                        -{formatINR(todayOut)}
+                      </span>
+                      {todayOut !== s.todayCashSpentPaise ? (
+                        <span className="ml-1 text-[10px] text-red-800/80 font-mono-num">
+                          ({t.cash}: -{formatINR(s.todayCashSpentPaise)})
+                        </span>
+                      ) : null}
+                    </div>
                   </div>
-                  <div className="bg-red-50 border border-red-200 rounded-lg px-2.5 py-1 text-red-900 font-semibold">
-                    {t.todayCashOut}:{' '}
-                    <span className="font-mono-num font-extrabold">
-                      -{formatINR(s.todayCashSpentPaise)}
-                    </span>
-                  </div>
-                </div>
-              </button>
-            ))}
+                </button>
+              );
+            })}
           </div>
         )}
       </section>

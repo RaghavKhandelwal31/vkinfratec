@@ -3142,7 +3142,10 @@ describe('API integration', () => {
         supervisorId: string;
         todayCashReceivedPaise: number;
         todayCashSpentPaise: number;
+        todayTotalReceivedPaise: number;
+        todayTotalSpentPaise: number;
         expectedCashInHandPaise: number;
+        netBalancePaise: number;
       }>;
       pending: {
         unreviewedCount: number;
@@ -3160,7 +3163,44 @@ describe('API integration', () => {
     const supRow = sumJson.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id)!;
     expect(supRow.todayCashReceivedPaise).toBe(1_150_000);
     expect(supRow.todayCashSpentPaise).toBe(600_000);
+    expect(supRow.todayTotalReceivedPaise).toBe(1_150_000);
+    expect(supRow.todayTotalSpentPaise).toBe(600_000);
     expect(supRow.expectedCashInHandPaise).toBe(550_000);
+    expect(supRow.netBalancePaise).toBe(550_000);
+
+    // Record a Bank payment exceeding Cash in Hand: all-mode Net Balance becomes negative (-₹500),
+    // todayTotalSpentPaise includes Bank, while Cash-only expectedCashInHandPaise remains ₹5,500
+    await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 600_000,
+          mode: 'bank',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_diesel',
+          details: 'Bank payment from own pocket',
+        }),
+      },
+      env
+    );
+    const afterBankRes = await app.request(
+      '/api/admin/daily-summary',
+      { headers: { Cookie: ownerCookie } },
+      env
+    );
+    expect(afterBankRes.status).toBe(200);
+    const afterBankJson = (await afterBankRes.json()) as typeof sumJson;
+    const afterBankSup = afterBankJson.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id)!;
+    expect(afterBankSup.todayCashSpentPaise).toBe(600_000);
+    expect(afterBankSup.todayTotalSpentPaise).toBe(1_200_000);
+    expect(afterBankSup.expectedCashInHandPaise).toBe(550_000);
+    expect(afterBankSup.netBalancePaise).toBe(-50_000);
 
     expect(sumJson.pending.unreviewedCount).toBe(3); // confirmed handover txn + client money + diesel
     expect(sumJson.pending.flaggedCount).toBe(1);

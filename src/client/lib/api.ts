@@ -225,7 +225,10 @@ export interface DailySummaryResponse {
     isActive: boolean;
     todayCashReceivedPaise: number;
     todayCashSpentPaise: number;
+    todayTotalReceivedPaise?: number;
+    todayTotalSpentPaise?: number;
     expectedCashInHandPaise: number;
+    netBalancePaise?: number;
     siteExpectedCashInHandPaise?: number;
     heldSalaryCashPaise?: number;
     lastCountDifferencePaise: number | null;

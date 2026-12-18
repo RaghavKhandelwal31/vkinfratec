@@ -1333,7 +1333,7 @@ adminRoutes.get('/daily-summary', async (c) => {
 
   const [
     supRows,
-    todayCashRows,
+    supTxnTotalsRows,
     unrevRows,
     flaggedRows,
     corrRows,
@@ -1355,17 +1355,14 @@ adminRoutes.get('/daily-summary', async (c) => {
     db
       .select({
         supervisorId: transactions.supervisorId,
-        cashReceived: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
-        cashSpent: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'paid' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+        cashReceived: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.txnDate} = ${today} AND ${transactions.mode} = 'cash' AND ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+        cashSpent: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.txnDate} = ${today} AND ${transactions.mode} = 'cash' AND ${transactions.type} = 'paid' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+        totalReceived: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.txnDate} = ${today} AND ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+        totalSpent: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.txnDate} = ${today} AND ${transactions.type} = 'paid' THEN ${transactions.amountPaise} ELSE 0 END), 0)`,
+        netBalance: sql<number>`COALESCE(SUM(CASE WHEN ${transactions.type} = 'received' THEN ${transactions.amountPaise} ELSE -${transactions.amountPaise} END), 0)`,
       })
       .from(transactions)
-      .where(
-        and(
-          eq(transactions.txnDate, today),
-          eq(transactions.mode, 'cash'),
-          isNull(transactions.cancelledAt)
-        )
-      )
+      .where(isNull(transactions.cancelledAt))
       .groupBy(transactions.supervisorId),
     db
       .select({ count: sql<number>`COUNT(*)` })
@@ -1404,12 +1401,15 @@ adminRoutes.get('/daily-summary', async (c) => {
       ),
   ]);
 
-  const todayMap = new Map(
-    todayCashRows.map((r) => [
+  const totalsMap = new Map(
+    supTxnTotalsRows.map((r) => [
       r.supervisorId,
       {
         cashReceived: Number(r.cashReceived ?? 0),
         cashSpent: Number(r.cashSpent ?? 0),
+        totalReceived: Number(r.totalReceived ?? 0),
+        totalSpent: Number(r.totalSpent ?? 0),
+        netBalance: Number(r.netBalance ?? 0),
       },
     ])
   );
@@ -1426,7 +1426,13 @@ adminRoutes.get('/daily-summary', async (c) => {
           computeExpectedCashBalance(db, s.id),
           getSupervisorCashCountMeta(db, s.id, s.createdAt, now),
         ]);
-        const td = todayMap.get(s.id) ?? { cashReceived: 0, cashSpent: 0 };
+        const td = totalsMap.get(s.id) ?? {
+          cashReceived: 0,
+          cashSpent: 0,
+          totalReceived: 0,
+          totalSpent: 0,
+          netBalance: 0,
+        };
         const isOverdue = s.isActive ? meta.isOverdue : false;
         if (s.isActive) {
           if (isOverdue) overdueCountsCount += 1;
@@ -1442,7 +1448,10 @@ adminRoutes.get('/daily-summary', async (c) => {
           isActive: s.isActive,
           todayCashReceivedPaise: td.cashReceived,
           todayCashSpentPaise: td.cashSpent,
+          todayTotalReceivedPaise: td.totalReceived,
+          todayTotalSpentPaise: td.totalSpent,
           expectedCashInHandPaise: exp.expectedPaise,
+          netBalancePaise: td.netBalance,
           siteExpectedCashInHandPaise: exp.siteExpectedPaise,
           heldSalaryCashPaise: exp.heldSalaryCashPaise,
           lastCountDifferencePaise: meta.lastCount?.differencePaise ?? null,
