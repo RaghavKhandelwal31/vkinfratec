@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { AlertTriangle, Calculator, CheckCircle2, Lock, XCircle } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
-import { formatINR, rupeesToPaise } from '@shared/money';
+import { amountToWords, formatINR, rupeesToPaise } from '@shared/money';
 import {
   apiJson,
   type AdminCashCountsResponse,
@@ -13,6 +13,8 @@ interface CashCountPanelProps {
   lang: Lang;
   t: Dict;
   userRole: 'owner' | 'supervisor';
+  supervisorName: string;
+  assignedSiteNames: string[];
   unsyncedCount: number;
   supStatus: CashCountStatusResponse | null;
   adminData: AdminCashCountsResponse | null;
@@ -23,6 +25,8 @@ export function CashCountPanel({
   lang,
   t,
   userRole,
+  supervisorName,
+  assignedSiteNames,
   unsyncedCount,
   supStatus,
   adminData,
@@ -35,8 +39,11 @@ export function CashCountPanel({
   const [lastResult, setLastResult] = useState<CashCountItem | null>(null);
   const [voidTarget, setVoidTarget] = useState<CashCountItem | null>(null);
   const [voidReason, setVoidReason] = useState('');
+  const [pendingConfirm, setPendingConfirm] = useState<{ countedPaise: number; note: string } | null>(
+    null
+  );
 
-  const handleSubmit = async (e: FormEvent) => {
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setError('');
@@ -58,16 +65,23 @@ export function CashCountPanel({
       setError(lang === 'hi' ? 'सही नकद रकम लिखें (0 या अधिक)' : 'Enter valid cash amount (0 or more)');
       return;
     }
+    setPendingConfirm({ countedPaise: paise, note: note.trim() });
+  };
+
+  const handleConfirmSubmit = async () => {
+    if (!pendingConfirm || busy) return;
+    setError('');
     setBusy(true);
     try {
       const res = await apiJson<{ count: CashCountItem }>('/api/ledger/cash-counts', {
         method: 'POST',
         body: JSON.stringify({
-          countedPaise: paise,
-          note: note.trim(),
+          countedPaise: pendingConfirm.countedPaise,
+          note: pendingConfirm.note,
           hasUnsynced: unsyncedCount > 0,
         }),
       });
+      setPendingConfirm(null);
       setLastResult(res.count);
       setCashInput('');
       setNote('');
@@ -300,6 +314,83 @@ export function CashCountPanel({
               </div>
             )}
           </section>
+
+          {pendingConfirm ? (
+            <div
+              className="fixed inset-0 z-50 bg-slate-950/75 flex items-end sm:items-center justify-center p-3"
+              role="dialog"
+              aria-modal="true"
+            >
+              <div className="w-full max-w-md bg-white rounded-2xl overflow-hidden border-2 border-[#E2DFD7] shadow-xl">
+                <div className="px-5 py-4 bg-[#1E293B] text-white flex items-center gap-3">
+                  <Calculator className="w-6 h-6 text-amber-400" />
+                  <h2 className="text-lg font-extrabold">{t.confirmCountTitle}</h2>
+                </div>
+
+                <div className="p-5 space-y-3">
+                  <div className="text-center py-3 px-2 bg-[#F7F5F0] rounded-xl border border-[#E2DFD7] space-y-1">
+                    <div className="text-3xl font-extrabold font-mono-num text-[#1E293B]">
+                      {formatINR(pendingConfirm.countedPaise)}
+                    </div>
+                    <div className="text-sm font-extrabold text-amber-900">
+                      {amountToWords(pendingConfirm.countedPaise, lang)}
+                    </div>
+                  </div>
+
+                  <dl className="text-sm space-y-1.5">
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">{t.supervisorLabel}</dt>
+                      <dd className="font-bold text-slate-900 text-right">{supervisorName}</dd>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">{t.siteLabel}</dt>
+                      <dd className="font-bold text-slate-900 text-right">
+                        {assignedSiteNames.length > 0
+                          ? assignedSiteNames.join(', ')
+                          : lang === 'hi'
+                            ? 'कोई साइट नहीं'
+                            : 'No assigned sites'}
+                      </dd>
+                    </div>
+                    {pendingConfirm.note ? (
+                      <div className="flex justify-between gap-2">
+                        <dt className="text-slate-500">{lang === 'hi' ? 'नोट' : 'Note'}</dt>
+                        <dd className="font-bold text-slate-900 text-right">{pendingConfirm.note}</dd>
+                      </div>
+                    ) : null}
+                  </dl>
+
+                  <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg p-2.5">
+                    {t.countImmutableNote}
+                  </p>
+
+                  {error ? (
+                    <div role="alert" className="text-xs font-bold text-red-700">
+                      {error}
+                    </div>
+                  ) : null}
+                  <div className="pt-1 space-y-2">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleConfirmSubmit()}
+                      className="w-full min-h-12 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-base font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      {t.confirmCountSave}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setPendingConfirm(null)}
+                      className="w-full min-h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-bold cursor-pointer"
+                    >
+                      {t.confirmCancel}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </>
       ) : (
         <>
@@ -520,6 +611,11 @@ export function CashCountPanel({
                     className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
                   />
                 </div>
+                {error ? (
+                  <div role="alert" className="text-xs font-bold text-red-700">
+                    {error}
+                  </div>
+                ) : null}
                 <div className="flex gap-2 pt-1">
                   <button
                     type="button"

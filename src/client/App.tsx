@@ -872,6 +872,8 @@ export function App() {
             lang={lang}
             t={t}
             userRole={bootstrap.user.role}
+            supervisorName={bootstrap.user.name}
+            assignedSiteNames={bootstrap.sites.map((s) => s.name)}
             unsyncedCount={visibleOutbox.length}
             supStatus={supCountStatus}
             adminData={adminCashCounts}

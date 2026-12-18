@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatINR, paiseToRupeesInput, rupeesToPaise, todayIST } from '../src/shared/money';
+import { amountToWords, formatINR, paiseToRupeesInput, rupeesToPaise, todayIST } from '../src/shared/money';
 import { CreateTransactionSchema, LoginSchema, PhoneSchema } from '../src/shared/schemas';
 
 describe('money helpers', () => {
@@ -25,6 +25,21 @@ describe('money helpers', () => {
 
   it('returns YYYY-MM-DD in IST', () => {
     expect(todayIST(new Date('2026-12-30T18:45:00.000Z'))).toBe('2026-12-31');
+  });
+
+  it('converts amounts to Indian numbering words in English and Hindi (Item 3)', () => {
+    expect(amountToWords(0, 'en')).toBe('Zero Rupees');
+    expect(amountToWords(0, 'hi')).toBe('शून्य रुपये');
+    expect(amountToWords(500_000, 'en')).toBe('Five Thousand Rupees');
+    expect(amountToWords(500_000, 'hi')).toBe('पाँच हज़ार रुपये');
+    expect(amountToWords(12_500_000, 'en')).toBe('One Lakh Twenty-Five Thousand Rupees');
+    expect(amountToWords(12_500_000, 'hi')).toBe('एक लाख पच्चीस हज़ार रुपये');
+    expect(amountToWords(1_000_000_000, 'en')).toBe('One Crore Rupees');
+    expect(amountToWords(1_000_000_000, 'hi')).toBe('एक करोड़ रुपये');
+    expect(amountToWords(50_050, 'en')).toBe('Five Hundred Rupees and Fifty Paise');
+    expect(amountToWords(50_050, 'hi')).toBe('पाँच सौ रुपये और पचास पैसे');
+    expect(amountToWords(9_900, 'en')).toBe('Ninety-Nine Rupees');
+    expect(amountToWords(9_900, 'hi')).toBe('निन्यानवे रुपये');
   });
 });
 

@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { AlertTriangle, Check, HandCoins, XCircle } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
-import { formatINR, rupeesToPaise, todayIST } from '@shared/money';
+import { amountToWords, formatINR, rupeesToPaise, todayIST } from '@shared/money';
 import type { PaymentMode } from '@shared/schemas';
 import { apiJson, type CashHandoverItem, type SiteItem } from '../lib/api';
 
@@ -38,12 +38,22 @@ export function HandoversPanel({
   const [disputeReason, setDisputeReason] = useState('');
   const [cancelTarget, setCancelTarget] = useState<CashHandoverItem | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    supervisorId: string;
+    supervisorName: string;
+    siteId: string;
+    siteName: string;
+    amountPaise: number;
+    mode: PaymentMode;
+    handoverDate: string;
+    note: string;
+  } | null>(null);
 
   const activeSites = sites.filter((s) => s.isActive);
   const selectedSupId = supId || supervisors[0]?.id || '';
   const selectedSiteId = siteId || activeSites[0]?.id || '';
 
-  const handleCreate = async (e: FormEvent) => {
+  const handleCreate = (e: FormEvent) => {
     e.preventDefault();
     if (creating) return;
     setError('');
@@ -57,19 +67,39 @@ export function HandoversPanel({
       setError(lang === 'hi' ? 'सही रकम लिखें' : 'Enter a valid amount');
       return;
     }
+    const supName = supervisors.find((s) => s.id === selectedSupId)?.name ?? selectedSupId;
+    const siteObj = activeSites.find((s) => s.id === selectedSiteId);
+    const siteLabel = siteObj ? `${siteObj.name} (${siteObj.code})` : selectedSiteId;
+    setPendingConfirm({
+      supervisorId: selectedSupId,
+      supervisorName: supName,
+      siteId: selectedSiteId,
+      siteName: siteLabel,
+      amountPaise: paise,
+      mode,
+      handoverDate,
+      note: note.trim(),
+    });
+  };
+
+  const handleConfirmCreate = async () => {
+    if (!pendingConfirm || creating) return;
+    setError('');
+    setNotice('');
     setCreating(true);
     try {
       await apiJson('/api/admin/handovers', {
         method: 'POST',
         body: JSON.stringify({
-          supervisorId: selectedSupId,
-          siteId: selectedSiteId,
-          amountPaise: paise,
-          mode,
-          handoverDate,
-          note: note.trim(),
+          supervisorId: pendingConfirm.supervisorId,
+          siteId: pendingConfirm.siteId,
+          amountPaise: pendingConfirm.amountPaise,
+          mode: pendingConfirm.mode,
+          handoverDate: pendingConfirm.handoverDate,
+          note: pendingConfirm.note,
         }),
       });
+      setPendingConfirm(null);
       setAmountInput('');
       setNote('');
       setNotice(
@@ -497,6 +527,11 @@ export function HandoversPanel({
                 className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
               />
             </div>
+            {error ? (
+              <div role="alert" className="text-xs font-bold text-red-700">
+                {error}
+              </div>
+            ) : null}
             <div className="flex gap-2 pt-1">
               <button
                 type="button"
@@ -514,6 +549,76 @@ export function HandoversPanel({
               >
                 {t.cancel}
               </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {pendingConfirm ? (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-end sm:items-center justify-center p-3"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md bg-white rounded-2xl overflow-hidden border-2 border-[#E2DFD7] shadow-xl">
+            <div className="px-5 py-4 bg-[#1E293B] text-white flex items-center gap-3">
+              <HandCoins className="w-6 h-6 text-amber-400" />
+              <h2 className="text-lg font-extrabold">{t.confirmHandoverTitle}</h2>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <div className="text-center py-3 px-2 bg-[#F7F5F0] rounded-xl border border-[#E2DFD7] space-y-1">
+                <div className="text-3xl font-extrabold font-mono-num text-[#1E293B]">
+                  {formatINR(pendingConfirm.amountPaise)}
+                </div>
+                <div className="text-sm font-extrabold text-amber-900">
+                  {amountToWords(pendingConfirm.amountPaise, lang)}
+                </div>
+                <div className="text-xs font-semibold text-slate-600">
+                  {pendingConfirm.handoverDate} • {pendingConfirm.mode.toUpperCase()}
+                </div>
+              </div>
+
+              <dl className="text-sm space-y-1.5">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500">{t.supervisorLabel}</dt>
+                  <dd className="font-bold text-slate-900 text-right">{pendingConfirm.supervisorName}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500">{t.siteLabel}</dt>
+                  <dd className="font-bold text-slate-900 text-right">{pendingConfirm.siteName}</dd>
+                </div>
+                {pendingConfirm.note ? (
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">{lang === 'hi' ? 'नोट' : 'Note'}</dt>
+                    <dd className="font-bold text-slate-900 text-right">{pendingConfirm.note}</dd>
+                  </div>
+                ) : null}
+              </dl>
+
+              {error ? (
+                <div role="alert" className="text-xs font-bold text-red-700">
+                  {error}
+                </div>
+              ) : null}
+              <div className="pt-2 space-y-2">
+                <button
+                  type="button"
+                  disabled={creating}
+                  onClick={() => void handleConfirmCreate()}
+                  className="w-full min-h-12 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-base font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  {t.confirmHandoverSave}
+                </button>
+                <button
+                  type="button"
+                  disabled={creating}
+                  onClick={() => setPendingConfirm(null)}
+                  className="w-full min-h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-bold cursor-pointer"
+                >
+                  {t.confirmCancel}
+                </button>
+              </div>
             </div>
           </div>
         </div>
