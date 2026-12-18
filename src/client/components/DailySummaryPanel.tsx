@@ -138,7 +138,7 @@ export function DailySummaryPanel({
     {
       key: 'salary-payee',
       label: t.pendingSalaryAwaitingPayee,
-      sublabel: lang === 'hi' ? 'पाने वाले की पुष्टि बाकी' : 'Payee receipt pending',
+      sublabel: lang === 'hi' ? 'कर्मचारी को पैसा मिलना बाकी' : 'Payee receipt not yet confirmed',
       count: pending?.salaryAwaitingPayeeCount ?? 0,
       urgent: false,
       Icon: Banknote,
@@ -159,10 +159,10 @@ export function DailySummaryPanel({
           type="button"
           disabled={loading}
           onClick={onRefresh}
-          className="min-h-10 px-3 rounded-xl bg-white border border-[#E2DFD7] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          className="min-h-11 px-3.5 rounded-xl bg-white border border-[#E2DFD7] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
+          <span>{lang === 'hi' ? 'रिफ्रेश' : 'Refresh'}</span>
         </button>
       </div>
 
@@ -242,25 +242,27 @@ export function DailySummaryPanel({
                         </span>
                       ) : null}
                     </div>
-                    <div className="text-right">
+                    <div className="text-left sm:text-right min-w-0">
                       <div
-                        className={`font-mono-num font-extrabold text-sm ${
+                        className={`font-mono-num font-extrabold text-sm whitespace-nowrap ${
                           netPaise < 0 ? 'text-[#B91C1C]' : 'text-[#1E293B]'
                         }`}
                       >
-                        {t.netBalanceLabel}: {formatINR(netPaise)}
+                        <span>{t.netBalanceLabel}: </span>
+                        <span className="whitespace-nowrap">{formatINR(netPaise)}</span>
                         {netPaise < 0 ? (
-                          <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-800">
+                          <span className="ml-1.5 text-[11px] font-bold px-1.5 py-0.5 rounded bg-red-100 text-red-800 whitespace-nowrap">
                             {t.reimburseNote} {formatINR(-netPaise)}
                           </span>
                         ) : null}
                       </div>
                       {showCashNote ? (
-                        <div className="text-[11px] font-semibold text-slate-600 font-mono-num">
-                          {t.salarySiteExpectedLine}: {formatINR(s.siteExpectedCashInHandPaise ?? s.expectedCashInHandPaise)}
+                        <div className="text-[11px] font-semibold text-slate-600 font-mono-num flex flex-wrap sm:justify-end gap-x-1.5">
+                          <span className="whitespace-nowrap">
+                            {t.salarySiteExpectedLine}: {formatINR(s.siteExpectedCashInHandPaise ?? s.expectedCashInHandPaise)}
+                          </span>
                           {(s.heldSalaryCashPaise ?? 0) > 0 ? (
-                            <span className="text-amber-800 font-bold">
-                              {' '}
+                            <span className="text-amber-800 font-bold whitespace-nowrap">
                               + {t.salaryHeldCashLine}: {formatINR(s.heldSalaryCashPaise ?? 0)}
                             </span>
                           ) : null}
@@ -269,24 +271,24 @@ export function DailySummaryPanel({
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1 text-emerald-900 font-semibold">
-                      {t.todayTotalIn}:{' '}
-                      <span className="font-mono-num font-extrabold">
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 text-emerald-900 font-semibold">
+                      <span>{t.todayTotalIn}: </span>
+                      <span className="font-mono-num font-extrabold whitespace-nowrap">
                         +{formatINR(todayIn)}
                       </span>
                       {todayIn !== s.todayCashReceivedPaise ? (
-                        <span className="ml-1 text-[10px] text-emerald-800/80 font-mono-num">
+                        <span className="ml-1 text-[10px] text-emerald-800/80 font-mono-num whitespace-nowrap">
                           ({t.cash}: +{formatINR(s.todayCashReceivedPaise)})
                         </span>
                       ) : null}
                     </div>
-                    <div className="bg-red-50 border border-red-200 rounded-lg px-2.5 py-1 text-red-900 font-semibold">
-                      {t.todayTotalOut}:{' '}
-                      <span className="font-mono-num font-extrabold">
+                    <div className="bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5 text-red-900 font-semibold">
+                      <span>{t.todayTotalOut}: </span>
+                      <span className="font-mono-num font-extrabold whitespace-nowrap">
                         -{formatINR(todayOut)}
                       </span>
                       {todayOut !== s.todayCashSpentPaise ? (
-                        <span className="ml-1 text-[10px] text-red-800/80 font-mono-num">
+                        <span className="ml-1 text-[10px] text-red-800/80 font-mono-num whitespace-nowrap">
                           ({t.cash}: -{formatINR(s.todayCashSpentPaise)})
                         </span>
                       ) : null}

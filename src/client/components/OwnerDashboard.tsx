@@ -185,7 +185,9 @@ export function OwnerDashboard({
           <div className="text-2xl sm:text-3xl font-extrabold font-mono-num mt-1">
             {formatINR(view.summary.balancePaise)}
           </div>
-          <div className="text-xs text-slate-300 mt-1">{view.summary.count} entries</div>
+          <div className="text-xs text-slate-300 mt-1">
+            {view.summary.count} {t.entriesWord}
+          </div>
         </div>
 
         <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4">
@@ -215,21 +217,24 @@ export function OwnerDashboard({
           <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
             <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
               <UserCheck className="w-4 h-4 text-amber-600" />
-              Supervisor Balances
+              {lang === 'hi' ? 'सुपरवाइज़र बैलेंस' : 'Supervisor Balances'}
             </h2>
             <div className="divide-y divide-slate-100">
               {view.bySupervisor.map((s) => {
                 const net = s.receivedPaise - s.paidPaise;
                 return (
                   <div key={s.supervisorId} className="py-2 flex items-center justify-between gap-2 text-sm">
-                    <div>
+                    <div className="min-w-0">
                       <div className="font-bold text-slate-900">{s.supervisorName}</div>
                       <div className="text-xs text-slate-500">
-                        In {formatINR(s.receivedPaise)} • Out {formatINR(s.paidPaise)}
+                        {lang === 'hi' ? 'आया' : 'In'}{' '}
+                        <span className="whitespace-nowrap">{formatINR(s.receivedPaise)}</span> •{' '}
+                        {lang === 'hi' ? 'गया' : 'Out'}{' '}
+                        <span className="whitespace-nowrap">{formatINR(s.paidPaise)}</span>
                       </div>
                     </div>
                     <div
-                      className={`font-mono-num font-extrabold ${
+                      className={`font-mono-num font-extrabold whitespace-nowrap shrink-0 ${
                         net >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
                       }`}
                     >
@@ -244,14 +249,14 @@ export function OwnerDashboard({
           <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
             <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
               <Building2 className="w-4 h-4 text-amber-600" />
-              Site Summary
+              {lang === 'hi' ? 'साइट सारांश' : 'Site Summary'}
             </h2>
             <div className="divide-y divide-slate-100">
               {view.bySite.map((site) => {
                 const net = site.receivedPaise - site.paidPaise;
                 return (
                   <div key={site.siteId} className="py-2 flex items-center justify-between gap-2 text-sm">
-                    <div>
+                    <div className="min-w-0">
                       <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
                         <span>{site.siteName}</span>
                         {site.isActive === false ? (
@@ -261,11 +266,14 @@ export function OwnerDashboard({
                         ) : null}
                       </div>
                       <div className="text-xs text-slate-500">
-                        In {formatINR(site.receivedPaise)} • Out {formatINR(site.paidPaise)} ({site.count})
+                        {lang === 'hi' ? 'आया' : 'In'}{' '}
+                        <span className="whitespace-nowrap">{formatINR(site.receivedPaise)}</span> •{' '}
+                        {lang === 'hi' ? 'गया' : 'Out'}{' '}
+                        <span className="whitespace-nowrap">{formatINR(site.paidPaise)}</span> ({site.count})
                       </div>
                     </div>
                     <div
-                      className={`font-mono-num font-extrabold ${
+                      className={`font-mono-num font-extrabold whitespace-nowrap shrink-0 ${
                         net >= 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
                       }`}
                     >
@@ -282,7 +290,8 @@ export function OwnerDashboard({
       {correctionRequests.length > 0 ? (
         <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
           <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
-            {t.correctionRequestsTitle} ({correctionRequests.filter((r) => r.status === 'pending').length} pending)
+            {t.correctionRequestsTitle} ({correctionRequests.filter((r) => r.status === 'pending').length}{' '}
+            {lang === 'hi' ? 'बाकी' : 'pending'})
           </h2>
           <div className="divide-y divide-slate-100 space-y-2 max-h-72 overflow-y-auto">
             {correctionRequests.map((cr) => {
@@ -317,12 +326,12 @@ export function OwnerDashboard({
                     ) : null}
                   </div>
                   {cr.status === 'pending' ? (
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
                         disabled={corrBusyId === cr.id}
                         onClick={() => void handleReviewCorrection(cr.id, 'approve')}
-                        className="min-h-9 px-3 rounded-lg bg-[#047857] text-white font-bold cursor-pointer disabled:opacity-60"
+                        className="min-h-11 px-3.5 rounded-xl bg-[#047857] text-white font-bold cursor-pointer disabled:opacity-60"
                       >
                         {t.approve}
                       </button>
@@ -330,7 +339,7 @@ export function OwnerDashboard({
                         type="button"
                         disabled={corrBusyId === cr.id}
                         onClick={() => void handleReviewCorrection(cr.id, 'reject')}
-                        className="min-h-9 px-3 rounded-lg bg-red-50 border border-red-200 text-red-700 font-bold cursor-pointer disabled:opacity-60"
+                        className="min-h-11 px-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold cursor-pointer disabled:opacity-60"
                       >
                         {t.reject}
                       </button>
@@ -363,7 +372,7 @@ export function OwnerDashboard({
               className="min-h-11 px-3 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-sm font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer"
             >
               <Filter className="w-4 h-4" />
-              <span>Filters</span>
+              <span>{lang === 'hi' ? 'फ़िल्टर' : 'Filters'}</span>
             </button>
 
             <button
@@ -373,7 +382,7 @@ export function OwnerDashboard({
               className="min-h-11 px-3 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-sm font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              <span>Refresh</span>
+              <span>{lang === 'hi' ? 'रिफ्रेश' : 'Refresh'}</span>
             </button>
           </div>
 
@@ -410,9 +419,9 @@ export function OwnerDashboard({
                 <button
                   type="button"
                   onClick={() => onFiltersChange({ ...filters, onlyUnverified: false })}
-                  className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 text-xs font-bold cursor-pointer"
+                  className="min-h-11 px-3 rounded-lg bg-white border border-amber-300 text-xs font-bold cursor-pointer"
                 >
-                  Show All
+                  {lang === 'hi' ? 'सभी दिखाएं' : 'Show All'}
                 </button>
               </div>
             ) : null}
@@ -590,7 +599,7 @@ export function OwnerDashboard({
                               className="min-h-9 px-2.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              {t.cancelledBadge}
+                              {t.cancel}
                             </button>
                           </>
                         ) : null}
@@ -618,7 +627,7 @@ export function OwnerDashboard({
             return (
               <div key={tx.id} className={`p-3.5 space-y-2 ${isCancelled ? 'bg-red-50/40 opacity-80' : ''}`}>
                 <div className="flex items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
                       <span>{lang === 'hi' ? tx.headNameHi : tx.headNameEn}</span>
                       {tx.verificationStatus === 'unverified' && !isCancelled ? (
@@ -638,11 +647,11 @@ export function OwnerDashboard({
                       ) : null}
                     </div>
                     <div className="text-xs text-slate-600">
-                      {tx.supervisorName} • {tx.siteName} • {tx.txnDate} • {tx.mode.toUpperCase()}
+                      {tx.supervisorName} • {tx.siteName} • {tx.txnDate} • {t[tx.mode]}
                     </div>
                   </div>
                   <div
-                    className={`font-mono-num font-extrabold ${
+                    className={`font-mono-num font-extrabold whitespace-nowrap shrink-0 ${
                       isCancelled
                         ? 'text-slate-400 line-through'
                         : isRec
@@ -659,13 +668,13 @@ export function OwnerDashboard({
                     {t.cancelledBadge}: {tx.cancelReason}
                   </div>
                 ) : null}
-                {tx.details ? <div className="text-xs text-slate-700">{tx.details}</div> : null}
+                {tx.details ? <div className="text-xs text-slate-700 break-words">{tx.details}</div> : null}
                 <div className="flex flex-wrap gap-2 pt-0.5">
                   {tx.receiptKey ? (
                     <button
                       type="button"
                       onClick={() => onPreviewReceipt(tx.id)}
-                      className="min-h-9 px-3 rounded-lg bg-slate-100 text-xs font-bold text-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                      className="min-h-11 px-3 rounded-xl bg-slate-100 text-xs font-bold text-slate-800 inline-flex items-center gap-1 cursor-pointer"
                     >
                       <FileImage className="w-3.5 h-3.5" />
                       {t.viewBill}
@@ -677,7 +686,7 @@ export function OwnerDashboard({
                         <button
                           type="button"
                           onClick={() => void handleVerifyClientMoney(tx.id)}
-                          className="min-h-9 px-3 rounded-lg bg-emerald-100 text-emerald-950 text-xs font-bold cursor-pointer"
+                          className="min-h-11 px-3 rounded-xl bg-emerald-100 text-emerald-950 text-xs font-bold cursor-pointer"
                         >
                           {t.verifyAction}
                         </button>
@@ -685,7 +694,7 @@ export function OwnerDashboard({
                       <button
                         type="button"
                         onClick={() => setEditing(tx)}
-                        className="min-h-9 px-3 rounded-lg bg-amber-100 text-amber-950 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-11 px-3 rounded-xl bg-amber-100 text-amber-950 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                         {t.edit}
@@ -697,10 +706,10 @@ export function OwnerDashboard({
                           setCancelReason('');
                           setActionError('');
                         }}
-                        className="min-h-9 px-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        className="min-h-11 px-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        {t.cancelledBadge}
+                        {t.cancel}
                       </button>
                     </>
                   ) : null}
@@ -747,7 +756,7 @@ export function OwnerDashboard({
                 value={cancelReason}
                 onChange={(e) => setCancelReason(e.target.value)}
                 maxLength={300}
-                placeholder="Reason (min 3 characters)"
+                placeholder={lang === 'hi' ? 'कारण लिखें (कम से कम 3 अक्षर)' : 'Reason (min 3 characters)'}
                 className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
               />
             </div>
@@ -765,7 +774,7 @@ export function OwnerDashboard({
                 onClick={() => setCancellingTx(null)}
                 className="min-h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer"
               >
-                {t.cancel}
+                {lang === 'hi' ? 'वापस जाएं' : 'Back'}
               </button>
             </div>
           </div>
