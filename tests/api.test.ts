@@ -4418,4 +4418,63 @@ describe('API integration', () => {
     const resubmitted = ((await resubmitSurp.json()) as { count: { countKind: string } }).count;
     expect(resubmitted.countKind).toBe('surprise');
   });
+
+  it('applies migration 0011 on an existing populated 0010 database without data loss (Salary Module)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const readMig = (name: string) =>
+      readFileSync(resolve(process.cwd(), 'drizzle', name), 'utf8').replace(/-->\s*statement-breakpoint/g, '');
+
+    const migDb = createMemoryD1();
+    for (const file of [
+      '0000_broad_wong.sql',
+      '0001_standard_heads.sql',
+      '0002_session_and_lockout.sql',
+      '0003_locked_entries.sql',
+      '0004_correction_requests.sql',
+      '0005_handovers_and_client_money.sql',
+      '0006_cash_counts.sql',
+      '0007_large_expense_flags.sql',
+      '0008_daily_reviews.sql',
+      '0009_surprise_cash_counts.sql',
+      '0010_handover_cancel_and_void_counts.sql',
+    ]) {
+      await migDb.exec(readMig(file));
+    }
+
+    const { hash, salt } = await hashPin('1234');
+    const now = Date.now();
+    await migDb
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, is_active, created_at)
+         VALUES ('usr_s_owner', 'Owner Sal', '9000000011', ?, ?, 'owner', 1, ?)`
+      )
+      .bind(hash, salt, now)
+      .run();
+    await migDb
+      .prepare(`INSERT INTO sites (id, name, code, is_active, created_at) VALUES ('site_s1', 'Site S1', 'SS1', 1, ?)`)
+      .bind(now)
+      .run();
+    await migDb
+      .prepare(
+        `INSERT INTO transactions
+         (id, client_mutation_id, supervisor_id, site_id, type, amount_paise, mode, txn_date, category_id, head_id, details, created_at, updated_at)
+         VALUES ('txn_pre_sal', ?, 'usr_s_owner', 'site_s1', 'paid', 100000, 'cash', '2026-12-18', 'cat_fuel', 'hd_petrol', 'Keep pre-salary row', ?, ?)`
+      )
+      .bind(crypto.randomUUID(), now, now)
+      .run();
+
+    await migDb.exec(readMig('0011_salary_module.sql'));
+
+    const preserved = await migDb
+      .prepare('SELECT amount_paise, details FROM transactions WHERE id = ?')
+      .bind('txn_pre_sal')
+      .first<{ amount_paise: number; details: string }>();
+    expect(preserved).toEqual({ amount_paise: 100000, details: 'Keep pre-salary row' });
+
+    const tables = await migDb
+      .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('salary_payees', 'salary_payments') ORDER BY name`)
+      .all<{ name: string }>();
+    expect(tables.results.map((r) => r.name)).toEqual(['salary_payees', 'salary_payments']);
+  });
 });

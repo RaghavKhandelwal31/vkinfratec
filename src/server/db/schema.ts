@@ -265,3 +265,54 @@ export const cashCountRequests = sqliteTable(
   },
   (table) => [index('idx_count_req_sup').on(table.supervisorId, table.status, table.requestedAt)]
 );
+
+export const salaryPayees = sqliteTable('salary_payees', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  linkedUserId: text('linked_user_id').references(() => users.id),
+  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  note: text('note').notNull().default(''),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+
+export const salaryPayments = sqliteTable(
+  'salary_payments',
+  {
+    id: text('id').primaryKey(),
+    payeeId: text('payee_id')
+      .notNull()
+      .references(() => salaryPayees.id),
+    month: text('month').notNull(),
+    kind: text('kind', { enum: ['salary', 'advance', 'recovery'] }).notNull(),
+    method: text('method', { enum: ['direct_bank', 'cash_courier', 'recovery'] }).notNull(),
+    amountPaise: integer('amount_paise').notNull(),
+    paymentDate: text('payment_date').notNull(),
+    note: text('note').notNull().default(''),
+    siteId: text('site_id').references(() => sites.id),
+    proofPhotoKey: text('proof_photo_key'),
+    createdBy: text('created_by')
+      .notNull()
+      .references(() => users.id),
+    courierSupervisorId: text('courier_supervisor_id').references(() => users.id),
+    courierConfirmedAt: integer('courier_confirmed_at'),
+    courierConfirmedBy: text('courier_confirmed_by').references(() => users.id),
+    courierDepositedAt: integer('courier_deposited_at'),
+    courierDepositedBy: text('courier_deposited_by').references(() => users.id),
+    depositedAmountPaise: integer('deposited_amount_paise'),
+    depositSlipKey: text('deposit_slip_key'),
+    depositMismatchFlag: integer('deposit_mismatch_flag', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    mismatchResolvedAt: integer('mismatch_resolved_at'),
+    mismatchResolvedBy: text('mismatch_resolved_by').references(() => users.id),
+    payeeConfirmedAt: integer('payee_confirmed_at'),
+    payeeConfirmedBy: text('payee_confirmed_by').references(() => users.id),
+    cancelledAt: integer('cancelled_at'),
+    cancelledBy: text('cancelled_by').references(() => users.id),
+    cancelReason: text('cancel_reason'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (table) => [index('idx_salary_pay_payee_month').on(table.payeeId, table.month, table.createdAt)]
+);

@@ -13,7 +13,9 @@ export interface AuditEntry {
     | 'cash_count'
     | 'cash_count_request'
     | 'app_setting'
-    | 'transaction_review';
+    | 'transaction_review'
+    | 'salary_payee'
+    | 'salary_payment';
   entityId: string;
   actorId: string;
   action: string;

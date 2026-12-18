@@ -165,5 +165,66 @@ export const CreateHeadSchema = z.object({
   sortOrder: z.number().int().min(0).max(999).default(100),
 });
 
+export const SALARY_KINDS = ['salary', 'advance', 'recovery'] as const;
+export type SalaryKind = (typeof SALARY_KINDS)[number];
+
+export const SALARY_METHODS = ['direct_bank', 'cash_courier', 'recovery'] as const;
+export type SalaryMethod = (typeof SALARY_METHODS)[number];
+
+export const SalaryMonthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Month must be YYYY-MM');
+
+export const CreateSalaryPayeeSchema = z.object({
+  name: z.string().trim().min(2, 'Payee name is required').max(100),
+  linkedUserId: z.string().min(1).nullable().optional(),
+  note: z.string().trim().max(300).default(''),
+});
+
+export const UpdateSalaryPayeeSchema = z.object({
+  name: z.string().trim().min(2).max(100).optional(),
+  linkedUserId: z.string().min(1).nullable().optional(),
+  isActive: z.boolean().optional(),
+  note: z.string().trim().max(300).optional(),
+});
+
+export const CreateSalaryPaymentSchema = z
+  .object({
+    payeeId: z.string().min(1, 'Payee is required'),
+    month: SalaryMonthSchema,
+    kind: z.enum(SALARY_KINDS),
+    method: z.enum(SALARY_METHODS),
+    amountPaise: z.number().int().positive('Amount must be greater than ₹0').max(1_000_000_000),
+    paymentDate: DateYmdSchema,
+    note: z.string().trim().max(300).default(''),
+    siteId: z.string().min(1).nullable().optional(),
+    courierSupervisorId: z.string().min(1).nullable().optional(),
+  })
+  .superRefine((val, ctx) => {
+    if (val.kind === 'recovery' && val.method === 'cash_courier') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Recovery reduces advance balance without moving cash and cannot use a courier',
+        path: ['method'],
+      });
+    }
+    if (val.method === 'cash_courier' && !val.courierSupervisorId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Courier supervisor is required for cash delivery',
+        path: ['courierSupervisorId'],
+      });
+    }
+    if (val.kind !== 'recovery' && val.method === 'recovery') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Salary or advance payments require Direct Bank or Cash Courier method',
+        path: ['method'],
+      });
+    }
+  });
+
+export const CancelSalaryPaymentSchema = z.object({
+  reason: z.string().trim().min(3, 'Cancellation reason is required (min 3 chars)').max(300),
+});
+
 export type CreateTransactionInput = z.infer<typeof CreateTransactionSchema>;
 export type UpdateTransactionInput = z.infer<typeof UpdateTransactionSchema>;

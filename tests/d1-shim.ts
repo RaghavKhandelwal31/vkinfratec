@@ -280,4 +280,44 @@ CREATE TABLE cash_count_requests (
   submitted_at INTEGER
 );
 CREATE UNIQUE INDEX idx_count_req_one_pending ON cash_count_requests(supervisor_id) WHERE status = 'pending';
+CREATE TABLE salary_payees (
+  id TEXT PRIMARY KEY NOT NULL,
+  name TEXT NOT NULL,
+  linked_user_id TEXT REFERENCES users(id),
+  is_active INTEGER NOT NULL DEFAULT 1,
+  note TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX idx_salary_payee_user ON salary_payees(linked_user_id) WHERE linked_user_id IS NOT NULL;
+CREATE TABLE salary_payments (
+  id TEXT PRIMARY KEY NOT NULL,
+  payee_id TEXT NOT NULL REFERENCES salary_payees(id),
+  month TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  method TEXT NOT NULL,
+  amount_paise INTEGER NOT NULL,
+  payment_date TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  site_id TEXT REFERENCES sites(id),
+  proof_photo_key TEXT,
+  created_by TEXT NOT NULL REFERENCES users(id),
+  courier_supervisor_id TEXT REFERENCES users(id),
+  courier_confirmed_at INTEGER,
+  courier_confirmed_by TEXT REFERENCES users(id),
+  courier_deposited_at INTEGER,
+  courier_deposited_by TEXT REFERENCES users(id),
+  deposited_amount_paise INTEGER,
+  deposit_slip_key TEXT,
+  deposit_mismatch_flag INTEGER NOT NULL DEFAULT 0,
+  mismatch_resolved_at INTEGER,
+  mismatch_resolved_by TEXT REFERENCES users(id),
+  payee_confirmed_at INTEGER,
+  payee_confirmed_by TEXT REFERENCES users(id),
+  cancelled_at INTEGER,
+  cancelled_by TEXT REFERENCES users(id),
+  cancel_reason TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
