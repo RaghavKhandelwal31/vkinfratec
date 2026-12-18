@@ -54,6 +54,10 @@ export function OwnerAdmin({
   const [editingSitesUserId, setEditingSitesUserId] = useState<string | null>(null);
   const [editingSiteIds, setEditingSiteIds] = useState<string[]>([]);
 
+  // Inline user display name editor
+  const [editingNameUserId, setEditingNameUserId] = useState<string | null>(null);
+  const [editUserName, setEditUserName] = useState('');
+
   // New Site form
   const [siteName, setSiteName] = useState('');
   const [siteCode, setSiteCode] = useState('');
@@ -142,6 +146,27 @@ export function OwnerAdmin({
       onMasterDataChanged();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Failed to update sites');
+    }
+  };
+
+  const handleSaveUserName = async (userId: string) => {
+    const trimmed = editUserName.trim();
+    if (trimmed.length < 2) {
+      setActionError(lang === 'hi' ? 'कम से कम 2 अक्षर का नाम लिखें' : 'Name must be at least 2 characters');
+      return;
+    }
+    setActionError('');
+    try {
+      await apiJson(`/api/admin/users/${userId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ name: trimmed }),
+      });
+      setEditingNameUserId(null);
+      flash(lang === 'hi' ? 'नाम अपडेट हो गया' : 'Name updated');
+      await onReload();
+      onMasterDataChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to update name');
     }
   };
 
@@ -573,6 +598,17 @@ export function OwnerAdmin({
                       ) : null}
                       <button
                         type="button"
+                        onClick={() => {
+                          setEditingNameUserId(u.id);
+                          setEditUserName(u.name);
+                        }}
+                        className="min-h-11 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-950 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        {lang === 'hi' ? 'नाम बदलें' : 'Edit Name'}
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => void handleResetPin(u.id)}
                         className="min-h-11 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold flex items-center gap-1 cursor-pointer"
                       >
@@ -612,6 +648,31 @@ export function OwnerAdmin({
                     </div>
                   </div>
 
+                  {editingNameUserId === u.id ? (
+                    <div className="bg-[#F7F5F0] border border-[#E2DFD7] rounded-xl p-2.5 flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={editUserName}
+                        onChange={(e) => setEditUserName(e.target.value)}
+                        aria-label={lang === 'hi' ? 'नया नाम' : 'New display name'}
+                        className="flex-1 min-w-40 min-h-11 px-3 rounded-lg border border-slate-300 bg-white text-sm"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveUserName(u.id)}
+                        className="min-h-11 px-3 rounded-xl bg-[#047857] text-white text-xs font-bold cursor-pointer"
+                      >
+                        {lang === 'hi' ? 'सेव करें' : 'Save'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingNameUserId(null)}
+                        className="min-h-11 px-3 rounded-xl bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                      >
+                        {t.cancel}
+                      </button>
+                    </div>
+                  ) : null}
                   {isEditingSites && overview ? (
                     <div className="bg-[#F7F5F0] border border-[#E2DFD7] rounded-xl p-3 flex flex-wrap items-center gap-2">
                       {overview.sites.map((site) => {

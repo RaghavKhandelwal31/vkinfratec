@@ -5048,4 +5048,45 @@ describe('API integration', () => {
     expect(sumAfterDep.supervisors.find((s) => s.supervisorId === 'usr_courier2')?.expectedCashInHandPaise).toBe(0);
     expect(job2.id).toBeTruthy();
   });
+
+  it('allows Owner to rename a user display name with before/after audit log and blocks supervisors', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+
+    const supDenied = await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ name: 'Hacked Name' }),
+      },
+      env
+    );
+    expect(supDenied.status).toBe(403);
+
+    const renameRes = await app.request(
+      `/api/admin/users/${TEST_OWNER.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Vikram sir' }),
+      },
+      env
+    );
+    expect(renameRes.status).toBe(200);
+
+    const boot = await (
+      await app.request('/api/ledger/bootstrap', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as { user: { name: string } };
+    expect(boot.user.name).toBe('Vikram sir');
+
+    const auditRow = await db
+      .prepare("SELECT action, before_json, after_json FROM audit_logs WHERE entity_type = 'user' AND entity_id = ? ORDER BY created_at DESC LIMIT 1")
+      .bind(TEST_OWNER.id)
+      .first<{ action: string; before_json: string | null; after_json: string | null }>();
+    expect(auditRow?.action).toBe('update');
+    expect(JSON.parse(auditRow?.before_json ?? 'null')).toMatchObject({ name: TEST_OWNER.name });
+    expect(JSON.parse(auditRow?.after_json ?? 'null')).toMatchObject({ name: 'Vikram sir' });
+  });
 });

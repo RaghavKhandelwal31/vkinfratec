@@ -234,6 +234,7 @@ adminRoutes.patch('/users/:id', async (c) => {
     entityId: id,
     actorId: actor.id,
     action: input.unlock ? 'unlock' : 'update',
+    before: { name: existing[0].name, isActive: existing[0].isActive },
     after: input,
   });
 
