@@ -19,3 +19,5 @@ Thumbs.db
 
 # Graphify cache/temp
 graphify-out/.graphify_*
+
+graphify-out/
