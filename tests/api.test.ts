@@ -3807,4 +3807,94 @@ describe('API integration', () => {
     ).json() as { pending: { correctionRequestsCount: number } };
     expect(sumAfter.pending.correctionRequestsCount).toBe(0);
   });
+
+  it('applies migration 0010 on an existing populated 0009 database without data loss', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const readMig = (name: string) =>
+      readFileSync(resolve(process.cwd(), 'drizzle', name), 'utf8').replace(/-->\s*statement-breakpoint/g, '');
+
+    const migDb = createMemoryD1();
+    for (const file of [
+      '0000_broad_wong.sql',
+      '0001_standard_heads.sql',
+      '0002_session_and_lockout.sql',
+      '0003_locked_entries.sql',
+      '0004_correction_requests.sql',
+      '0005_handovers_and_client_money.sql',
+      '0006_cash_counts.sql',
+      '0007_large_expense_flags.sql',
+      '0008_daily_reviews.sql',
+      '0009_surprise_cash_counts.sql',
+    ]) {
+      await migDb.exec(readMig(file));
+    }
+
+    const { hash, salt } = await hashPin('1234');
+    const now = Date.now();
+    await migDb
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, is_active, created_at)
+         VALUES ('usr_m_owner', 'Owner Mig', '9000000001', ?, ?, 'owner', 1, ?),
+                ('usr_m_sup', 'Sup Mig', '9000000002', ?, ?, 'supervisor', 1, ?)`
+      )
+      .bind(hash, salt, now, hash, salt, now)
+      .run();
+    await migDb
+      .prepare(`INSERT INTO sites (id, name, code, is_active, created_at) VALUES ('site_m1', 'Site M1', 'SM1', 1, ?)`)
+      .bind(now)
+      .run();
+    await migDb
+      .prepare(
+        `INSERT INTO cash_handovers (id, owner_id, supervisor_id, site_id, amount_paise, mode, handover_date, note, status, created_at)
+         VALUES ('hnd_m1', 'usr_m_owner', 'usr_m_sup', 'site_m1', 500000, 'cash', '2026-12-18', 'Keep me', 'pending', ?)`
+      )
+      .bind(now)
+      .run();
+    await migDb
+      .prepare(
+        `INSERT INTO cash_counts (id, supervisor_id, counted_paise, expected_paise, difference_paise, note, count_kind, is_baseline_accepted, created_at)
+         VALUES ('cnt_m1', 'usr_m_sup', 500000, 500000, 0, 'Initial count', 'weekly', 1, ?)`
+      )
+      .bind(now)
+      .run();
+
+    await migDb.exec(readMig('0010_handover_cancel_and_void_counts.sql'));
+
+    const hndRow = await migDb
+      .prepare('SELECT amount_paise, status, cancelled_at, cancelled_by, cancel_reason FROM cash_handovers WHERE id = ?')
+      .bind('hnd_m1')
+      .first<{
+        amount_paise: number;
+        status: string;
+        cancelled_at: number | null;
+        cancelled_by: string | null;
+        cancel_reason: string | null;
+      }>();
+    expect(hndRow).toEqual({
+      amount_paise: 500000,
+      status: 'pending',
+      cancelled_at: null,
+      cancelled_by: null,
+      cancel_reason: null,
+    });
+
+    const cntRow = await migDb
+      .prepare('SELECT counted_paise, is_baseline_accepted, voided_at, voided_by, void_reason FROM cash_counts WHERE id = ?')
+      .bind('cnt_m1')
+      .first<{
+        counted_paise: number;
+        is_baseline_accepted: number;
+        voided_at: number | null;
+        voided_by: string | null;
+        void_reason: string | null;
+      }>();
+    expect(cntRow).toEqual({
+      counted_paise: 500000,
+      is_baseline_accepted: 1,
+      voided_at: null,
+      voided_by: null,
+      void_reason: null,
+    });
+  });
 });

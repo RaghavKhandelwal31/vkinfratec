@@ -230,6 +230,9 @@ CREATE TABLE cash_handovers (
   status TEXT NOT NULL DEFAULT 'pending',
   dispute_reason TEXT,
   responded_at INTEGER,
+  cancelled_at INTEGER,
+  cancelled_by TEXT REFERENCES users(id),
+  cancel_reason TEXT,
   transaction_id TEXT UNIQUE REFERENCES transactions(id),
   created_at INTEGER NOT NULL
 );
@@ -245,6 +248,9 @@ CREATE TABLE cash_counts (
   is_baseline_accepted INTEGER NOT NULL DEFAULT 0,
   accepted_by TEXT REFERENCES users(id),
   accepted_at INTEGER,
+  voided_at INTEGER,
+  voided_by TEXT REFERENCES users(id),
+  void_reason TEXT,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE app_settings (

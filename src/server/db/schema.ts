@@ -177,11 +177,14 @@ export const cashHandovers = sqliteTable(
     mode: text('mode', { enum: ['cash', 'upi', 'bank'] }).notNull(),
     handoverDate: text('handover_date').notNull(),
     note: text('note').notNull().default(''),
-    status: text('status', { enum: ['pending', 'confirmed', 'disputed'] })
+    status: text('status', { enum: ['pending', 'confirmed', 'disputed', 'cancelled'] })
       .notNull()
       .default('pending'),
     disputeReason: text('dispute_reason'),
     respondedAt: integer('responded_at'),
+    cancelledAt: integer('cancelled_at'),
+    cancelledBy: text('cancelled_by').references(() => users.id),
+    cancelReason: text('cancel_reason'),
     transactionId: text('transaction_id').references(() => transactions.id),
     createdAt: integer('created_at').notNull(),
   },
@@ -208,6 +211,9 @@ export const cashCounts = sqliteTable(
       .default(false),
     acceptedBy: text('accepted_by').references(() => users.id),
     acceptedAt: integer('accepted_at'),
+    voidedAt: integer('voided_at'),
+    voidedBy: text('voided_by').references(() => users.id),
+    voidReason: text('void_reason'),
     createdAt: integer('created_at').notNull(),
   },
   (table) => [index('idx_cash_counts_sup_created').on(table.supervisorId, table.createdAt)]
