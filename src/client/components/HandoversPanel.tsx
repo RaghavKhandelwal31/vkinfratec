@@ -38,6 +38,7 @@ export function HandoversPanel({
   const [disputeReason, setDisputeReason] = useState('');
   const [cancelTarget, setCancelTarget] = useState<CashHandoverItem | null>(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [receiveConfirmTarget, setReceiveConfirmTarget] = useState<CashHandoverItem | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{
     supervisorId: string;
     supervisorName: string;
@@ -126,6 +127,7 @@ export function HandoversPanel({
     setBusyId(id);
     try {
       await apiJson(`/api/ledger/handovers/${id}/confirm`, { method: 'POST' });
+      setReceiveConfirmTarget(null);
       setNotice(
         lang === 'hi'
           ? 'हैंडओवर स्वीकार हो गया और खाते में जुड़ गया'
@@ -360,7 +362,10 @@ export function HandoversPanel({
                       <button
                         type="button"
                         disabled={busyId === h.id}
-                        onClick={() => void handleConfirm(h.id)}
+                        onClick={() => {
+                          setError('');
+                          setReceiveConfirmTarget(h);
+                        }}
                         className="min-h-11 px-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-xs font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
                       >
                         <Check className="w-4 h-4" />
@@ -501,6 +506,79 @@ export function HandoversPanel({
             ))}
           </div>
         </section>
+      ) : null}
+
+      {receiveConfirmTarget ? (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-end sm:items-center justify-center p-3"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] shadow-xl">
+            <div className="px-5 py-4 bg-[#1E293B] text-white flex items-center gap-3">
+              <HandCoins className="w-6 h-6 text-emerald-400 shrink-0" />
+              <h2 className="text-lg font-extrabold">
+                {lang === 'hi' ? 'नकद मिलने की पुष्टि करें' : 'Confirm Cash Received'}
+              </h2>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <div className="text-center py-3 px-2 bg-[#F7F5F0] rounded-xl border border-[#E2DFD7] space-y-1">
+                <div className="text-3xl font-extrabold font-mono-num text-[#047857]">
+                  {formatINR(receiveConfirmTarget.amountPaise)}
+                </div>
+                <div className="text-sm font-extrabold text-amber-900">
+                  {amountToWords(receiveConfirmTarget.amountPaise, lang)}
+                </div>
+                <div className="text-xs font-semibold text-slate-600">
+                  {receiveConfirmTarget.handoverDate} • {t[receiveConfirmTarget.mode]}
+                </div>
+              </div>
+
+              <dl className="text-sm space-y-1.5">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500">{lang === 'hi' ? 'द्वारा' : 'From'}</dt>
+                  <dd className="font-bold text-slate-900 text-right">{receiveConfirmTarget.ownerName}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500">{t.siteLabel}</dt>
+                  <dd className="font-bold text-slate-900 text-right">{receiveConfirmTarget.siteName}</dd>
+                </div>
+                {receiveConfirmTarget.note ? (
+                  <div className="flex justify-between gap-2">
+                    <dt className="text-slate-500">{lang === 'hi' ? 'नोट' : 'Note'}</dt>
+                    <dd className="font-bold text-slate-900 text-right">{receiveConfirmTarget.note}</dd>
+                  </div>
+                ) : null}
+              </dl>
+
+              {error ? (
+                <div role="alert" className="text-xs font-bold text-red-700">
+                  {error}
+                </div>
+              ) : null}
+
+              <div className="pt-2 space-y-2">
+                <button
+                  type="button"
+                  disabled={busyId === receiveConfirmTarget.id}
+                  onClick={() => void handleConfirm(receiveConfirmTarget.id)}
+                  className="w-full min-h-12 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-base font-extrabold cursor-pointer disabled:opacity-60"
+                >
+                  {lang === 'hi' ? 'हाँ, नकद मिल गया' : 'Yes, Cash Received'}
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === receiveConfirmTarget.id}
+                  onClick={() => setReceiveConfirmTarget(null)}
+                  className="w-full min-h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-bold cursor-pointer"
+                >
+                  {lang === 'hi' ? 'वापस जाएं' : 'Back'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {cancelTarget ? (
