@@ -103,13 +103,15 @@ export function CourierSalaryCard({ lang, t, jobs, onChanged }: CourierSalaryCar
         <div className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
           <Banknote className="w-5 h-5" />
         </div>
-        <div className="min-w-0">
-          <h2 className="text-sm font-extrabold text-amber-950 flex items-center gap-1.5 flex-wrap">
-            <span>{t.salaryCourierCardTitle}</span>
-            <span className="px-2 py-0.5 rounded-full bg-amber-950 text-amber-100 text-[11px] font-mono-num">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-extrabold text-amber-950 leading-tight">
+              {t.salaryCourierCardTitle}
+            </h2>
+            <span className="px-2 py-0.5 rounded-full bg-amber-950 text-amber-100 text-[11px] font-mono-num font-bold shrink-0">
               {waiting.length}
             </span>
-          </h2>
+          </div>
           <p className="text-xs text-amber-900 mt-0.5">{t.salaryCourierCardDesc}</p>
         </div>
       </div>
@@ -232,9 +234,9 @@ export function CourierSalaryCard({ lang, t, jobs, onChanged }: CourierSalaryCar
                       type="button"
                       disabled={busyId === job.id}
                       onClick={() => setDepositJobId(null)}
-                      className="min-h-11 px-3 rounded-xl bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer"
+                      className="min-h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer"
                     >
-                      {t.confirmCancel}
+                      {lang === 'hi' ? 'बंद करें' : 'Close'}
                     </button>
                   </div>
                 </form>

@@ -338,7 +338,7 @@ export function SalaryOwnerPanel({
         <a
           href={exportHref}
           download
-          className="min-h-10 px-3 rounded-xl bg-white border border-[#E2DFD7] text-xs font-bold flex items-center gap-1.5 text-slate-800 hover:bg-slate-50"
+          className="min-h-11 px-3.5 rounded-xl bg-white border border-[#E2DFD7] text-xs font-bold flex items-center gap-1.5 text-slate-800 hover:bg-slate-50"
         >
           <Download className="w-4 h-4 text-amber-600" />
           <span>{t.salaryExportCsv}</span>
@@ -346,7 +346,7 @@ export function SalaryOwnerPanel({
       </div>
 
       {/* Sub-navigation pills */}
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap gap-2">
         {(
           [
             ['register', t.salarySubRegister],
@@ -359,7 +359,7 @@ export function SalaryOwnerPanel({
             key={key}
             type="button"
             onClick={() => setSubView(key)}
-            className={`min-h-10 px-3.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+            className={`min-h-11 px-3.5 rounded-xl text-xs font-extrabold cursor-pointer ${
               subView === key
                 ? 'bg-[#1E293B] text-white'
                 : 'bg-white border border-[#E2DFD7] text-slate-700 hover:bg-slate-50'
@@ -418,7 +418,7 @@ export function SalaryOwnerPanel({
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     {t.salaryMonthLabel}
@@ -527,7 +527,7 @@ export function SalaryOwnerPanel({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {t.amountLabel} (₹)
+                  {t.amountLabel}
                 </label>
                 <input
                   type="text"
@@ -600,39 +600,51 @@ export function SalaryOwnerPanel({
 
       {subView === 'register' ? (
         <div className="space-y-4">
-          <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3 flex flex-wrap gap-2 items-center">
-            <input
-              type="month"
-              value={filterMonth}
-              onChange={(e) => setFilterMonth(e.target.value)}
-              aria-label={t.salaryMonthLabel}
-              className="min-h-10 px-2.5 rounded-xl border border-[#E2DFD7] bg-[#F7F5F0] text-xs font-bold font-mono-num"
-            />
-            <select
-              value={filterPayeeId}
-              onChange={(e) => setFilterPayeeId(e.target.value)}
-              aria-label={t.salaryPayeeName}
-              className="min-h-10 px-2.5 rounded-xl border border-[#E2DFD7] bg-[#F7F5F0] text-xs font-bold flex-1 min-w-36"
-            >
-              <option value="">{lang === 'hi' ? 'सभी कर्मचारी' : 'All payees'}</option>
-              {payees.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-            {filterMonth || filterPayeeId ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setFilterMonth('');
-                  setFilterPayeeId('');
-                }}
-                className="min-h-10 px-3 rounded-xl bg-slate-100 text-xs font-bold cursor-pointer"
-              >
-                {lang === 'hi' ? 'साफ़ करें' : 'Clear'}
-              </button>
-            ) : null}
+          <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3 grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                {t.salaryMonthLabel}
+              </label>
+              <input
+                type="month"
+                value={filterMonth}
+                onChange={(e) => setFilterMonth(e.target.value)}
+                aria-label={t.salaryMonthLabel}
+                className="w-full min-h-11 px-2.5 rounded-xl border border-[#E2DFD7] bg-[#F7F5F0] text-xs font-bold font-mono-num"
+              />
+            </div>
+            <div className="flex gap-2">
+              <div className="flex-1 min-w-0">
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  {t.salaryPayeeName}
+                </label>
+                <select
+                  value={filterPayeeId}
+                  onChange={(e) => setFilterPayeeId(e.target.value)}
+                  aria-label={t.salaryPayeeName}
+                  className="w-full min-h-11 px-2.5 rounded-xl border border-[#E2DFD7] bg-[#F7F5F0] text-xs font-bold"
+                >
+                  <option value="">{lang === 'hi' ? 'सभी कर्मचारी' : 'All payees'}</option>
+                  {payees.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {filterMonth || filterPayeeId ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterMonth('');
+                    setFilterPayeeId('');
+                  }}
+                  className="self-end min-h-11 px-3 rounded-xl bg-slate-100 text-xs font-bold cursor-pointer shrink-0"
+                >
+                  {lang === 'hi' ? 'साफ़ करें' : 'Clear'}
+                </button>
+              ) : null}
+            </div>
           </div>
 
           {filteredMonthlySummary.length > 0 ? (
@@ -780,7 +792,7 @@ export function SalaryOwnerPanel({
                           <button
                             type="button"
                             onClick={() => onPreviewUrl(`/api/salary/payments/${p.id}/proof`)}
-                            className="min-h-9 px-2.5 rounded-lg bg-white border border-slate-300 font-bold flex items-center gap-1 cursor-pointer"
+                            className="min-h-11 px-3 rounded-xl bg-white border border-slate-300 font-bold flex items-center gap-1 cursor-pointer"
                           >
                             <Image className="w-3.5 h-3.5" />
                             {lang === 'hi' ? 'प्रमाण' : 'Proof'}
@@ -790,7 +802,7 @@ export function SalaryOwnerPanel({
                           <button
                             type="button"
                             onClick={() => onPreviewUrl(`/api/salary/payments/${p.id}/deposit-slip`)}
-                            className="min-h-9 px-2.5 rounded-lg bg-white border border-slate-300 font-bold flex items-center gap-1 cursor-pointer"
+                            className="min-h-11 px-3 rounded-xl bg-white border border-slate-300 font-bold flex items-center gap-1 cursor-pointer"
                           >
                             <Image className="w-3.5 h-3.5" />
                             {lang === 'hi' ? 'स्लिप' : 'Slip'}
@@ -801,7 +813,7 @@ export function SalaryOwnerPanel({
                             type="button"
                             disabled={busy}
                             onClick={() => void handleResolveMismatch(p.id)}
-                            className="min-h-9 px-3 rounded-lg bg-red-700 hover:bg-red-800 text-white font-bold cursor-pointer disabled:opacity-60"
+                            className="min-h-11 px-3.5 rounded-xl bg-red-700 hover:bg-red-800 text-white font-bold cursor-pointer disabled:opacity-60"
                           >
                             {t.salaryAckMismatch}
                           </button>
@@ -811,7 +823,7 @@ export function SalaryOwnerPanel({
                             type="button"
                             disabled={busy}
                             onClick={() => void handleOwnerConfirmPayeeReceipt(p.id)}
-                            className="min-h-9 px-3 rounded-lg bg-[#047857] hover:bg-[#065F46] text-white font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                            className="min-h-11 px-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             {t.salaryOwnerConfirmReceipt}
@@ -826,7 +838,7 @@ export function SalaryOwnerPanel({
                               setCancelReason('');
                               setError('');
                             }}
-                            className="min-h-9 px-2.5 rounded-lg bg-white border border-red-300 text-red-800 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                            className="min-h-11 px-3 rounded-xl bg-white border border-red-300 text-red-800 font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
                           >
                             <XCircle className="w-3.5 h-3.5" />
                             {t.salaryCancelPayment}
@@ -955,7 +967,7 @@ export function SalaryOwnerPanel({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleTogglePayee(p)}
-                      className={`min-h-10 px-3 rounded-xl font-bold cursor-pointer disabled:opacity-60 ${
+                      className={`min-h-11 px-3.5 rounded-xl font-bold cursor-pointer disabled:opacity-60 ${
                         p.isActive
                           ? 'bg-red-50 border border-red-200 text-red-800'
                           : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
@@ -978,7 +990,7 @@ export function SalaryOwnerPanel({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl overflow-hidden border-2 border-[#E2DFD7] shadow-xl">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] shadow-xl">
             <div className="px-5 py-4 bg-[#1E293B] text-white flex items-center gap-3">
               <Banknote className="w-6 h-6 text-amber-400" />
               <h2 className="text-lg font-extrabold">{t.salaryConfirmTitle}</h2>
@@ -1057,7 +1069,7 @@ export function SalaryOwnerPanel({
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-md bg-white rounded-2xl overflow-hidden border-2 border-[#E2DFD7] shadow-xl p-5 space-y-3">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] shadow-xl p-5 space-y-3">
             <h2 className="text-base font-extrabold text-slate-900">
               {t.salaryCancelPayment} — {cancelTarget.payeeName} ({formatINR(cancelTarget.amountPaise)})
             </h2>
@@ -1083,7 +1095,7 @@ export function SalaryOwnerPanel({
                 onClick={() => setCancelTarget(null)}
                 className="min-h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer"
               >
-                {t.confirmCancel}
+                {lang === 'hi' ? 'वापस जाएं' : 'Back'}
               </button>
             </div>
           </div>
