@@ -46,15 +46,26 @@ import {
   cancelPendingOrDisputedHandover,
   cancelTransactionAndHandoverAtomically,
 } from '../ledger/cancellations';
-import { requireOwner } from '../../middleware/auth';
+import { requireOwner, requireOwnerOrReviewer } from '../../middleware/auth';
 import {
   buildLedgerFilter,
   fetchReviewHistoryMap,
   queryFilteredTransactions,
 } from '../ledger/filters';
 
+const REVIEWER_ALLOWED_ADMIN_GET_PATHS = new Set([
+  '/api/admin/daily-summary',
+  '/api/admin/reviews',
+  '/api/admin/cash-counts',
+]);
+
 export const adminRoutes = new Hono<AppEnv>();
-adminRoutes.use('*', requireOwner);
+adminRoutes.use('*', async (c, next) => {
+  if (c.req.method === 'GET' && REVIEWER_ALLOWED_ADMIN_GET_PATHS.has(c.req.path)) {
+    return requireOwnerOrReviewer(c, next);
+  }
+  return requireOwner(c, next);
+});
 
 adminRoutes.get('/overview', async (c) => {
   const db = c.get('db');
@@ -67,6 +78,7 @@ adminRoutes.get('/overview', async (c) => {
           name: users.name,
           phone: users.phone,
           role: users.role,
+          canReviewOthers: users.canReviewOthers,
           failedAttempts: users.failedAttempts,
           lockedUntil: users.lockedUntil,
           isActive: users.isActive,
@@ -210,10 +222,14 @@ adminRoutes.patch('/users/:id', async (c) => {
   if (!existing[0]) return c.json({ error: 'User not found' }, 404);
 
   const input = parsed.data;
+  if (input.canReviewOthers !== undefined && existing[0].role !== 'supervisor') {
+    return c.json({ error: 'Review Others access can only be toggled for supervisors' }, 400);
+  }
   const userUpdates = {
     ...(input.name !== undefined ? { name: input.name } : {}),
     ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
     ...(input.isActive === false ? { sessionVersion: sql`${users.sessionVersion} + 1` } : {}),
+    ...(input.canReviewOthers !== undefined ? { canReviewOthers: input.canReviewOthers } : {}),
     ...(input.unlock ? { failedAttempts: 0, lockedUntil: null, lockoutCount: 0 } : {}),
   };
   if (Object.keys(userUpdates).length > 0) {
@@ -234,7 +250,11 @@ adminRoutes.patch('/users/:id', async (c) => {
     entityId: id,
     actorId: actor.id,
     action: input.unlock ? 'unlock' : 'update',
-    before: { name: existing[0].name, isActive: existing[0].isActive },
+    before: {
+      name: existing[0].name,
+      isActive: existing[0].isActive,
+      canReviewOthers: Boolean(existing[0].canReviewOthers),
+    },
     after: input,
   });
 
@@ -891,8 +911,10 @@ adminRoutes.post('/transactions/:id/verify', async (c) => {
 });
 
 adminRoutes.get('/cash-counts', async (c) => {
+  const actor = c.get('user')!;
   const db = c.get('db');
   const now = Date.now();
+  const isOwnerActor = actor.role === 'owner';
 
   const [supRows, allCounts, surpriseReqRows] = await Promise.all([
     db
@@ -922,7 +944,7 @@ adminRoutes.get('/cash-counts', async (c) => {
       return {
         supervisorId: s.id,
         supervisorName: s.name,
-        phone: s.phone,
+        phone: isOwnerActor ? s.phone : '',
         isActive: s.isActive,
         expectedCashPaise: exp.expectedPaise,
         siteExpectedCashPaise: exp.siteExpectedPaise,
@@ -1328,9 +1350,11 @@ adminRoutes.post('/transactions/:id/review', async (c) => {
 });
 
 adminRoutes.get('/daily-summary', async (c) => {
+  const actor = c.get('user')!;
   const db = c.get('db');
   const now = Date.now();
   const today = todayIST(new Date(now));
+  const isOwnerActor = actor.role === 'owner';
 
   const [
     supRows,
@@ -1445,7 +1469,7 @@ adminRoutes.get('/daily-summary', async (c) => {
         return {
           supervisorId: s.id,
           supervisorName: s.name,
-          phone: s.phone,
+          phone: isOwnerActor ? s.phone : '',
           isActive: s.isActive,
           todayCashReceivedPaise: td.cashReceived,
           todayCashSpentPaise: td.cashSpent,

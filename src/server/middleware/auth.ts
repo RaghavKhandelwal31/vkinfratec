@@ -50,6 +50,7 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             phone: users.phone,
             role: users.role,
             sessionVersion: users.sessionVersion,
+            canReviewOthers: users.canReviewOthers,
             isActive: users.isActive,
           })
           .from(users)
@@ -63,6 +64,7 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             name: found.name,
             phone: found.phone,
             role: found.role,
+            canReviewOthers: found.role === 'supervisor' && Boolean(found.canReviewOthers),
           });
           if (c.req.path !== '/api/auth/logout' && c.req.path !== '/api/auth/login') {
             const renewedToken = await signSessionToken(
@@ -89,6 +91,24 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
 export async function requireAuth(c: Context<AppEnv>, next: Next): Promise<Response | void> {
   if (!c.get('user')) {
     return c.json({ error: 'Authentication required' }, 401);
+  }
+  await next();
+}
+
+export function canViewAll(user: { role: string; canReviewOthers?: boolean } | null | undefined): boolean {
+  return Boolean(user && (user.role === 'owner' || user.canReviewOthers));
+}
+
+export async function requireOwnerOrReviewer(
+  c: Context<AppEnv>,
+  next: Next
+): Promise<Response | void> {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ error: 'Authentication required' }, 401);
+  }
+  if (!canViewAll(user)) {
+    return c.json({ error: 'Vikram sir or reviewer access required' }, 403);
   }
   await next();
 }

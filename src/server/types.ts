@@ -16,6 +16,7 @@ export interface SessionUser {
   name: string;
   phone: string;
   role: UserRole;
+  canReviewOthers?: boolean;
 }
 
 export interface AppVariables {

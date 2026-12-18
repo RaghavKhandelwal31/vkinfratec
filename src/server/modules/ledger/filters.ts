@@ -15,6 +15,7 @@ export interface LedgerFilterInput {
 export interface LedgerFilterActor {
   id: string;
   role: 'owner' | 'supervisor';
+  canViewAll?: boolean;
 }
 
 export function buildLedgerFilter(
@@ -23,7 +24,7 @@ export function buildLedgerFilter(
 ): { whereClause: SQL | undefined; searchNeedle: string } {
   const conditions: SQL[] = [];
 
-  if (actor.role === 'supervisor') {
+  if (actor.role === 'supervisor' && !actor.canViewAll) {
     conditions.push(eq(transactions.supervisorId, actor.id));
   } else if (query.supervisorId) {
     conditions.push(eq(transactions.supervisorId, query.supervisorId));

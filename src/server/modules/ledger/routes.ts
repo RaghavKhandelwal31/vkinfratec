@@ -35,7 +35,7 @@ import {
 } from './cancellations';
 import { getLargeExpenseLimitPaise, refreshDailyHeadFlags } from './flags';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
-import { requireAuth } from '../../middleware/auth';
+import { canViewAll, requireAuth, requireOwnerOrReviewer } from '../../middleware/auth';
 import { recordAudit } from '../../lib/audit';
 import {
   buildLedgerFilter,
@@ -90,12 +90,33 @@ ledgerRoutes.get('/bootstrap', async (c) => {
   });
 });
 
+ledgerRoutes.get('/review-directory', requireOwnerOrReviewer, async (c) => {
+  const db = c.get('db');
+  const [allSites, allSupervisors] = await Promise.all([
+    db
+      .select({ id: sites.id, name: sites.name, code: sites.code, isActive: sites.isActive })
+      .from(sites)
+      .orderBy(asc(sites.name)),
+    db
+      .select({ id: users.id, name: users.name, isActive: users.isActive })
+      .from(users)
+      .where(or(eq(users.role, 'supervisor'), eq(users.role, 'owner')))
+      .orderBy(asc(users.name)),
+  ]);
+  return c.json({ sites: allSites, supervisors: allSupervisors });
+});
+
 ledgerRoutes.get('/transactions', async (c) => {
   const user = c.get('user')!;
   const db = c.get('db');
   const query = c.req.query();
+  const useAllScope = query.scope === 'all' && canViewAll(user);
 
-  const { whereClause } = buildLedgerFilter(query, user);
+  const { whereClause } = buildLedgerFilter(query, {
+    id: user.id,
+    role: user.role,
+    canViewAll: useAllScope,
+  });
   const limit = Math.min(Math.max(Number(query.limit ?? 200) || 200, 1), 500);
 
   const [rows, summary, totalRows, bySupervisor, bySite] = await Promise.all([
@@ -112,7 +133,7 @@ ledgerRoutes.get('/transactions', async (c) => {
   );
 
   let balanceHidden = false;
-  if (user.role === 'supervisor') {
+  if (user.role === 'supervisor' && !useAllScope) {
     const uRow = (
       await db.select({ createdAt: users.createdAt }).from(users).where(eq(users.id, user.id)).limit(1)
     )[0];
@@ -709,8 +730,10 @@ ledgerRoutes.get('/correction-requests', async (c) => {
   const txnIdFilter = c.req.query('transactionId')?.trim() || '';
   const statusFilter = c.req.query('status')?.trim() || '';
 
+  const useAllScope = c.req.query('scope') === 'all' && canViewAll(user);
+
   const conds = [];
-  if (user.role === 'supervisor') {
+  if (user.role === 'supervisor' && !useAllScope) {
     conds.push(eq(correctionRequests.requestedBy, user.id));
   }
   if (txnIdFilter) {
@@ -769,8 +792,10 @@ ledgerRoutes.get('/handovers', async (c) => {
   const statusFilter = c.req.query('status')?.trim() || '';
   const supFilter = c.req.query('supervisorId')?.trim() || '';
 
+  const useAllScope = c.req.query('scope') === 'all' && canViewAll(user);
+
   const conds = [];
-  if (user.role === 'supervisor') {
+  if (user.role === 'supervisor' && !useAllScope) {
     conds.push(eq(cashHandovers.supervisorId, user.id));
   } else if (supFilter) {
     conds.push(eq(cashHandovers.supervisorId, supFilter));
@@ -1254,7 +1279,7 @@ ledgerRoutes.get('/reviews/:reviewId/photo', async (c) => {
   const review = rows[0];
   if (!review || !review.photoKey) return c.json({ error: 'Photo not found' }, 404);
 
-  if (user.role === 'supervisor') {
+  if (!canViewAll(user)) {
     const tx = (
       await db
         .select({ supervisorId: transactions.supervisorId })
@@ -1285,7 +1310,7 @@ ledgerRoutes.get('/transactions/:id/receipt', async (c) => {
   const rows = await db.select().from(transactions).where(eq(transactions.id, id)).limit(1);
   const existing = rows[0];
   if (!existing || !existing.receiptKey) return c.json({ error: 'Receipt not found' }, 404);
-  if (user.role === 'supervisor' && existing.supervisorId !== user.id) {
+  if (!canViewAll(user) && existing.supervisorId !== user.id) {
     return c.json({ error: 'Forbidden' }, 403);
   }
 
