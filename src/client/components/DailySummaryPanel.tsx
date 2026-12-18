@@ -260,11 +260,13 @@ export function DailySummaryPanel({
                       {showCashNote ? (
                         <div className="text-[11px] font-semibold text-slate-600 font-mono-num flex flex-wrap sm:justify-end gap-x-1.5 mt-0.5">
                           <span className="whitespace-nowrap">
-                            {t.salarySiteExpectedLine}: {formatINR(s.siteExpectedCashInHandPaise ?? s.expectedCashInHandPaise)}
+                            {t.expectedCashInHand}: {formatINR(s.expectedCashInHandPaise)}
                           </span>
                           {(s.heldSalaryCashPaise ?? 0) > 0 ? (
                             <span className="text-amber-800 font-bold whitespace-nowrap">
-                              + {t.salaryHeldCashLine}: {formatINR(s.heldSalaryCashPaise ?? 0)}
+                              ({t.salarySiteExpectedLine}:{' '}
+                              {formatINR(s.siteExpectedCashInHandPaise ?? s.expectedCashInHandPaise)} +{' '}
+                              {t.salaryHeldCashLine}: {formatINR(s.heldSalaryCashPaise ?? 0)})
                             </span>
                           ) : null}
                         </div>
