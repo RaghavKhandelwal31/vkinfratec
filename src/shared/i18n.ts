@@ -239,7 +239,7 @@ export const STRINGS = {
     subtitle: 'साइट रोकड़ खाता',
     loginTitle: 'लॉग इन करें',
     phoneLabel: 'मोबाइल नंबर',
-    phonePlaceholder: '10 अंकों का मोबाइल नंबर',
+    phonePlaceholder: 'मोबाइल नंबर (10 अंक)',
     pinLabel: '4 अंकों का पिन',
     signIn: 'खाता खोलें',
     signingIn: 'खुल रहा है...',

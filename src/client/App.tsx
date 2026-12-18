@@ -577,12 +577,12 @@ export function App() {
       {/* Top Bar */}
       <header className="sticky top-0 z-30 bg-[#1E293B] text-white border-b border-slate-700">
         <div className="max-w-5xl mx-auto px-3 sm:px-5 h-15 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
-              <HardHat className="w-5 h-5" strokeWidth={2.4} />
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
+              <HardHat className="w-4 h-4 sm:w-5 sm:h-5" strokeWidth={2.4} />
             </div>
             <div className="min-w-0">
-              <div className="font-display font-bold text-base leading-tight truncate">
+              <div className="font-display font-bold text-sm sm:text-base leading-tight truncate">
                 {t.appTitle}
               </div>
               <div className="text-[11px] text-slate-300 truncate">{bootstrap.user.name}</div>
@@ -833,7 +833,7 @@ export function App() {
         </div>
       ) : null}
 
-      {!isOwner && supCountStatus?.pendingSurpriseRequest ? (
+      {!isOwner && activeTab !== 'counts' && supCountStatus?.pendingSurpriseRequest ? (
         <button
           type="button"
           onClick={() => setActiveTab('counts')}
@@ -841,7 +841,7 @@ export function App() {
         >
           {t.surpriseCountBanner}
         </button>
-      ) : !isOwner && supCountStatus?.isOverdue ? (
+      ) : !isOwner && activeTab !== 'counts' && supCountStatus?.isOverdue ? (
         <button
           type="button"
           onClick={() => setActiveTab('counts')}

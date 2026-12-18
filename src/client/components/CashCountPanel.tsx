@@ -630,8 +630,9 @@ export function CashCountPanel({
               <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3">
                 <h3 className="text-lg font-extrabold text-slate-900">{t.voidCountTitle}</h3>
                 <p className="text-sm font-bold text-slate-700">
-                  {voidTarget.supervisorName} • {formatINR(voidTarget.countedPaise)} ({t.countDifference}:{' '}
-                  {formatINR(voidTarget.differencePaise, true)})
+                  {voidTarget.supervisorName} •{' '}
+                  <span className="whitespace-nowrap">{formatINR(voidTarget.countedPaise)}</span> ({t.countDifference}:{' '}
+                  <span className="whitespace-nowrap">{formatINR(voidTarget.differencePaise, true)}</span>)
                 </p>
                 {voidTarget.isBaselineAccepted ? (
                   <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg p-2.5">
