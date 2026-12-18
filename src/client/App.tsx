@@ -829,6 +829,8 @@ export function App() {
                 void loadAdminOverview();
                 void loadDailyReviews();
                 void loadDailySummary();
+                void loadHandovers();
+                void loadCashCounts('owner');
               }}
               onPreviewReceipt={(id) => setPreviewReceiptUrl(`/api/ledger/transactions/${id}/receipt`)}
             />
