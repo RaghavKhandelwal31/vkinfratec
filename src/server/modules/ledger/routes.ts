@@ -24,6 +24,10 @@ import {
   UpdateTransactionSchema,
 } from '../../../shared/schemas';
 import { computeExpectedCashBalance, getSupervisorCashCountMeta, hasPendingCashHandover } from './cashCount';
+import {
+  cancelTransactionAndHandoverAtomically,
+  findHandoverForTransaction,
+} from './cancellations';
 import { getLargeExpenseLimitPaise, refreshDailyHeadFlags } from './flags';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 import { requireAuth } from '../../middleware/auth';
@@ -470,83 +474,31 @@ ledgerRoutes.post('/transactions/:id/cancel', async (c) => {
   const existing = rows[0];
   if (!existing) return c.json({ error: 'Transaction not found' }, 404);
   if (existing.cancelledAt) {
-    return c.json({ error: 'Transaction is already cancelled' }, 409);
+    return c.json({ ok: true, idempotent: true, transaction: existing });
   }
 
   const now = Date.now();
-  const updated = {
-    ...existing,
-    cancelledAt: now,
-    cancelledBy: user.id,
-    cancelReason: parsed.data.reason,
-    reviewStatus: 'unreviewed' as const,
-    reviewedBy: null,
-    reviewedAt: null,
-    updatedAt: now,
-  };
-
-  const batchRes = await db.batch([
-    db
-      .update(transactions)
-      .set({
-        cancelledAt: updated.cancelledAt,
-        cancelledBy: updated.cancelledBy,
-        cancelReason: updated.cancelReason,
-        reviewStatus: 'unreviewed',
-        reviewedBy: null,
-        reviewedAt: null,
-        updatedAt: updated.updatedAt,
-      })
-      .where(eq(transactions.id, id)),
-    db.insert(transactionReviews).values({
-      id: `rev_${crypto.randomUUID()}`,
-      transactionId: id,
-      actorId: user.id,
-      actorRole: 'owner',
-      action: 'reopened',
-      note: `Cancelled: ${parsed.data.reason}`,
-      photoKey: null,
-      createdAt: now,
-    }),
-    db
-      .update(correctionRequests)
-      .set({
-        status: 'rejected',
-        reviewedBy: user.id,
-        reviewedAt: now,
-        reviewNote: `Closed: entry cancelled (${parsed.data.reason})`,
-      })
-      .where(and(eq(correctionRequests.transactionId, id), eq(correctionRequests.status, 'pending')))
-      .returning(),
-  ]);
-
-  const closedCorrections = batchRes[2];
+  const linkedHandover = await findHandoverForTransaction(db, existing);
+  const result = await cancelTransactionAndHandoverAtomically(c.env.DB, db, {
+    actorId: user.id,
+    tx: existing,
+    handover: linkedHandover,
+    txReason: parsed.data.reason,
+    handoverReason: parsed.data.reason,
+    now,
+  });
 
   if (existing.type === 'paid') {
     await refreshDailyHeadFlags(db, existing.supervisorId, existing.headId, existing.txnDate);
   }
 
-  await Promise.all([
-    recordAudit(db, {
-      entityType: 'transaction',
-      entityId: id,
-      actorId: user.id,
-      action: 'cancel',
-      before: existing,
-      after: updated,
-    }),
-    ...closedCorrections.map((cr) =>
-      recordAudit(db, {
-        entityType: 'correction_request',
-        entityId: cr.id,
-        actorId: user.id,
-        action: 'close_on_cancel',
-        after: cr,
-      })
-    ),
-  ]);
-
-  return c.json({ ok: true, transaction: updated, closedCorrectionsCount: closedCorrections.length });
+  return c.json({
+    ok: true,
+    idempotent: false,
+    transaction: result.transaction,
+    handover: result.handover,
+    closedCorrectionsCount: result.closedCorrectionsCount,
+  });
 });
 
 ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
@@ -818,7 +770,12 @@ ledgerRoutes.get('/handovers', async (c) => {
   } else if (supFilter) {
     conds.push(eq(cashHandovers.supervisorId, supFilter));
   }
-  if (statusFilter === 'pending' || statusFilter === 'confirmed' || statusFilter === 'disputed') {
+  if (
+    statusFilter === 'pending' ||
+    statusFilter === 'confirmed' ||
+    statusFilter === 'disputed' ||
+    statusFilter === 'cancelled'
+  ) {
     conds.push(eq(cashHandovers.status, statusFilter));
   }
 
@@ -877,6 +834,9 @@ ledgerRoutes.post('/handovers/:id/confirm', async (c) => {
   }
   if (existing.status === 'disputed') {
     return c.json({ error: 'Disputed handover cannot be confirmed' }, 409);
+  }
+  if (existing.status === 'cancelled') {
+    return c.json({ error: 'Cancelled handover cannot be confirmed' }, 409);
   }
 
   const findExistingTx = async (txId: string | null) => {

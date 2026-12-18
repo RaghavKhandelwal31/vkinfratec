@@ -483,7 +483,7 @@ export function App() {
 
   const isOwner = bootstrap.user.role === 'owner';
   const pendingHandoverBadge = isOwner
-    ? handovers.filter((h) => h.status !== 'confirmed').length
+    ? handovers.filter((h) => h.status === 'pending' || h.status === 'disputed').length
     : handovers.filter((h) => h.status === 'pending').length;
   const activeSupervisorsOnly = adminOverview
     ? adminOverview.users.filter((u) => u.role === 'supervisor' && u.isActive).map((u) => ({ id: u.id, name: u.name }))
@@ -861,6 +861,7 @@ export function App() {
             onChanged={() => {
               void loadHandovers();
               void loadTransactions(filters);
+              void loadCashCounts(bootstrap.user.role);
               if (isOwner) void loadDailySummary();
             }}
           />

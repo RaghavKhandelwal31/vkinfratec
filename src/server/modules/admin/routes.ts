@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import {
   appSettings,
@@ -24,6 +24,7 @@ import {
   refreshDailyHeadFlags,
 } from '../ledger/flags';
 import {
+  CancelHandoverSchema,
   CreateCategorySchema,
   CreateHandoverSchema,
   CreateHeadSchema,
@@ -38,6 +39,10 @@ import {
 } from '../../../shared/schemas';
 import { hashPin } from '../../lib/crypto';
 import { recordAudit } from '../../lib/audit';
+import {
+  cancelPendingOrDisputedHandover,
+  cancelTransactionAndHandoverAtomically,
+} from '../ledger/cancellations';
 import { requireOwner } from '../../middleware/auth';
 import {
   buildLedgerFilter,
@@ -786,6 +791,70 @@ adminRoutes.post('/handovers', async (c) => {
   });
 
   return c.json({ handover }, 201);
+});
+
+adminRoutes.post('/handovers/:id/cancel', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = CancelHandoverSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Cancellation reason required' }, 400);
+  }
+
+  const rows = await db.select().from(cashHandovers).where(eq(cashHandovers.id, id)).limit(1);
+  const existing = rows[0];
+  if (!existing) return c.json({ error: 'Cash handover not found' }, 404);
+  if (existing.status === 'cancelled') {
+    return c.json({ ok: true, idempotent: true, handover: existing });
+  }
+
+  const now = Date.now();
+  const reason = parsed.data.reason;
+
+  if (existing.status === 'pending' || existing.status === 'disputed') {
+    const cancelled = await cancelPendingOrDisputedHandover(c.env.DB, db, {
+      actorId: actor.id,
+      handover: existing,
+      reason,
+      now,
+    });
+    return c.json({ ok: true, idempotent: false, handover: cancelled });
+  }
+
+  // Confirmed handover: cancel both handover and linked money entry atomically
+  const mutationId = `handover:${id}`;
+  const linkedTxRows = await db
+    .select()
+    .from(transactions)
+    .where(
+      existing.transactionId
+        ? or(eq(transactions.id, existing.transactionId), eq(transactions.clientMutationId, mutationId))
+        : eq(transactions.clientMutationId, mutationId)
+    )
+    .limit(1);
+  const linkedTx = linkedTxRows[0] ?? null;
+
+  const result = await cancelTransactionAndHandoverAtomically(c.env.DB, db, {
+    actorId: actor.id,
+    tx: linkedTx,
+    handover: existing,
+    txReason: `Handover cancelled: ${reason}`,
+    handoverReason: reason,
+    now,
+  });
+
+  if (linkedTx && linkedTx.type === 'paid') {
+    await refreshDailyHeadFlags(db, linkedTx.supervisorId, linkedTx.headId, linkedTx.txnDate);
+  }
+
+  return c.json({
+    ok: true,
+    idempotent: false,
+    handover: result.handover,
+    transaction: result.transaction,
+  });
 });
 
 adminRoutes.post('/transactions/:id/verify', async (c) => {

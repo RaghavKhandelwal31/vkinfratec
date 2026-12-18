@@ -138,9 +138,12 @@ export interface CashHandoverItem {
   mode: PaymentMode;
   handoverDate: string;
   note: string;
-  status: 'pending' | 'confirmed' | 'disputed';
+  status: 'pending' | 'confirmed' | 'disputed' | 'cancelled';
   disputeReason: string | null;
   respondedAt: number | null;
+  cancelledAt?: number | null;
+  cancelledBy?: string | null;
+  cancelReason?: string | null;
   transactionId: string | null;
   createdAt: number;
 }

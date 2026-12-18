@@ -3897,4 +3897,240 @@ describe('API integration', () => {
       void_reason: null,
     });
   });
+
+  it('cancels pending, disputed, and confirmed handovers atomically with audit logs, repeat idempotency, and Audit tab reverse sync (Item 1)', async () => {
+    await seedTestFixtures(db);
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const today = new Date().toISOString().slice(0, 10);
+
+    const createHo = async (amountPaise: number, note: string) => {
+      const res = await app.request(
+        '/api/admin/handovers',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({
+            supervisorId: TEST_SUPERVISOR.id,
+            siteId: TEST_SITE.id,
+            amountPaise,
+            mode: 'cash',
+            handoverDate: today,
+            note,
+          }),
+        },
+        env
+      );
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { handover: { id: string } }).handover;
+    };
+
+    // 1. Pending handover: supervisor cannot cancel (403); empty reason rejected (400)
+    const hPending = await createHo(200000, 'Pending cancel test');
+    const supTry = await app.request(
+      `/api/admin/handovers/${hPending.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ reason: 'Supervisor attempt' }),
+      },
+      env
+    );
+    expect(supTry.status).toBe(403);
+
+    const badReason = await app.request(
+      `/api/admin/handovers/${hPending.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'ab' }),
+      },
+      env
+    );
+    expect(badReason.status).toBe(400);
+
+    const cancelPending = await app.request(
+      `/api/admin/handovers/${hPending.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Cash not sent today' }),
+      },
+      env
+    );
+    expect(cancelPending.status).toBe(200);
+    const cpBody = (await cancelPending.json()) as { handover: { status: string; cancelReason: string | null } };
+    expect(cpBody.handover.status).toBe('cancelled');
+    expect(cpBody.handover.cancelReason).toBe('Cash not sent today');
+
+    // No transaction created; cash count unblocked; supervisor confirm/dispute blocked (409)
+    const txForPending = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM transactions WHERE client_mutation_id = ?')
+      .bind(`handover:${hPending.id}`)
+      .first<{ cnt: number }>();
+    expect(txForPending?.cnt).toBe(0);
+
+    const countStatus = await (
+      await app.request('/api/ledger/cash-counts/status', { headers: { Cookie: supCookie } }, env)
+    ).json() as { hasPendingHandover?: boolean };
+    expect(countStatus.hasPendingHandover).toBe(false);
+
+    const confirmCancelled = await app.request(
+      `/api/ledger/handovers/${hPending.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+    expect(confirmCancelled.status).toBe(409);
+
+    // Repeat cancel does nothing a second time (no extra audit logs)
+    const repeatPending = await app.request(
+      `/api/admin/handovers/${hPending.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Different second reason' }),
+      },
+      env
+    );
+    expect(repeatPending.status).toBe(200);
+    const repeatBody = (await repeatPending.json()) as { idempotent?: boolean; handover: { cancelReason: string } };
+    expect(repeatBody.idempotent).toBe(true);
+    expect(repeatBody.handover.cancelReason).toBe('Cash not sent today');
+
+    const pendingCancelAudits = await db
+      .prepare("SELECT COUNT(*) AS cnt FROM audit_logs WHERE entity_type = 'cash_handover' AND entity_id = ? AND action = 'cancel'")
+      .bind(hPending.id)
+      .first<{ cnt: number }>();
+    expect(pendingCancelAudits?.cnt).toBe(1);
+
+    // 2. Disputed handover cancel
+    const hDisputed = await createHo(150000, 'Dispute cancel test');
+    const dispRes = await app.request(
+      `/api/ledger/handovers/${hDisputed.id}/dispute`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({ reason: 'Wrong amount claimed' }),
+      },
+      env
+    );
+    expect(dispRes.status).toBe(200);
+
+    const cancelDisputed = await app.request(
+      `/api/admin/handovers/${hDisputed.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Re-issuing correct handover' }),
+      },
+      env
+    );
+    expect(cancelDisputed.status).toBe(200);
+
+    // 3. Confirmed handover: atomic cancel with linked transaction
+    const hConf = await createHo(500000, 'Confirmed cancel test');
+    const confRes = await app.request(
+      `/api/ledger/handovers/${hConf.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+    expect(confRes.status).toBe(200);
+    const confBody = (await confRes.json()) as { transaction: { id: string } };
+
+    // Simulate failure mid-batch on transactions update -> handover must remain confirmed
+    await db.exec(`
+      CREATE TRIGGER fail_tx_cancel_atomic
+      BEFORE UPDATE ON transactions
+      WHEN NEW.cancelled_at IS NOT NULL
+      BEGIN
+        SELECT RAISE(ABORT, 'simulated tx cancel fail');
+      END;
+    `);
+    const failConfCancel = await app.request(
+      `/api/admin/handovers/${hConf.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Rollback check' }),
+      },
+      env
+    );
+    expect(failConfCancel.status).toBe(500);
+    const hoStillConf = await db
+      .prepare('SELECT status FROM cash_handovers WHERE id = ?')
+      .bind(hConf.id)
+      .first<{ status: string }>();
+    expect(hoStillConf?.status).toBe('confirmed');
+    await db.exec('DROP TRIGGER fail_tx_cancel_atomic;');
+
+    const cancelConf = await app.request(
+      `/api/admin/handovers/${hConf.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Cheque bounced / void' }),
+      },
+      env
+    );
+    expect(cancelConf.status).toBe(200);
+
+    const txAfterCancel = await db
+      .prepare('SELECT cancelled_at, cancel_reason FROM transactions WHERE id = ?')
+      .bind(confBody.transaction.id)
+      .first<{ cancelled_at: number | null; cancel_reason: string | null }>();
+    expect(txAfterCancel?.cancelled_at).toBeTruthy();
+    expect(txAfterCancel?.cancel_reason).toContain('Cheque bounced / void');
+
+    // Balance and Daily Summary ignore cancelled handover & its cancelled entry
+    const ledgerAfter = await (
+      await app.request('/api/ledger/transactions', { headers: { Cookie: supCookie } }, env)
+    ).json() as { summary: { balancePaise: number }; transactions: Array<{ id: string; cancelledAt: number | null }> };
+    expect(ledgerAfter.summary.balancePaise).toBe(0);
+    expect(ledgerAfter.transactions.some((t) => t.id === confBody.transaction.id && t.cancelledAt)).toBe(true);
+
+    // 4. Reverse direction: cancelling linked transaction from Audit tab marks handover cancelled too
+    const hAudit = await createHo(300000, 'Audit cancel sync');
+    const confAuditRes = await app.request(
+      `/api/ledger/handovers/${hAudit.id}/confirm`,
+      { method: 'POST', headers: { Cookie: supCookie } },
+      env
+    );
+    expect(confAuditRes.status).toBe(200);
+    const confAuditBody = (await confAuditRes.json()) as { transaction: { id: string } };
+
+    const auditCancelTx = await app.request(
+      `/api/ledger/transactions/${confAuditBody.transaction.id}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ reason: 'Cancelled from Owner Audit tab' }),
+      },
+      env
+    );
+    expect(auditCancelTx.status).toBe(200);
+
+    const hAuditRow = await db
+      .prepare('SELECT status, cancel_reason FROM cash_handovers WHERE id = ?')
+      .bind(hAudit.id)
+      .first<{ status: string; cancel_reason: string | null }>();
+    expect(hAuditRow).toEqual({
+      status: 'cancelled',
+      cancel_reason: 'Cancelled from Owner Audit tab',
+    });
+
+    const sumRes = await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: ownerCookie } }, env)
+    ).json() as {
+      supervisors: Array<{ supervisorId: string; expectedCashInHandPaise: number }>;
+      pending: { unconfirmedHandoversCount: number; disputedHandoversCount: number };
+    };
+    expect(sumRes.pending.unconfirmedHandoversCount).toBe(0);
+    expect(sumRes.pending.disputedHandoversCount).toBe(0);
+    expect(sumRes.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id)?.expectedCashInHandPaise).toBe(0);
+
+    const listHo = await (
+      await app.request('/api/ledger/handovers', { headers: { Cookie: supCookie } }, env)
+    ).json() as { handovers: Array<{ id: string; status: string; cancelReason: string | null }> };
+    expect(listHo.handovers.filter((h) => h.status === 'cancelled').length).toBe(4);
+  });
 });
