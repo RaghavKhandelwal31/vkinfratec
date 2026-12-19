@@ -178,6 +178,12 @@ export function OwnerDashboard({
         </div>
       ) : null}
 
+      {view.selfBalanceHidden ? (
+        <div className="p-3 rounded-xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-xs font-bold">
+          {t.selfBalanceExcludedNotice}
+        </div>
+      ) : null}
+
       {/* Top KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div className="bg-[#1E293B] text-white rounded-2xl p-4">
@@ -185,10 +191,10 @@ export function OwnerDashboard({
             {t.balanceLabel}
           </div>
           <div className="text-2xl sm:text-3xl font-extrabold font-mono-num mt-1">
-            {formatINR(view.summary.balancePaise)}
+            {view.balanceHidden ? '—' : formatINR(view.summary.balancePaise)}
           </div>
           <div className="text-xs text-slate-300 mt-1">
-            {view.summary.count} {t.entriesWord}
+            {view.balanceHidden ? t.balanceHiddenNotice : `${view.summary.count} ${t.entriesWord}`}
           </div>
         </div>
 
@@ -198,7 +204,7 @@ export function OwnerDashboard({
             {t.receivedTotal}
           </div>
           <div className="text-2xl font-extrabold font-mono-num text-[#047857] mt-1">
-            {formatINR(view.summary.receivedPaise)}
+            {view.balanceHidden ? '—' : formatINR(view.summary.receivedPaise)}
           </div>
         </div>
 
@@ -208,7 +214,7 @@ export function OwnerDashboard({
             {t.paidTotal}
           </div>
           <div className="text-2xl font-extrabold font-mono-num text-[#B91C1C] mt-1">
-            {formatINR(view.summary.paidPaise)}
+            {view.balanceHidden ? '—' : formatINR(view.summary.paidPaise)}
           </div>
         </div>
       </div>

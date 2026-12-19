@@ -950,21 +950,37 @@ adminRoutes.get('/cash-counts', async (c) => {
   const supNameMap = new Map(supRows.map((s) => [s.id, s.name]));
   const countById = new Map(allCounts.map((cnt) => [cnt.id, cnt]));
 
+  const actorCreatedAt = supRows.find((s) => s.id === actor.id)?.createdAt ?? now;
+  const reviewerMeta =
+    actor.role === 'supervisor'
+      ? await getSupervisorCashCountMeta(db, actor.id, actorCreatedAt, now)
+      : null;
+  const hideSelf = Boolean(reviewerMeta?.balanceHidden);
+
   const supervisors = await Promise.all(
     supRows.map(async (s) => {
       const [exp, meta] = await Promise.all([
         computeExpectedCashBalance(db, s.id),
         getSupervisorCashCountMeta(db, s.id, s.createdAt, now),
       ]);
+      const redactSelf = hideSelf && s.id === actor.id;
       return {
         supervisorId: s.id,
         supervisorName: s.name,
         phone: isOwnerActor ? s.phone : '',
         isActive: s.isActive,
-        expectedCashPaise: salaryVisible ? exp.expectedPaise : exp.siteExpectedPaise,
-        siteExpectedCashPaise: exp.siteExpectedPaise,
-        ...(salaryVisible ? { heldSalaryCashPaise: exp.heldSalaryCashPaise } : {}),
-        lastCount: meta.lastCount,
+        ...(redactSelf ? { balanceHidden: true } : {}),
+        expectedCashPaise: redactSelf
+          ? null
+          : salaryVisible
+            ? exp.expectedPaise
+            : exp.siteExpectedPaise,
+        siteExpectedCashPaise: redactSelf ? null : exp.siteExpectedPaise,
+        ...(salaryVisible && !redactSelf ? { heldSalaryCashPaise: exp.heldSalaryCashPaise } : {}),
+        lastCount:
+          redactSelf && meta.lastCount
+            ? { ...meta.lastCount, expectedPaise: null, differencePaise: null }
+            : meta.lastCount,
         firstCountId: meta.firstCount?.id ?? null,
         hasAcceptedBaseline: meta.hasAcceptedBaseline,
         pendingSurpriseRequest: meta.pendingSurpriseRequest,
@@ -981,8 +997,10 @@ adminRoutes.get('/cash-counts', async (c) => {
     supervisors,
     counts: allCounts.map((cnt) => {
       const sm = supMetaMap.get(cnt.supervisorId);
+      const redactSelf = hideSelf && cnt.supervisorId === actor.id;
       return {
         ...cnt,
+        ...(redactSelf ? { balanceHidden: true, expectedPaise: null, differencePaise: null } : {}),
         supervisorName: supNameMap.get(cnt.supervisorId) ?? cnt.supervisorId,
         canAcceptBaseline: Boolean(
           !cnt.voidedAt && sm && sm.firstCountId === cnt.id && !sm.hasAcceptedBaseline
@@ -991,12 +1009,14 @@ adminRoutes.get('/cash-counts', async (c) => {
     }),
     surpriseRequests: surpriseReqRows.map((r) => {
       const linked = r.cashCountId ? countById.get(r.cashCountId) : undefined;
+      const redactSelf = hideSelf && r.supervisorId === actor.id;
       return {
         ...r,
+        ...(redactSelf ? { balanceHidden: true } : {}),
         supervisorName: supNameMap.get(r.supervisorId) ?? r.supervisorId,
         countedPaise: linked?.countedPaise ?? null,
-        expectedPaise: linked?.expectedPaise ?? null,
-        differencePaise: linked?.differencePaise ?? null,
+        expectedPaise: redactSelf ? null : (linked?.expectedPaise ?? null),
+        differencePaise: redactSelf ? null : (linked?.differencePaise ?? null),
       };
     }),
   });
@@ -1460,6 +1480,13 @@ adminRoutes.get('/daily-summary', async (c) => {
   let overdueCountsCount = 0;
   let pendingSurpriseCountsCount = 0;
 
+  const actorCreatedAt = supRows.find((s) => s.id === actor.id)?.createdAt ?? now;
+  const reviewerMeta =
+    actor.role === 'supervisor'
+      ? await getSupervisorCashCountMeta(db, actor.id, actorCreatedAt, now)
+      : null;
+  const hideSelf = Boolean(reviewerMeta?.balanceHidden);
+
   const [salaryPending, supervisors] = await Promise.all([
     salaryVisible ? getSalaryDailySummaryCounts(db, now) : Promise.resolve(null),
     Promise.all(
@@ -1468,6 +1495,7 @@ adminRoutes.get('/daily-summary', async (c) => {
           computeExpectedCashBalance(db, s.id),
           getSupervisorCashCountMeta(db, s.id, s.createdAt, now),
         ]);
+        const redactSelf = hideSelf && s.id === actor.id;
         const td = totalsMap.get(s.id) ?? {
           cashReceived: 0,
           cashSpent: 0,
@@ -1479,7 +1507,7 @@ adminRoutes.get('/daily-summary', async (c) => {
         if (s.isActive) {
           if (isOverdue) overdueCountsCount += 1;
           if (meta.pendingSurpriseRequest) pendingSurpriseCountsCount += 1;
-          if (meta.lastCount && meta.lastCount.differencePaise !== 0) {
+          if (!redactSelf && meta.lastCount && meta.lastCount.differencePaise !== 0) {
             cashCountDifferencesCount += 1;
           }
         }
@@ -1488,15 +1516,20 @@ adminRoutes.get('/daily-summary', async (c) => {
           supervisorName: s.name,
           phone: isOwnerActor ? s.phone : '',
           isActive: s.isActive,
-          todayCashReceivedPaise: td.cashReceived,
-          todayCashSpentPaise: td.cashSpent,
-          todayTotalReceivedPaise: td.totalReceived,
-          todayTotalSpentPaise: td.totalSpent,
-          expectedCashInHandPaise: salaryVisible ? exp.expectedPaise : exp.siteExpectedPaise,
-          netBalancePaise: td.netBalance,
-          siteExpectedCashInHandPaise: exp.siteExpectedPaise,
-          ...(salaryVisible ? { heldSalaryCashPaise: exp.heldSalaryCashPaise } : {}),
-          lastCountDifferencePaise: meta.lastCount?.differencePaise ?? null,
+          ...(redactSelf ? { balanceHidden: true } : {}),
+          todayCashReceivedPaise: redactSelf ? null : td.cashReceived,
+          todayCashSpentPaise: redactSelf ? null : td.cashSpent,
+          todayTotalReceivedPaise: redactSelf ? null : td.totalReceived,
+          todayTotalSpentPaise: redactSelf ? null : td.totalSpent,
+          expectedCashInHandPaise: redactSelf
+            ? null
+            : salaryVisible
+              ? exp.expectedPaise
+              : exp.siteExpectedPaise,
+          netBalancePaise: redactSelf ? null : td.netBalance,
+          siteExpectedCashInHandPaise: redactSelf ? null : exp.siteExpectedPaise,
+          ...(salaryVisible && !redactSelf ? { heldSalaryCashPaise: exp.heldSalaryCashPaise } : {}),
+          lastCountDifferencePaise: redactSelf ? null : (meta.lastCount?.differencePaise ?? null),
           isOverdue,
           hasPendingSurprise: Boolean(meta.pendingSurpriseRequest),
         };

@@ -281,9 +281,9 @@ export function CashCountPanel({
             {lastResult ? (
               <div className="p-3 rounded-xl bg-emerald-50 border-2 border-emerald-300 text-xs space-y-1 font-bold text-emerald-950">
                 <div>{t.countCounted}: {formatINR(lastResult.countedPaise)}</div>
-                <div>{t.countExpected}: {formatINR(lastResult.expectedPaise)}</div>
-                <div className={lastResult.differencePaise === 0 ? 'text-emerald-800' : 'text-red-800'}>
-                  {t.countDifference}: {formatINR(lastResult.differencePaise, true)}
+                <div>{t.countExpected}: {lastResult.expectedPaise === null ? '—' : formatINR(lastResult.expectedPaise)}</div>
+                <div className={(lastResult.differencePaise ?? 0) === 0 ? 'text-emerald-800' : 'text-red-800'}>
+                  {t.countDifference}: {lastResult.differencePaise === null ? '—' : formatINR(lastResult.differencePaise, true)}
                 </div>
               </div>
             ) : null}
@@ -316,7 +316,7 @@ export function CashCountPanel({
                       </div>
                       <div className="text-slate-600">
                         {t.countCounted}: {formatINR(cnt.countedPaise)} • {t.countExpected}:{' '}
-                        {formatINR(cnt.expectedPaise)}
+                        {cnt.expectedPaise === null ? '—' : formatINR(cnt.expectedPaise)}
                         {cnt.note ? ` • ${cnt.note}` : ''}
                       </div>
                       {cnt.voidReason ? (
@@ -330,12 +330,14 @@ export function CashCountPanel({
                       className={`font-mono-num font-extrabold ${
                         cnt.voidedAt
                           ? 'text-slate-400 line-through'
-                          : cnt.differencePaise === 0
-                            ? 'text-[#047857]'
-                            : 'text-[#B91C1C]'
+                          : cnt.differencePaise === null
+                            ? 'text-slate-500'
+                            : cnt.differencePaise === 0
+                              ? 'text-[#047857]'
+                              : 'text-[#B91C1C]'
                       }`}
                     >
-                      {formatINR(cnt.differencePaise, true)}
+                      {cnt.differencePaise === null ? '—' : formatINR(cnt.differencePaise, true)}
                     </div>
                   </div>
                 ))}
@@ -448,11 +450,17 @@ export function CashCountPanel({
                         ) : null}
                       </div>
                       <div className="text-slate-600">
-                        {t.countExpected}:{' '}
-                        <span className="whitespace-nowrap">{formatINR(s.expectedCashPaise)}</span>
-                        {(s.heldSalaryCashPaise ?? 0) > 0
-                          ? ` (${t.salarySiteExpectedLine}: ${formatINR(s.siteExpectedCashPaise ?? 0)} + ${t.salaryHeldCashLine}: ${formatINR(s.heldSalaryCashPaise ?? 0)})`
-                          : ''}
+                        {s.balanceHidden || s.expectedCashPaise === null ? (
+                          <span className="font-bold text-amber-900">{t.balanceHiddenNotice}</span>
+                        ) : (
+                          <>
+                            {t.countExpected}:{' '}
+                            <span className="whitespace-nowrap">{formatINR(s.expectedCashPaise)}</span>
+                            {(s.heldSalaryCashPaise ?? 0) > 0
+                              ? ` (${t.salarySiteExpectedLine}: ${formatINR(s.siteExpectedCashPaise ?? 0)} + ${t.salaryHeldCashLine}: ${formatINR(s.heldSalaryCashPaise ?? 0)})`
+                              : ''}
+                          </>
+                        )}
                         {s.lastCount
                           ? ` • ${lang === 'hi' ? 'अंतिम' : 'Last'} ${formatINR(s.lastCount.countedPaise)} (${new Date(s.lastCount.createdAt).toLocaleDateString('en-IN')})`
                           : lang === 'hi'
@@ -461,7 +469,7 @@ export function CashCountPanel({
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      {s.lastCount ? (
+                      {s.lastCount && !s.balanceHidden && s.lastCount.differencePaise !== null ? (
                         <span
                           className={`font-mono-num font-extrabold whitespace-nowrap ${
                             s.lastCount.differencePaise === 0 ? 'text-[#047857]' : 'text-[#B91C1C]'
@@ -569,17 +577,19 @@ export function CashCountPanel({
                     </div>
                     <div className={`text-slate-600 ${cnt.voidedAt ? 'line-through text-slate-400' : ''}`}>
                       {t.countCounted}: {formatINR(cnt.countedPaise)} • {t.countExpected}:{' '}
-                      {formatINR(cnt.expectedPaise)} • {t.countDifference}:{' '}
+                      {cnt.expectedPaise === null ? '—' : formatINR(cnt.expectedPaise)} • {t.countDifference}:{' '}
                       <span
                         className={
                           cnt.voidedAt
                             ? 'font-bold text-slate-400'
-                            : cnt.differencePaise === 0
-                              ? 'font-bold text-[#047857]'
-                              : 'font-bold text-[#B91C1C]'
+                            : cnt.differencePaise === null
+                              ? 'font-bold text-slate-500'
+                              : cnt.differencePaise === 0
+                                ? 'font-bold text-[#047857]'
+                                : 'font-bold text-[#B91C1C]'
                         }
                       >
-                        {formatINR(cnt.differencePaise, true)}
+                        {cnt.differencePaise === null ? '—' : formatINR(cnt.differencePaise, true)}
                       </span>
                       {cnt.note ? ` • ${cnt.note}` : ''}
                     </div>
@@ -688,7 +698,7 @@ export function CashCountPanel({
                 <p className="text-sm font-bold text-slate-700">
                   {voidTarget.supervisorName} •{' '}
                   <span className="whitespace-nowrap">{formatINR(voidTarget.countedPaise)}</span> ({t.countDifference}:{' '}
-                  <span className="whitespace-nowrap">{formatINR(voidTarget.differencePaise, true)}</span>)
+                  <span className="whitespace-nowrap">{voidTarget.differencePaise === null ? '—' : formatINR(voidTarget.differencePaise, true)}</span>)
                 </p>
                 {voidTarget.isBaselineAccepted ? (
                   <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg p-2.5">

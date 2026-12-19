@@ -5678,4 +5678,257 @@ describe('API integration', () => {
     // Operational reviewer access remains active when only salary switch is turned off
     expect((await app.request('/api/admin/daily-summary', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(200);
   });
+
+  it('hides reviewer own expected cash, difference, held salary cash, and net balance while weekly or surprise count is pending, keeping others visible', async () => {
+    await seedTestFixtures(db);
+    const now = Date.now();
+    const today = new Date(now + 5.5 * 3600_000).toISOString().slice(0, 10);
+    const otherCreds = await hashPin('2222');
+    await db
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, is_active, created_at)
+         VALUES ('usr_other_sup', 'Other Sup', '9876543213', ?, ?, 'supervisor', 1, ?)`
+      )
+      .bind(otherCreds.hash, otherCreds.salt, now)
+      .run();
+    await db
+      .prepare('INSERT INTO supervisor_sites (supervisor_id, site_id) VALUES (?, ?)')
+      .bind('usr_other_sup', TEST_SITE.id)
+      .run();
+
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const reviewerCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const otherCookie = await loginCookie('9876543213', '2222');
+
+    // Grant reviewer + salary review so we also verify heldSalaryCashPaise is hidden while blind
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ canReviewOthers: true, canReviewSalary: true }),
+      },
+      env
+    );
+
+    // Record cash entries for both reviewer (TEST_SUPERVISOR) and other supervisor
+    await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: reviewerCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 250000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Reviewer petrol',
+        }),
+      },
+      env
+    );
+    await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: otherCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 120000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_diesel',
+          details: 'Other diesel',
+        }),
+      },
+      env
+    );
+
+    // Give reviewer a confirmed held salary cash job (500000)
+    const pRes = await app.request(
+      '/api/salary/payees',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Mason A', note: '' }),
+      },
+      env
+    );
+    const pId = ((await pRes.json()) as { payee: { id: string } }).payee.id;
+    const sRes = await app.request(
+      '/api/salary/payments',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId: pId,
+          month: today.slice(0, 7),
+          kind: 'salary',
+          method: 'cash_courier',
+          courierSupervisorId: TEST_SUPERVISOR.id,
+          amountPaise: 500000,
+          paymentDate: today,
+          note: 'Salary hold',
+        }),
+      },
+      env
+    );
+    const sId = ((await sRes.json()) as { payment: { id: string } }).payment.id;
+    await app.request(
+      `/api/salary/payments/${sId}/courier-confirm`,
+      { method: 'POST', headers: { Cookie: reviewerCookie } },
+      env
+    );
+
+    // Submit an initial count with a difference so lastCountDifferencePaise is non-zero
+    expect(
+      (
+        await app.request(
+          '/api/ledger/cash-counts',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: reviewerCookie },
+            body: JSON.stringify({ countedPaise: 200000, note: 'Initial' }),
+          },
+          env
+        )
+      ).status
+    ).toBe(201);
+
+    // Now request a surprise cash count on the reviewer -> balanceHidden MUST be true!
+    expect(
+      (
+        await app.request(
+          '/api/admin/cash-counts/request',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+            body: JSON.stringify({ supervisorId: TEST_SUPERVISOR.id, note: 'Check now' }),
+          },
+          env
+        )
+      ).status
+    ).toBe(201);
+
+    // 1. Daily Summary: reviewer row hidden, other row visible, diff counter excludes reviewer
+    const sumBlind = (await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: reviewerCookie } }, env)
+    ).json()) as {
+      supervisors: Array<{
+        supervisorId: string;
+        balanceHidden?: boolean;
+        expectedCashInHandPaise: number | null;
+        siteExpectedCashInHandPaise: number | null;
+        heldSalaryCashPaise?: number | null;
+        netBalancePaise: number | null;
+        lastCountDifferencePaise: number | null;
+      }>;
+      pending: { cashCountDifferencesCount: number };
+    };
+    const selfSum = sumBlind.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id)!;
+    const otherSum = sumBlind.supervisors.find((s) => s.supervisorId === 'usr_other_sup')!;
+    expect(selfSum.balanceHidden).toBe(true);
+    expect(selfSum.expectedCashInHandPaise).toBeNull();
+    expect(selfSum.siteExpectedCashInHandPaise).toBeNull();
+    expect(selfSum.heldSalaryCashPaise ?? null).toBeNull();
+    expect(selfSum.netBalancePaise).toBeNull();
+    expect(selfSum.lastCountDifferencePaise).toBeNull();
+    expect(sumBlind.pending.cashCountDifferencesCount).toBe(0);
+    expect(otherSum.expectedCashInHandPaise).toBe(-120000);
+    expect(otherSum.netBalancePaise).toBe(-120000);
+
+    // 2. Cash Counts: reviewer row & historical counts redacted, other visible
+    const cntBlind = (await (
+      await app.request('/api/admin/cash-counts', { headers: { Cookie: reviewerCookie } }, env)
+    ).json()) as {
+      supervisors: Array<{
+        supervisorId: string;
+        balanceHidden?: boolean;
+        expectedCashPaise: number | null;
+        heldSalaryCashPaise?: number | null;
+        lastCount: { expectedPaise: number | null; differencePaise: number | null } | null;
+      }>;
+      counts: Array<{ supervisorId: string; expectedPaise: number | null; differencePaise: number | null }>;
+    };
+    const selfCnt = cntBlind.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id)!;
+    const otherCnt = cntBlind.supervisors.find((s) => s.supervisorId === 'usr_other_sup')!;
+    expect(selfCnt.balanceHidden).toBe(true);
+    expect(selfCnt.expectedCashPaise).toBeNull();
+    expect(selfCnt.heldSalaryCashPaise ?? null).toBeNull();
+    expect(selfCnt.lastCount?.expectedPaise).toBeNull();
+    expect(selfCnt.lastCount?.differencePaise).toBeNull();
+    expect(cntBlind.counts.filter((c) => c.supervisorId === TEST_SUPERVISOR.id).every((c) => c.expectedPaise === null && c.differencePaise === null)).toBe(true);
+    expect(otherCnt.expectedCashPaise).toBe(-120000);
+
+    // 3. Ledger ?scope=all: reviewer excluded from summary/bySupervisor so balance cannot be deduced by subtraction
+    const ledgerAll = (await (
+      await app.request('/api/ledger/transactions?scope=all', { headers: { Cookie: reviewerCookie } }, env)
+    ).json()) as {
+      selfBalanceHidden?: boolean;
+      summary: { paidPaise: number; balancePaise: number };
+      bySupervisor: Array<{ supervisorId: string }>;
+    };
+    expect(ledgerAll.selfBalanceHidden).toBe(true);
+    expect(ledgerAll.summary.paidPaise).toBe(120000);
+    expect(ledgerAll.summary.balancePaise).toBe(-120000);
+    expect(ledgerAll.bySupervisor.some((s) => s.supervisorId === TEST_SUPERVISOR.id)).toBe(false);
+    expect(ledgerAll.bySupervisor.some((s) => s.supervisorId === 'usr_other_sup')).toBe(true);
+
+    // Filtering explicitly to self while blind returns balanceHidden: true & zeroed summary
+    const ledgerSelf = (await (
+      await app.request(
+        `/api/ledger/transactions?scope=all&supervisorId=${TEST_SUPERVISOR.id}`,
+        { headers: { Cookie: reviewerCookie } },
+        env
+      )
+    ).json()) as {
+      balanceHidden: boolean;
+      summary: { paidPaise: number; balancePaise: number };
+    };
+    expect(ledgerSelf.balanceHidden).toBe(true);
+    expect(ledgerSelf.summary.paidPaise).toBe(0);
+    expect(ledgerSelf.summary.balancePaise).toBe(0);
+
+    // 4. Own cash-counts/status redacts recentCounts expected/difference while blind
+    const statusBlind = (await (
+      await app.request('/api/ledger/cash-counts/status', { headers: { Cookie: reviewerCookie } }, env)
+    ).json()) as {
+      balanceHidden: boolean;
+      recentCounts: Array<{ expectedPaise: number | null; differencePaise: number | null }>;
+    };
+    expect(statusBlind.balanceHidden).toBe(true);
+    expect(statusBlind.recentCounts.every((c) => c.expectedPaise === null && c.differencePaise === null)).toBe(true);
+
+    // 5. Submit surprise count -> reviewer's own row shows normally again!
+    expect(
+      (
+        await app.request(
+          '/api/ledger/cash-counts',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: reviewerCookie },
+            body: JSON.stringify({ countedPaise: 250000, note: 'Submitted surprise' }),
+          },
+          env
+        )
+      ).status
+    ).toBe(201);
+
+    const sumAfter = (await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: reviewerCookie } }, env)
+    ).json()) as typeof sumBlind;
+    const selfAfter = sumAfter.supervisors.find((s) => s.supervisorId === TEST_SUPERVISOR.id)!;
+    expect(selfAfter.balanceHidden ?? false).toBe(false);
+    expect(selfAfter.expectedCashInHandPaise).toBe(250000);
+    expect(selfAfter.heldSalaryCashPaise).toBe(500000);
+    expect(selfAfter.netBalancePaise).toBe(-250000);
+    expect(selfAfter.lastCountDifferencePaise).toBe(0);
+  });
 });

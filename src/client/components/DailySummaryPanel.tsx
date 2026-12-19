@@ -220,11 +220,34 @@ export function DailySummaryPanel({
         ) : (
           <div className="divide-y divide-slate-100">
             {summary.supervisors.map((s) => {
-              const netPaise = s.netBalancePaise ?? s.expectedCashInHandPaise;
-              const todayIn = s.todayTotalReceivedPaise ?? s.todayCashReceivedPaise;
-              const todayOut = s.todayTotalSpentPaise ?? s.todayCashSpentPaise;
+              if (s.balanceHidden) {
+                return (
+                  <div
+                    key={s.supervisorId}
+                    className="w-full text-left py-3 px-2 space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                        <span>{s.supervisorName}</span>
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold">
+                          {s.hasPendingSurprise ? t.surpriseRequestedBadge : t.countOverdueBadge}
+                        </span>
+                      </div>
+                      <div className="text-xs font-bold text-amber-900">
+                        {t.balanceHiddenNotice}
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+              const expectedPaise = s.expectedCashInHandPaise ?? 0;
+              const netPaise = s.netBalancePaise ?? expectedPaise;
+              const todayCashIn = s.todayCashReceivedPaise ?? 0;
+              const todayCashOut = s.todayCashSpentPaise ?? 0;
+              const todayIn = s.todayTotalReceivedPaise ?? todayCashIn;
+              const todayOut = s.todayTotalSpentPaise ?? todayCashOut;
               const showCashNote =
-                s.expectedCashInHandPaise !== netPaise || (s.heldSalaryCashPaise ?? 0) > 0;
+                expectedPaise !== netPaise || (s.heldSalaryCashPaise ?? 0) > 0;
               return (
                 <button
                   key={s.supervisorId}
@@ -264,12 +287,12 @@ export function DailySummaryPanel({
                       {showCashNote ? (
                         <div className="text-[11px] font-semibold text-slate-600 font-mono-num flex flex-wrap sm:justify-end gap-x-1.5 mt-0.5">
                           <span className="whitespace-nowrap">
-                            {t.expectedCashInHand}: {formatINR(s.expectedCashInHandPaise)}
+                            {t.expectedCashInHand}: {formatINR(expectedPaise)}
                           </span>
                           {(s.heldSalaryCashPaise ?? 0) > 0 ? (
                             <span className="text-amber-800 font-bold whitespace-nowrap">
                               ({t.salarySiteExpectedLine}:{' '}
-                              {formatINR(s.siteExpectedCashInHandPaise ?? s.expectedCashInHandPaise)} +{' '}
+                              {formatINR(s.siteExpectedCashInHandPaise ?? expectedPaise)} +{' '}
                               {t.salaryHeldCashLine}: {formatINR(s.heldSalaryCashPaise ?? 0)})
                             </span>
                           ) : null}
@@ -284,9 +307,9 @@ export function DailySummaryPanel({
                         <span className="font-mono-num font-extrabold whitespace-nowrap">
                           +{formatINR(todayIn)}
                         </span>
-                        {todayIn !== s.todayCashReceivedPaise ? (
+                        {todayIn !== todayCashIn ? (
                           <span className="text-[10px] text-emerald-800/80 font-mono-num whitespace-nowrap">
-                            ({t.cash}: +{formatINR(s.todayCashReceivedPaise)})
+                            ({t.cash}: +{formatINR(todayCashIn)})
                           </span>
                         ) : null}
                       </div>
@@ -297,9 +320,9 @@ export function DailySummaryPanel({
                         <span className="font-mono-num font-extrabold whitespace-nowrap">
                           -{formatINR(todayOut)}
                         </span>
-                        {todayOut !== s.todayCashSpentPaise ? (
+                        {todayOut !== todayCashOut ? (
                           <span className="text-[10px] text-red-800/80 font-mono-num whitespace-nowrap">
-                            ({t.cash}: -{formatINR(s.todayCashSpentPaise)})
+                            ({t.cash}: -{formatINR(todayCashOut)})
                           </span>
                         ) : null}
                       </div>

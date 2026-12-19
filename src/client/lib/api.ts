@@ -160,8 +160,9 @@ export interface CashCountItem {
   supervisorId: string;
   supervisorName?: string;
   countedPaise: number;
-  expectedPaise: number;
-  differencePaise: number;
+  expectedPaise: number | null;
+  differencePaise: number | null;
+  balanceHidden?: boolean;
   note: string;
   countKind: 'weekly' | 'surprise';
   isBaselineAccepted: boolean;
@@ -177,6 +178,7 @@ export interface SurpriseCountRequestItem {
   id: string;
   supervisorId: string;
   supervisorName?: string;
+  balanceHidden?: boolean;
   note: string;
   status: 'pending' | 'submitted';
   cashCountId: string | null;
@@ -210,9 +212,10 @@ export interface AdminCashCountsResponse {
     supervisorName: string;
     phone: string;
     isActive: boolean;
-    expectedCashPaise: number;
-    siteExpectedCashPaise?: number;
-    heldSalaryCashPaise?: number;
+    balanceHidden?: boolean;
+    expectedCashPaise: number | null;
+    siteExpectedCashPaise?: number | null;
+    heldSalaryCashPaise?: number | null;
     lastCount: CashCountItem | null;
     firstCountId: string | null;
     hasAcceptedBaseline: boolean;
@@ -232,14 +235,15 @@ export interface DailySummaryResponse {
     supervisorName: string;
     phone: string;
     isActive: boolean;
-    todayCashReceivedPaise: number;
-    todayCashSpentPaise: number;
-    todayTotalReceivedPaise?: number;
-    todayTotalSpentPaise?: number;
-    expectedCashInHandPaise: number;
-    netBalancePaise?: number;
-    siteExpectedCashInHandPaise?: number;
-    heldSalaryCashPaise?: number;
+    balanceHidden?: boolean;
+    todayCashReceivedPaise: number | null;
+    todayCashSpentPaise: number | null;
+    todayTotalReceivedPaise?: number | null;
+    todayTotalSpentPaise?: number | null;
+    expectedCashInHandPaise: number | null;
+    netBalancePaise?: number | null;
+    siteExpectedCashInHandPaise?: number | null;
+    heldSalaryCashPaise?: number | null;
     lastCountDifferencePaise: number | null;
     isOverdue: boolean;
     hasPendingSurprise: boolean;
@@ -381,6 +385,7 @@ export interface PayeeMySalaryResponse {
 export interface TransactionsResponse {
   transactions: TransactionItem[];
   balanceHidden?: boolean;
+  selfBalanceHidden?: boolean;
   summary: {
     receivedPaise: number;
     paidPaise: number;

@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, desc, eq, or } from 'drizzle-orm';
+import { and, asc, desc, eq, ne, or } from 'drizzle-orm';
 import type { AppEnv, AppDatabase } from '../../types';
 import {
   cashCountRequests,
@@ -119,27 +119,39 @@ ledgerRoutes.get('/transactions', async (c) => {
   });
   const limit = Math.min(Math.max(Number(query.limit ?? 200) || 200, 1), 500);
 
+  let selfBalanceHidden = false;
+  if (user.role === 'supervisor') {
+    const uRow = (
+      await db.select({ createdAt: users.createdAt }).from(users).where(eq(users.id, user.id)).limit(1)
+    )[0];
+    const countMeta = await getSupervisorCashCountMeta(db, user.id, uRow?.createdAt ?? Date.now());
+    selfBalanceHidden = countMeta.balanceHidden;
+  }
+
+  const balanceHidden =
+    selfBalanceHidden && (!useAllScope || query.supervisorId === user.id);
+
+  // While a reviewer's own count is pending, exclude their own rows from aggregate totals
+  // so they cannot deduce their own balance by subtracting other supervisors.
+  const totalsWhere =
+    useAllScope && selfBalanceHidden
+      ? whereClause
+        ? and(whereClause, ne(transactions.supervisorId, user.id))
+        : ne(transactions.supervisorId, user.id)
+      : whereClause;
+
   const [rows, summary, totalRows, bySupervisor, bySite] = await Promise.all([
     queryFilteredTransactions(db, whereClause, limit),
-    queryLedgerSummary(db, whereClause),
+    queryLedgerSummary(db, totalsWhere),
     queryLedgerRowCount(db, whereClause),
-    queryLedgerBySupervisor(db, whereClause),
-    queryLedgerBySite(db, whereClause),
+    queryLedgerBySupervisor(db, totalsWhere),
+    queryLedgerBySite(db, totalsWhere),
   ]);
 
   const reviewMap = await fetchReviewHistoryMap(
     db,
     rows.map((r) => r.id)
   );
-
-  let balanceHidden = false;
-  if (user.role === 'supervisor' && !useAllScope) {
-    const uRow = (
-      await db.select({ createdAt: users.createdAt }).from(users).where(eq(users.id, user.id)).limit(1)
-    )[0];
-    const countMeta = await getSupervisorCashCountMeta(db, user.id, uRow?.createdAt ?? Date.now());
-    balanceHidden = countMeta.balanceHidden;
-  }
 
   const now = Date.now();
   const enriched = rows.map((tx) => ({
@@ -191,6 +203,7 @@ ledgerRoutes.get('/transactions', async (c) => {
   return c.json({
     transactions: enriched,
     balanceHidden,
+    ...(selfBalanceHidden ? { selfBalanceHidden: true } : {}),
     summary: safeSummary,
     totalCount: summary.count,
     limit,
@@ -1074,8 +1087,16 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
     computeExpectedCashBalance(db, user.id),
   ]);
 
+  const safeLastCount =
+    meta.balanceHidden && meta.lastCount
+      ? { ...meta.lastCount, expectedPaise: null, differencePaise: null }
+      : meta.lastCount;
+  const safeRecentCounts = meta.balanceHidden
+    ? meta.recentCounts.map((cnt) => ({ ...cnt, expectedPaise: null, differencePaise: null }))
+    : meta.recentCounts;
+
   return c.json({
-    lastCount: meta.lastCount,
+    lastCount: safeLastCount,
     firstCountId: meta.firstCount?.id ?? null,
     hasAcceptedBaseline: meta.hasAcceptedBaseline,
     pendingSurpriseRequest: meta.pendingSurpriseRequest,
@@ -1087,7 +1108,7 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
     voidedWeeklyRecount: meta.voidedWeeklyRecount,
     balanceHidden: meta.balanceHidden,
     daysSinceLast: meta.daysSinceLast,
-    recentCounts: meta.recentCounts,
+    recentCounts: safeRecentCounts,
   });
 });
 
