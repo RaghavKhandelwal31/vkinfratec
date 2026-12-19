@@ -905,6 +905,7 @@ export function App() {
           <ReviewOthersPanel
             lang={lang}
             t={t}
+            canReviewSalary={Boolean(bootstrap.user.canReviewSalary)}
             categories={bootstrap.categories}
             heads={bootstrap.heads}
             onPreviewUrl={(url) => setPreviewReceiptUrl(url)}

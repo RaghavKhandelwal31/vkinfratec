@@ -252,6 +252,29 @@ export function OwnerAdmin({
     }
   };
 
+  const handleToggleReviewerSalary = async (userId: string, currentValue: boolean, name: string) => {
+    setActionError('');
+    try {
+      await apiJson(`/api/admin/users/${userId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ canReviewSalary: !currentValue }),
+      });
+      flash(
+        !currentValue
+          ? lang === 'hi'
+            ? `${name} को वेतन देखने का अधिकार दिया गया`
+            : `Enabled Salary View for ${name}`
+          : lang === 'hi'
+            ? `${name} से वेतन देखने का अधिकार हटाया गया`
+            : `Disabled Salary View for ${name}`
+      );
+      await onReload();
+      onMasterDataChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Update failed');
+    }
+  };
+
   const handleDeleteUser = async (userId: string, name: string) => {
     if (!window.confirm(`Delete supervisor "${name}"?`)) return;
     setActionError('');
@@ -580,6 +603,11 @@ export function OwnerAdmin({
                             {t.reviewerBadge}
                           </span>
                         ) : null}
+                        {u.role === 'supervisor' && u.canReviewOthers && u.canReviewSalary ? (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-bold">
+                            {t.reviewerSalaryBadge}
+                          </span>
+                        ) : null}
                         {!u.isActive ? (
                           <span className="text-[11px] px-2 py-0.5 rounded-full bg-red-100 text-red-800 font-bold">
                             {t.inactive}
@@ -638,6 +666,21 @@ export function OwnerAdmin({
                           }`}
                         >
                           {u.canReviewOthers ? t.reviewerToggleOn : t.reviewerToggleOff}
+                        </button>
+                      ) : null}
+                      {u.role === 'supervisor' && u.canReviewOthers ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleToggleReviewerSalary(u.id, Boolean(u.canReviewSalary), u.name)
+                          }
+                          className={`min-h-11 px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                            u.canReviewSalary
+                              ? 'bg-emerald-100 hover:bg-emerald-200 border-emerald-300 text-emerald-950'
+                              : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
+                          }`}
+                        >
+                          {u.canReviewSalary ? t.reviewerSalaryToggleOn : t.reviewerSalaryToggleOff}
                         </button>
                       ) : null}
                       {u.role === 'supervisor' ? (

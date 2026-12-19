@@ -8,7 +8,7 @@ import {
   CreateSalaryPaymentSchema,
   UpdateSalaryPayeeSchema,
 } from '../../../shared/schemas';
-import { canViewAll, requireAuth, requireOwner, requireOwnerOrReviewer } from '../../middleware/auth';
+import { canViewSalary, requireAuth, requireOwner, requireOwnerOrSalaryReviewer } from '../../middleware/auth';
 import { prepareAuditOnce, recordAudit } from '../../lib/audit';
 import { csvCell } from '../../lib/csv';
 import { computeSalarySummaries } from './helpers';
@@ -26,7 +26,7 @@ salaryRoutes.use('*', requireAuth);
 
 // --- Payee Management (Owner only) ---
 
-salaryRoutes.get('/payees', requireOwnerOrReviewer, async (c) => {
+salaryRoutes.get('/payees', requireOwnerOrSalaryReviewer, async (c) => {
   const db = c.get('db');
   const [payees, allUsers, allPayments] = await Promise.all([
     db.select().from(salaryPayees).orderBy(asc(salaryPayees.name)),
@@ -188,7 +188,7 @@ salaryRoutes.patch('/payees/:id', requireOwner, async (c) => {
 
 // --- Owner Register, Payment Creation, Cancellation, Mismatch Ack, CSV Export ---
 
-salaryRoutes.get('/payments', requireOwnerOrReviewer, async (c) => {
+salaryRoutes.get('/payments', requireOwnerOrSalaryReviewer, async (c) => {
   const db = c.get('db');
   const monthFilter = c.req.query('month')?.trim() || '';
   const payeeFilter = c.req.query('payeeId')?.trim() || '';
@@ -881,7 +881,7 @@ salaryRoutes.get('/payments/:id/proof', async (c) => {
 
   const payee = (await db.select().from(salaryPayees).where(eq(salaryPayees.id, existing.payeeId)).limit(1))[0];
   const isLinkedPayee = Boolean(payee?.linkedUserId && payee.linkedUserId === user.id);
-  if (!canViewAll(user) && !isLinkedPayee) {
+  if (!canViewSalary(user) && !isLinkedPayee) {
     return c.json({ error: 'Forbidden' }, 403);
   }
 
@@ -906,7 +906,7 @@ salaryRoutes.get('/payments/:id/deposit-slip', async (c) => {
   const payee = (await db.select().from(salaryPayees).where(eq(salaryPayees.id, existing.payeeId)).limit(1))[0];
   const isLinkedPayee = Boolean(payee?.linkedUserId && payee.linkedUserId === user.id);
   const isCourier = existing.courierSupervisorId === user.id;
-  if (!canViewAll(user) && !isLinkedPayee && !isCourier) {
+  if (!canViewSalary(user) && !isLinkedPayee && !isCourier) {
     return c.json({ error: 'Forbidden' }, 403);
   }
 

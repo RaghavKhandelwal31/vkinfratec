@@ -5320,6 +5320,24 @@ describe('API integration', () => {
     expect(allHnd.handovers.map((h) => h.id)).toContain(hndId);
 
     expect((await app.request(`/api/ledger/transactions/${otherTxnId}/receipt`, { headers: { Cookie: reviewerCookie } }, env)).status).toBe(200);
+    // Salary switch defaults to OFF for reviewers
+    expect((await app.request('/api/salary/payees', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+    expect((await app.request('/api/salary/payments', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+
+    // Owner enables canReviewSalary on TEST_SUPERVISOR; takes effect immediately
+    expect(
+      (
+        await app.request(
+          `/api/admin/users/${TEST_SUPERVISOR.id}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+            body: JSON.stringify({ canReviewSalary: true }),
+          },
+          env
+        )
+      ).status
+    ).toBe(200);
     expect((await app.request('/api/salary/payees', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(200);
     expect((await app.request('/api/salary/payments', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(200);
 
@@ -5391,5 +5409,273 @@ describe('API integration', () => {
     );
     expect((await app.request('/api/admin/daily-summary', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
     expect((await app.request('/api/salary/payments', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+  });
+
+  it('applies migration 0013 on a populated 0012 database keeping existing reviewers with salary off', async () => {
+    const legacyDb = createMemoryD1();
+    const migrations = [
+      '0000_broad_wong.sql',
+      '0001_standard_heads.sql',
+      '0002_session_and_lockout.sql',
+      '0003_locked_entries.sql',
+      '0004_correction_requests.sql',
+      '0005_handovers_and_client_money.sql',
+      '0006_cash_counts.sql',
+      '0007_large_expense_flags.sql',
+      '0008_daily_reviews.sql',
+      '0009_surprise_cash_counts.sql',
+      '0010_handover_cancel_and_void_counts.sql',
+      '0011_salary_module.sql',
+      '0012_supervisor_viewer.sql',
+    ];
+    for (const file of migrations) {
+      await legacyDb.exec(readFileSync(resolve(process.cwd(), 'drizzle', file), 'utf8'));
+    }
+    const creds = await hashPin('4321');
+    await legacyDb
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, can_review_others, is_active, created_at)
+         VALUES ('u_rev_old', 'Existing Reviewer', '9111111112', ?, ?, 'supervisor', 1, 1, ?)`
+      )
+      .bind(creds.hash, creds.salt, Date.now())
+      .run();
+
+    await legacyDb.exec(
+      readFileSync(resolve(process.cwd(), 'drizzle', '0013_reviewer_salary.sql'), 'utf8')
+    );
+
+    const row = await legacyDb
+      .prepare('SELECT id, can_review_others, can_review_salary FROM users WHERE id = ?')
+      .bind('u_rev_old')
+      .first<{ id: string; can_review_others: number; can_review_salary: number }>();
+    expect(row).toEqual({ id: 'u_rev_old', can_review_others: 1, can_review_salary: 0 });
+  });
+
+  it('gates all reviewer salary data, proofs, deposit slips, held salary cash, and summary counts behind canReviewSalary with instant same-session revocation', async () => {
+    await seedTestFixtures(db);
+    const now = Date.now();
+    const today = new Date(now + 5.5 * 3600_000).toISOString().slice(0, 10);
+    const otherCreds = await hashPin('2222');
+    await db
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, is_active, created_at)
+         VALUES ('usr_courier_1', 'Courier Sup', '9876543212', ?, ?, 'supervisor', 1, ?)`
+      )
+      .bind(otherCreds.hash, otherCreds.salt, now)
+      .run();
+
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const reviewerCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const courierCookie = await loginCookie('9876543212', '2222');
+
+    // Grant reviewer ONLY canReviewOthers (salary remains off)
+    expect(
+      (
+        await app.request(
+          `/api/admin/users/${TEST_SUPERVISOR.id}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+            body: JSON.stringify({ canReviewOthers: true }),
+          },
+          env
+        )
+      ).status
+    ).toBe(200);
+
+    // Owner cannot have canReviewSalary toggled
+    expect(
+      (
+        await app.request(
+          `/api/admin/users/${TEST_OWNER.id}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+            body: JSON.stringify({ canReviewSalary: true }),
+          },
+          env
+        )
+      ).status
+    ).toBe(400);
+
+    // Create payee, cash courier salary payment, proof photo, confirm receipt, and deposit slip
+    const payeeRes = await app.request(
+      '/api/salary/payees',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Ramesh Carpenter', note: '' }),
+      },
+      env
+    );
+    const payeeId = ((await payeeRes.json()) as { payee: { id: string } }).payee.id;
+
+    const sal1Res = await app.request(
+      '/api/salary/payments',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId,
+          month: today.slice(0, 7),
+          kind: 'salary',
+          method: 'cash_courier',
+          courierSupervisorId: 'usr_courier_1',
+          amountPaise: 800000,
+          paymentDate: today,
+          note: 'Held cash',
+        }),
+      },
+      env
+    );
+    const sal1Id = ((await sal1Res.json()) as { payment: { id: string } }).payment.id;
+
+    // Upload proof photo
+    expect(
+      (
+        await app.request(
+          `/api/salary/payments/${sal1Id}/proof`,
+          {
+            method: 'PUT',
+            headers: { Cookie: ownerCookie, 'Content-Type': 'image/jpeg' },
+            body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+          },
+          env
+        )
+      ).status
+    ).toBe(200);
+
+    // Confirm courier receipt so heldSalaryCashPaise = 800000
+    expect(
+      (
+        await app.request(
+          `/api/salary/payments/${sal1Id}/courier-confirm`,
+          { method: 'POST', headers: { Cookie: courierCookie } },
+          env
+        )
+      ).status
+    ).toBe(200);
+
+    // Create a second salary payment and deposit it to test deposit-slip gating
+    const sal2Res = await app.request(
+      '/api/salary/payments',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId,
+          month: today.slice(0, 7),
+          kind: 'advance',
+          method: 'cash_courier',
+          courierSupervisorId: 'usr_courier_1',
+          amountPaise: 300000,
+          paymentDate: today,
+          note: 'Deposited advance',
+        }),
+      },
+      env
+    );
+    const sal2Id = ((await sal2Res.json()) as { payment: { id: string } }).payment.id;
+    await app.request(
+      `/api/salary/payments/${sal2Id}/courier-confirm`,
+      { method: 'POST', headers: { Cookie: courierCookie } },
+      env
+    );
+    const fd = new FormData();
+    fd.append('depositedAmountPaise', '300000');
+    fd.append('file', new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], { type: 'image/jpeg' }), 'slip.jpg');
+    expect(
+      (
+        await app.request(
+          `/api/salary/payments/${sal2Id}/courier-deposit`,
+          { method: 'POST', headers: { Cookie: courierCookie }, body: fd },
+          env
+        )
+      ).status
+    ).toBe(200);
+
+    // While canReviewSalary is OFF: reviewer sees NO salary endpoints, proofs, slips, summary counts, or held salary cash
+    expect((await app.request('/api/salary/payees', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+    expect((await app.request('/api/salary/payments', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+    expect((await app.request(`/api/salary/payments/${sal1Id}/proof`, { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+    expect((await app.request(`/api/salary/payments/${sal2Id}/deposit-slip`, { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+
+    const sumOff = (await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: reviewerCookie } }, env)
+    ).json()) as {
+      salaryVisible?: boolean;
+      supervisors: Array<{ supervisorId: string; expectedCashInHandPaise: number; heldSalaryCashPaise?: number }>;
+      pending: Record<string, unknown>;
+    };
+    expect(sumOff.salaryVisible).toBe(false);
+    expect('salaryAwaitingCourierCount' in sumOff.pending).toBe(false);
+    expect('salaryOverdueDepositCount' in sumOff.pending).toBe(false);
+    expect('salaryMismatchCount' in sumOff.pending).toBe(false);
+    expect('salaryAwaitingPayeeCount' in sumOff.pending).toBe(false);
+    const courierOffSum = sumOff.supervisors.find((s) => s.supervisorId === 'usr_courier_1')!;
+    expect('heldSalaryCashPaise' in courierOffSum).toBe(false);
+    expect(courierOffSum.expectedCashInHandPaise).toBe(0);
+
+    const cntOff = (await (
+      await app.request('/api/admin/cash-counts', { headers: { Cookie: reviewerCookie } }, env)
+    ).json()) as {
+      salaryVisible?: boolean;
+      supervisors: Array<{ supervisorId: string; expectedCashPaise: number; heldSalaryCashPaise?: number }>;
+    };
+    expect(cntOff.salaryVisible).toBe(false);
+    const courierOffCnt = cntOff.supervisors.find((s) => s.supervisorId === 'usr_courier_1')!;
+    expect('heldSalaryCashPaise' in courierOffCnt).toBe(false);
+    expect(courierOffCnt.expectedCashPaise).toBe(0);
+
+    // Enabling canReviewSalary takes effect immediately on the same session cookie
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ canReviewSalary: true }),
+      },
+      env
+    );
+    const bootOn = (await (
+      await app.request('/api/ledger/bootstrap', { headers: { Cookie: reviewerCookie } }, env)
+    ).json()) as { user: { canReviewSalary?: boolean } };
+    expect(bootOn.user.canReviewSalary).toBe(true);
+
+    expect((await app.request('/api/salary/payees', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(200);
+    expect((await app.request('/api/salary/payments', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(200);
+    expect((await app.request(`/api/salary/payments/${sal1Id}/proof`, { headers: { Cookie: reviewerCookie } }, env)).status).toBe(200);
+    expect((await app.request(`/api/salary/payments/${sal2Id}/deposit-slip`, { headers: { Cookie: reviewerCookie } }, env)).status).toBe(200);
+
+    const sumOn = (await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: reviewerCookie } }, env)
+    ).json()) as {
+      salaryVisible?: boolean;
+      supervisors: Array<{ supervisorId: string; expectedCashInHandPaise: number; heldSalaryCashPaise?: number }>;
+      pending: Record<string, unknown>;
+    };
+    expect(sumOn.salaryVisible).toBe(true);
+    expect(sumOn.pending.salaryAwaitingPayeeCount).toBe(1);
+    const courierOnSum = sumOn.supervisors.find((s) => s.supervisorId === 'usr_courier_1')!;
+    expect(courierOnSum.heldSalaryCashPaise).toBe(800000);
+    expect(courierOnSum.expectedCashInHandPaise).toBe(800000);
+
+    // Switching canReviewSalary OFF takes effect immediately on the SAME session cookie
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ canReviewSalary: false }),
+      },
+      env
+    );
+    expect((await app.request('/api/salary/payees', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+    expect((await app.request('/api/salary/payments', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+    expect((await app.request(`/api/salary/payments/${sal1Id}/proof`, { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+    expect((await app.request(`/api/salary/payments/${sal2Id}/deposit-slip`, { headers: { Cookie: reviewerCookie } }, env)).status).toBe(403);
+
+    // Operational reviewer access remains active when only salary switch is turned off
+    expect((await app.request('/api/admin/daily-summary', { headers: { Cookie: reviewerCookie } }, env)).status).toBe(200);
   });
 });

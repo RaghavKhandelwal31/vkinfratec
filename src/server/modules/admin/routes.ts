@@ -46,7 +46,7 @@ import {
   cancelPendingOrDisputedHandover,
   cancelTransactionAndHandoverAtomically,
 } from '../ledger/cancellations';
-import { requireOwner, requireOwnerOrReviewer } from '../../middleware/auth';
+import { canViewSalary, requireOwner, requireOwnerOrReviewer } from '../../middleware/auth';
 import {
   buildLedgerFilter,
   fetchReviewHistoryMap,
@@ -79,6 +79,7 @@ adminRoutes.get('/overview', async (c) => {
           phone: users.phone,
           role: users.role,
           canReviewOthers: users.canReviewOthers,
+          canReviewSalary: users.canReviewSalary,
           failedAttempts: users.failedAttempts,
           lockedUntil: users.lockedUntil,
           isActive: users.isActive,
@@ -225,11 +226,23 @@ adminRoutes.patch('/users/:id', async (c) => {
   if (input.canReviewOthers !== undefined && existing[0].role !== 'supervisor') {
     return c.json({ error: 'Review Others access can only be toggled for supervisors' }, 400);
   }
+  if (input.canReviewSalary !== undefined && existing[0].role !== 'supervisor') {
+    return c.json({ error: 'Salary review access can only be toggled for supervisors' }, 400);
+  }
+  const nextCanReviewOthers =
+    input.canReviewOthers !== undefined ? input.canReviewOthers : Boolean(existing[0].canReviewOthers);
+  const salaryUpdate =
+    input.canReviewOthers === false
+      ? { canReviewSalary: false }
+      : input.canReviewSalary !== undefined
+        ? { canReviewSalary: nextCanReviewOthers ? input.canReviewSalary : false }
+        : {};
   const userUpdates = {
     ...(input.name !== undefined ? { name: input.name } : {}),
     ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
     ...(input.isActive === false ? { sessionVersion: sql`${users.sessionVersion} + 1` } : {}),
     ...(input.canReviewOthers !== undefined ? { canReviewOthers: input.canReviewOthers } : {}),
+    ...salaryUpdate,
     ...(input.unlock ? { failedAttempts: 0, lockedUntil: null, lockoutCount: 0 } : {}),
   };
   if (Object.keys(userUpdates).length > 0) {
@@ -254,6 +267,7 @@ adminRoutes.patch('/users/:id', async (c) => {
       name: existing[0].name,
       isActive: existing[0].isActive,
       canReviewOthers: Boolean(existing[0].canReviewOthers),
+      canReviewSalary: Boolean(existing[0].canReviewSalary),
     },
     after: input,
   });
@@ -915,6 +929,7 @@ adminRoutes.get('/cash-counts', async (c) => {
   const db = c.get('db');
   const now = Date.now();
   const isOwnerActor = actor.role === 'owner';
+  const salaryVisible = canViewSalary(actor);
 
   const [supRows, allCounts, surpriseReqRows] = await Promise.all([
     db
@@ -946,9 +961,9 @@ adminRoutes.get('/cash-counts', async (c) => {
         supervisorName: s.name,
         phone: isOwnerActor ? s.phone : '',
         isActive: s.isActive,
-        expectedCashPaise: exp.expectedPaise,
+        expectedCashPaise: salaryVisible ? exp.expectedPaise : exp.siteExpectedPaise,
         siteExpectedCashPaise: exp.siteExpectedPaise,
-        heldSalaryCashPaise: exp.heldSalaryCashPaise,
+        ...(salaryVisible ? { heldSalaryCashPaise: exp.heldSalaryCashPaise } : {}),
         lastCount: meta.lastCount,
         firstCountId: meta.firstCount?.id ?? null,
         hasAcceptedBaseline: meta.hasAcceptedBaseline,
@@ -962,6 +977,7 @@ adminRoutes.get('/cash-counts', async (c) => {
   const supMetaMap = new Map(supervisors.map((s) => [s.supervisorId, s]));
 
   return c.json({
+    salaryVisible,
     supervisors,
     counts: allCounts.map((cnt) => {
       const sm = supMetaMap.get(cnt.supervisorId);
@@ -1355,6 +1371,7 @@ adminRoutes.get('/daily-summary', async (c) => {
   const now = Date.now();
   const today = todayIST(new Date(now));
   const isOwnerActor = actor.role === 'owner';
+  const salaryVisible = canViewSalary(actor);
 
   const [
     supRows,
@@ -1444,7 +1461,7 @@ adminRoutes.get('/daily-summary', async (c) => {
   let pendingSurpriseCountsCount = 0;
 
   const [salaryPending, supervisors] = await Promise.all([
-    getSalaryDailySummaryCounts(db, now),
+    salaryVisible ? getSalaryDailySummaryCounts(db, now) : Promise.resolve(null),
     Promise.all(
       supRows.map(async (s) => {
         const [exp, meta] = await Promise.all([
@@ -1475,10 +1492,10 @@ adminRoutes.get('/daily-summary', async (c) => {
           todayCashSpentPaise: td.cashSpent,
           todayTotalReceivedPaise: td.totalReceived,
           todayTotalSpentPaise: td.totalSpent,
-          expectedCashInHandPaise: exp.expectedPaise,
+          expectedCashInHandPaise: salaryVisible ? exp.expectedPaise : exp.siteExpectedPaise,
           netBalancePaise: td.netBalance,
           siteExpectedCashInHandPaise: exp.siteExpectedPaise,
-          heldSalaryCashPaise: exp.heldSalaryCashPaise,
+          ...(salaryVisible ? { heldSalaryCashPaise: exp.heldSalaryCashPaise } : {}),
           lastCountDifferencePaise: meta.lastCount?.differencePaise ?? null,
           isOverdue,
           hasPendingSurprise: Boolean(meta.pendingSurpriseRequest),
@@ -1489,6 +1506,7 @@ adminRoutes.get('/daily-summary', async (c) => {
 
   return c.json({
     today,
+    salaryVisible,
     supervisors,
     pending: {
       unreviewedCount: Number(unrevRows[0]?.count ?? 0),
@@ -1500,7 +1518,7 @@ adminRoutes.get('/daily-summary', async (c) => {
       cashCountDifferencesCount,
       overdueCountsCount,
       pendingSurpriseCountsCount,
-      ...salaryPending,
+      ...(salaryPending ?? {}),
     },
   });
 });

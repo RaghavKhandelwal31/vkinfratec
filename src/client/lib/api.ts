@@ -16,6 +16,7 @@ export interface ApiUser {
   phone: string;
   role: UserRole;
   canReviewOthers?: boolean;
+  canReviewSalary?: boolean;
 }
 
 export interface ReviewDirectoryResponse {
@@ -203,6 +204,7 @@ export interface CashCountStatusResponse {
 }
 
 export interface AdminCashCountsResponse {
+  salaryVisible?: boolean;
   supervisors: Array<{
     supervisorId: string;
     supervisorName: string;
@@ -224,6 +226,7 @@ export interface AdminCashCountsResponse {
 
 export interface DailySummaryResponse {
   today: string;
+  salaryVisible?: boolean;
   supervisors: Array<{
     supervisorId: string;
     supervisorName: string;
@@ -411,6 +414,7 @@ export interface AdminOverview {
     phone: string;
     role: 'owner' | 'supervisor';
     canReviewOthers?: boolean;
+    canReviewSalary?: boolean;
     failedAttempts: number;
     lockedUntil: number | null;
     isActive: boolean;

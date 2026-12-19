@@ -137,6 +137,7 @@ export const UpdateUserSchema = z.object({
   siteIds: z.array(z.string().min(1)).optional(),
   unlock: z.boolean().optional(),
   canReviewOthers: z.boolean().optional(),
+  canReviewSalary: z.boolean().optional(),
 });
 
 export const ResetPinSchema = z.object({

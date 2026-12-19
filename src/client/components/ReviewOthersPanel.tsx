@@ -36,6 +36,7 @@ type ReviewSubTab = 'summary' | 'audit' | 'review' | 'handovers' | 'counts' | 's
 interface ReviewOthersPanelProps {
   lang: Lang;
   t: Dict;
+  canReviewSalary: boolean;
   categories: CategoryItem[];
   heads: HeadItem[];
   onPreviewUrl: (url: string) => void;
@@ -45,6 +46,7 @@ interface ReviewOthersPanelProps {
 export function ReviewOthersPanel({
   lang,
   t,
+  canReviewSalary,
   categories,
   heads,
   onPreviewUrl,
@@ -89,15 +91,13 @@ export function ReviewOthersPanel({
     setSummaryLoading(true);
     setReviewsLoading(true);
     try {
-      const [dirRes, sumRes, corrRes, hndRes, revRes, cntRes, payeesRes, salRes] = await Promise.all([
+      const [dirRes, sumRes, corrRes, hndRes, revRes, cntRes] = await Promise.all([
         apiJson<ReviewDirectoryResponse>('/api/ledger/review-directory'),
         apiJson<DailySummaryResponse>('/api/admin/daily-summary'),
         apiJson<{ requests: CorrectionRequestItem[] }>('/api/ledger/correction-requests?scope=all'),
         apiJson<{ handovers: CashHandoverItem[] }>('/api/ledger/handovers?scope=all'),
         apiJson<{ entries: TransactionItem[] }>('/api/admin/reviews'),
         apiJson<AdminCashCountsResponse>('/api/admin/cash-counts'),
-        apiJson<{ payees: SalaryPayeeItem[] }>('/api/salary/payees'),
-        apiJson<AdminSalaryPaymentsResponse>('/api/salary/payments'),
       ]);
       setDirectory(dirRes);
       setSummary(sumRes);
@@ -105,15 +105,36 @@ export function ReviewOthersPanel({
       setHandovers(hndRes.handovers);
       setReviews(revRes.entries);
       setCounts(cntRes);
-      setPayees(payeesRes.payees);
-      setSalaryData(salRes);
+      if (canReviewSalary && sumRes.salaryVisible !== false) {
+        try {
+          const [payeesRes, salRes] = await Promise.all([
+            apiJson<{ payees: SalaryPayeeItem[] }>('/api/salary/payees'),
+            apiJson<AdminSalaryPaymentsResponse>('/api/salary/payments'),
+          ]);
+          setPayees(payeesRes.payees);
+          setSalaryData(salRes);
+        } catch (salErr) {
+          const status = (salErr as { status?: number } | null)?.status;
+          if (status === 403) {
+            setPayees([]);
+            setSalaryData(null);
+            setSubTab((prev) => (prev === 'salary' ? 'summary' : prev));
+          } else {
+            throw salErr;
+          }
+        }
+      } else {
+        setPayees([]);
+        setSalaryData(null);
+        setSubTab((prev) => (prev === 'salary' ? 'summary' : prev));
+      }
     } catch (err) {
       handleErr(err);
     } finally {
       setSummaryLoading(false);
       setReviewsLoading(false);
     }
-  }, [handleErr]);
+  }, [canReviewSalary, handleErr]);
 
   const loadTransactions = useCallback(
     async (f: FilterState) => {
@@ -166,13 +187,14 @@ export function ReviewOthersPanel({
     setSubTab(target.tab);
   };
 
+  const salaryAllowed = canReviewSalary && summary?.salaryVisible !== false;
   const navItems: Array<[ReviewSubTab, string, typeof LayoutDashboard]> = [
     ['summary', t.tabDailySummary, LayoutDashboard],
     ['audit', lang === 'hi' ? 'सभी एंट्री' : 'All Entries', ClipboardList],
     ['review', t.tabDailyReview, ClipboardCheck],
     ['handovers', t.tabHandovers, HandCoins],
     ['counts', t.tabCashCount, Calculator],
-    ['salary', t.tabSalary, Banknote],
+    ...(salaryAllowed ? ([['salary', t.tabSalary, Banknote]] as Array<[ReviewSubTab, string, typeof LayoutDashboard]>) : []),
   ];
 
   const sites: SiteItem[] = directory.sites;
@@ -280,7 +302,7 @@ export function ReviewOthersPanel({
         />
       ) : null}
 
-      {subTab === 'salary' ? (
+      {subTab === 'salary' && salaryAllowed ? (
         <SalaryOwnerPanel
           lang={lang}
           t={t}

@@ -12,6 +12,7 @@ export const users = sqliteTable('users', {
   lockoutCount: integer('lockout_count').notNull().default(0),
   sessionVersion: integer('session_version').notNull().default(0),
   canReviewOthers: integer('can_review_others', { mode: 'boolean' }).notNull().default(false),
+  canReviewSalary: integer('can_review_salary', { mode: 'boolean' }).notNull().default(false),
   isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
   createdAt: integer('created_at').notNull(),
 });

@@ -129,6 +129,7 @@ CREATE TABLE users (
   lockout_count INTEGER NOT NULL DEFAULT 0,
   session_version INTEGER NOT NULL DEFAULT 0,
   can_review_others INTEGER NOT NULL DEFAULT 0,
+  can_review_salary INTEGER NOT NULL DEFAULT 0,
   is_active INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL
 );

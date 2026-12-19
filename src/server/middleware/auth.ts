@@ -50,6 +50,7 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
           role: 'owner' | 'supervisor';
           sessionVersion: number;
           canReviewOthers: boolean;
+          canReviewSalary: boolean;
           isActive: boolean;
         } | undefined;
         try {
@@ -61,6 +62,7 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
               role: users.role,
               sessionVersion: users.sessionVersion,
               canReviewOthers: users.canReviewOthers,
+              canReviewSalary: users.canReviewSalary,
               isActive: users.isActive,
             })
             .from(users)
@@ -68,33 +70,56 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             .limit(1);
           found = rows[0];
         } catch (err) {
-          // Pre-0012 schema fallback so deploying code before migration 0012 never logs everyone out
+          // Pre-0012 / pre-0013 schema fallback so deploying code before migrations never logs everyone out
           const msg = err instanceof Error ? err.message : String(err);
-          if (!msg.includes('can_review_others')) throw err;
-          const legacyRows = await db
-            .select({
-              id: users.id,
-              name: users.name,
-              phone: users.phone,
-              role: users.role,
-              sessionVersion: users.sessionVersion,
-              isActive: users.isActive,
-            })
-            .from(users)
-            .where(eq(users.id, payload.sub))
-            .limit(1);
-          if (legacyRows[0]) {
-            found = { ...legacyRows[0], canReviewOthers: false };
+          if (msg.includes('can_review_salary')) {
+            const rows0012 = await db
+              .select({
+                id: users.id,
+                name: users.name,
+                phone: users.phone,
+                role: users.role,
+                sessionVersion: users.sessionVersion,
+                canReviewOthers: users.canReviewOthers,
+                isActive: users.isActive,
+              })
+              .from(users)
+              .where(eq(users.id, payload.sub))
+              .limit(1);
+            if (rows0012[0]) {
+              found = { ...rows0012[0], canReviewSalary: false };
+            }
+          } else if (msg.includes('can_review_others')) {
+            const legacyRows = await db
+              .select({
+                id: users.id,
+                name: users.name,
+                phone: users.phone,
+                role: users.role,
+                sessionVersion: users.sessionVersion,
+                isActive: users.isActive,
+              })
+              .from(users)
+              .where(eq(users.id, payload.sub))
+              .limit(1);
+            if (legacyRows[0]) {
+              found = { ...legacyRows[0], canReviewOthers: false, canReviewSalary: false };
+            }
+          } else {
+            throw err;
           }
         }
         const tokenVersion = payload.sv ?? 0;
         if (found && found.isActive && tokenVersion === found.sessionVersion) {
+          const canReviewOthers = found.role === 'supervisor' && Boolean(found.canReviewOthers);
+          const canReviewSalary = canReviewOthers && Boolean(found.canReviewSalary);
           c.set('user', {
             id: found.id,
             name: found.name,
             phone: found.phone,
             role: found.role,
-            canReviewOthers: found.role === 'supervisor' && Boolean(found.canReviewOthers),
+            canReviewOthers,
+            canReviewSalary,
           });
           if (c.req.path !== '/api/auth/logout' && c.req.path !== '/api/auth/login') {
             const renewedToken = await signSessionToken(
@@ -129,6 +154,12 @@ export function canViewAll(user: { role: string; canReviewOthers?: boolean } | n
   return Boolean(user && (user.role === 'owner' || user.canReviewOthers));
 }
 
+export function canViewSalary(
+  user: { role: string; canReviewOthers?: boolean; canReviewSalary?: boolean } | null | undefined
+): boolean {
+  return Boolean(user && (user.role === 'owner' || (user.canReviewOthers && user.canReviewSalary)));
+}
+
 export async function requireOwnerOrReviewer(
   c: Context<AppEnv>,
   next: Next
@@ -139,6 +170,20 @@ export async function requireOwnerOrReviewer(
   }
   if (!canViewAll(user)) {
     return c.json({ error: 'Vikram sir or reviewer access required' }, 403);
+  }
+  await next();
+}
+
+export async function requireOwnerOrSalaryReviewer(
+  c: Context<AppEnv>,
+  next: Next
+): Promise<Response | void> {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ error: 'Authentication required' }, 401);
+  }
+  if (!canViewSalary(user)) {
+    return c.json({ error: 'Salary review access required' }, 403);
   }
   await next();
 }
