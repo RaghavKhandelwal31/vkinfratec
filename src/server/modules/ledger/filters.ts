@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql, type SQL } from 'drizzle-orm';
 import type { AppDatabase } from '../../types';
-import { categories, heads, sites, transactionReviews, transactions, users } from '../../db/schema';
+import { categories, heads, reviewerNotes, sites, transactionReviews, transactions, users } from '../../db/schema';
 
 export interface LedgerFilterInput {
   siteId?: string;
@@ -258,6 +258,54 @@ export async function fetchReviewHistoryMap(db: AppDatabase, transactionIds: str
       createdAt: r.createdAt,
     });
     map.set(r.transactionId, arr);
+  }
+  return map;
+}
+
+export async function fetchReviewerNotesMap(db: AppDatabase, transactionIds: string[]) {
+  const map = new Map<
+    string,
+    Array<{
+      id: string;
+      transactionId: string;
+      authorId: string;
+      authorName: string;
+      note: string;
+      createdAt: number;
+    }>
+  >();
+  if (transactionIds.length === 0) return map;
+
+  try {
+    const rows = await db
+      .select({
+        id: reviewerNotes.id,
+        transactionId: reviewerNotes.transactionId,
+        authorId: reviewerNotes.authorId,
+        authorName: users.name,
+        note: reviewerNotes.note,
+        createdAt: reviewerNotes.createdAt,
+      })
+      .from(reviewerNotes)
+      .leftJoin(users, eq(reviewerNotes.authorId, users.id))
+      .where(inArray(reviewerNotes.transactionId, transactionIds))
+      .orderBy(asc(reviewerNotes.createdAt));
+
+    for (const r of rows) {
+      const arr = map.get(r.transactionId) ?? [];
+      arr.push({
+        id: r.id,
+        transactionId: r.transactionId,
+        authorId: r.authorId,
+        authorName: r.authorName ?? r.authorId,
+        note: r.note,
+        createdAt: r.createdAt,
+      });
+      map.set(r.transactionId, arr);
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.includes('no such table: reviewer_notes')) throw err;
   }
   return map;
 }

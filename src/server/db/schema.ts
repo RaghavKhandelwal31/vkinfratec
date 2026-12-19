@@ -247,6 +247,22 @@ export const transactionReviews = sqliteTable(
   (table) => [index('idx_reviews_txn').on(table.transactionId, table.createdAt)]
 );
 
+export const reviewerNotes = sqliteTable(
+  'reviewer_notes',
+  {
+    id: text('id').primaryKey(),
+    transactionId: text('transaction_id')
+      .notNull()
+      .references(() => transactions.id),
+    authorId: text('author_id')
+      .notNull()
+      .references(() => users.id),
+    note: text('note').notNull(),
+    createdAt: integer('created_at').notNull(),
+  },
+  (table) => [index('idx_reviewer_notes_txn').on(table.transactionId, table.createdAt)]
+);
+
 export const cashCountRequests = sqliteTable(
   'cash_count_requests',
   {

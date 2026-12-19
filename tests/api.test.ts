@@ -6091,4 +6091,244 @@ describe('API integration', () => {
       .first<{ cnt: number }>();
     expect(receiptLogs?.cnt).toBe(2);
   });
+
+  it('applies migration 0014 on a populated 0013 database without data loss', async () => {
+    const legacyDb = createMemoryD1();
+    const migrations = [
+      '0000_broad_wong.sql',
+      '0001_standard_heads.sql',
+      '0002_session_and_lockout.sql',
+      '0003_locked_entries.sql',
+      '0004_correction_requests.sql',
+      '0005_handovers_and_client_money.sql',
+      '0006_cash_counts.sql',
+      '0007_large_expense_flags.sql',
+      '0008_daily_reviews.sql',
+      '0009_surprise_cash_counts.sql',
+      '0010_handover_cancel_and_void_counts.sql',
+      '0011_salary_module.sql',
+      '0012_supervisor_viewer.sql',
+      '0013_reviewer_salary.sql',
+    ];
+    for (const file of migrations) {
+      await legacyDb.exec(readFileSync(resolve(process.cwd(), 'drizzle', file), 'utf8'));
+    }
+    const creds = await hashPin('4321');
+    await legacyDb
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, can_review_others, can_review_salary, is_active, created_at)
+         VALUES ('u_note_mig', 'Mig Sup', '9111111115', ?, ?, 'supervisor', 1, 0, 1, ?)`
+      )
+      .bind(creds.hash, creds.salt, Date.now())
+      .run();
+
+    await legacyDb.exec(
+      readFileSync(resolve(process.cwd(), 'drizzle', '0014_reviewer_notes.sql'), 'utf8')
+    );
+
+    const row = await legacyDb
+      .prepare('SELECT id, name FROM users WHERE id = ?')
+      .bind('u_note_mig')
+      .first<{ id: string; name: string }>();
+    expect(row).toEqual({ id: 'u_note_mig', name: 'Mig Sup' });
+
+    const countRow = await legacyDb
+      .prepare('SELECT COUNT(*) AS cnt FROM reviewer_notes')
+      .first<{ cnt: number }>();
+    expect(countRow?.cnt).toBe(0);
+  });
+
+  it('supports immutable reviewer notes visible only to Owner and reviewer without changing entry, review status, or totals', async () => {
+    await seedTestFixtures(db);
+    const now = Date.now();
+    const today = new Date(now + 5.5 * 3600_000).toISOString().slice(0, 10);
+    const otherCreds = await hashPin('2222');
+    await db
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, is_active, created_at)
+         VALUES ('usr_note_other', 'Other Sup', '9876543215', ?, ?, 'supervisor', 1, ?)`
+      )
+      .bind(otherCreds.hash, otherCreds.salt, now)
+      .run();
+    await db
+      .prepare('INSERT INTO supervisor_sites (supervisor_id, site_id) VALUES (?, ?)')
+      .bind('usr_note_other', TEST_SITE.id)
+      .run();
+
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const reviewerCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const otherCookie = await loginCookie('9876543215', '2222');
+
+    // Create an entry as other supervisor and mark it Checked by Owner
+    const txRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: otherCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 300000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_diesel',
+          details: 'Checked entry for reviewer note',
+        }),
+      },
+      env
+    );
+    const txId = ((await txRes.json()) as { transaction: { id: string } }).transaction.id;
+    expect(
+      (
+        await app.request(
+          `/api/admin/transactions/${txId}/review`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+            body: JSON.stringify({ action: 'checked' }),
+          },
+          env
+        )
+      ).status
+    ).toBe(200);
+
+    // Normal supervisor CANNOT add a reviewer note
+    expect(
+      (
+        await app.request(
+          `/api/ledger/transactions/${txId}/reviewer-notes`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: otherCookie },
+            body: JSON.stringify({ note: 'Sneaky note' }),
+          },
+          env
+        )
+      ).status
+    ).toBe(403);
+
+    // Enable reviewer on TEST_SUPERVISOR
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ canReviewOthers: true }),
+      },
+      env
+    );
+
+    // Validation rejects empty/1-char note
+    expect(
+      (
+        await app.request(
+          `/api/ledger/transactions/${txId}/reviewer-notes`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Cookie: reviewerCookie },
+            body: JSON.stringify({ note: 'a' }),
+          },
+          env
+        )
+      ).status
+    ).toBe(400);
+
+    // Reviewer adds a note on the Checked entry
+    const noteRes = await app.request(
+      `/api/ledger/transactions/${txId}/reviewer-notes`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: reviewerCookie },
+        body: JSON.stringify({ note: 'Verify diesel slip vehicle number' }),
+      },
+      env
+    );
+    expect(noteRes.status).toBe(201);
+    const noteId = ((await noteRes.json()) as { note: { id: string } }).note.id;
+
+    // Note CANNOT be edited or deleted (even by reviewer or Owner)
+    expect(
+      (
+        await app.request(
+          `/api/ledger/reviewer-notes/${noteId}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Cookie: reviewerCookie },
+            body: JSON.stringify({ note: 'Changed' }),
+          },
+          env
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await app.request(`/api/ledger/reviewer-notes/${noteId}`, {
+          method: 'DELETE',
+          headers: { Cookie: ownerCookie },
+        }, env)
+      ).status
+    ).toBe(403);
+
+    // Entry itself, review status, and totals remain completely unchanged
+    const txRow = await db
+      .prepare('SELECT amount_paise, review_status FROM transactions WHERE id = ?')
+      .bind(txId)
+      .first<{ amount_paise: number; review_status: string }>();
+    expect(txRow).toEqual({ amount_paise: 300000, review_status: 'checked' });
+
+    // Owner sees entry WITH note in Daily Review even though review_status is 'checked'
+    const ownerRev = (await (
+      await app.request('/api/admin/reviews', { headers: { Cookie: ownerCookie } }, env)
+    ).json()) as {
+      entries: Array<{ id: string; reviewerNotes?: Array<{ id: string; note: string; authorName: string }> }>;
+    };
+    const revEntry = ownerRev.entries.find((e) => e.id === txId);
+    expect(revEntry).toBeTruthy();
+    expect(revEntry?.reviewerNotes?.[0]?.note).toBe('Verify diesel slip vehicle number');
+
+    // Daily Summary includes reviewerNotesCount
+    const sumJson = (await (
+      await app.request('/api/admin/daily-summary', { headers: { Cookie: ownerCookie } }, env)
+    ).json()) as { pending: { reviewerNotesCount?: number } };
+    expect(sumJson.pending.reviewerNotesCount).toBe(1);
+
+    // Reviewer sees note in ?scope=all, normal supervisor does NOT see reviewer notes
+    const revLedger = (await (
+      await app.request('/api/ledger/transactions?scope=all', { headers: { Cookie: reviewerCookie } }, env)
+    ).json()) as {
+      transactions: Array<{ id: string; reviewerNotes?: Array<{ note: string }> }>;
+    };
+    expect(revLedger.transactions.find((x) => x.id === txId)?.reviewerNotes?.[0]?.note).toBe(
+      'Verify diesel slip vehicle number'
+    );
+
+    const supLedger = (await (
+      await app.request('/api/ledger/transactions', { headers: { Cookie: otherCookie } }, env)
+    ).json()) as {
+      transactions: Array<{ id: string; reviewerNotes?: unknown }>;
+    };
+    expect(supLedger.transactions.find((x) => x.id === txId)?.reviewerNotes).toBeUndefined();
+
+    // Reviewer still blocked on Checked/Query/cancel/edit
+    expect(
+      (
+        await app.request(
+          `/api/admin/transactions/${txId}/review`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: reviewerCookie }, body: JSON.stringify({ action: 'checked' }) },
+          env
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await app.request(
+          `/api/ledger/transactions/${txId}/cancel`,
+          { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: reviewerCookie }, body: JSON.stringify({ reason: 'No perm' }) },
+          env
+        )
+      ).status
+    ).toBe(403);
+  });
 });

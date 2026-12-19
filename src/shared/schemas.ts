@@ -118,6 +118,10 @@ export const SupervisorReplySchema = z.object({
   note: z.string().trim().min(2, 'Explanation is required (min 2 chars)').max(300),
 });
 
+export const ReviewerNoteSchema = z.object({
+  note: z.string().trim().min(2, 'Note is required (min 2 chars)').max(300, 'Note max 300 characters'),
+});
+
 export const RequestSurpriseCountSchema = z.object({
   supervisorId: z.string().min(1, 'Supervisor is required'),
   note: z.string().trim().max(200).default(''),

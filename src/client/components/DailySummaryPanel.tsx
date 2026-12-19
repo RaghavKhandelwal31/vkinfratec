@@ -67,6 +67,15 @@ export function DailySummaryPanel({
       target: { tab: 'review' },
     },
     {
+      key: 'reviewer-notes',
+      label: t.pendingReviewerNotesItem,
+      sublabel: lang === 'hi' ? 'जाँचकर्ता ने नोट जोड़ा है' : 'Flagged with reviewer comments',
+      count: pending?.reviewerNotesCount ?? 0,
+      urgent: (pending?.reviewerNotesCount ?? 0) > 0,
+      Icon: ClipboardCheck,
+      target: { tab: 'review' },
+    },
+    {
       key: 'corrections',
       label: t.pendingCorrectionsItem,
       sublabel: lang === 'hi' ? 'विक्रम सर की मंज़ूरी बाकी' : 'Awaiting approval',

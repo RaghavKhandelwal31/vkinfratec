@@ -10,6 +10,7 @@ import {
   categories,
   correctionRequests,
   heads,
+  reviewerNotes,
   sites,
   supervisorSites,
   transactionReviews,
@@ -49,6 +50,7 @@ import {
 import { canViewSalary, requireOwner, requireOwnerOrReviewer } from '../../middleware/auth';
 import {
   buildLedgerFilter,
+  fetchReviewerNotesMap,
   fetchReviewHistoryMap,
   queryFilteredTransactions,
 } from '../ledger/filters';
@@ -1308,17 +1310,38 @@ adminRoutes.get('/reviews', async (c) => {
     .leftJoin(categories, eq(transactions.categoryId, categories.id))
     .leftJoin(heads, eq(transactions.headId, heads.id));
 
+  let noteTxnIds: string[] = [];
+  if (!includeChecked) {
+    try {
+      const noteRows = await db
+        .select({ transactionId: reviewerNotes.transactionId })
+        .from(reviewerNotes);
+      noteTxnIds = [...new Set(noteRows.map((r) => r.transactionId))];
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('no such table: reviewer_notes')) throw err;
+    }
+  }
+
   const rows = await (includeChecked
     ? base
-    : base.where(inArray(transactions.reviewStatus, ['unreviewed', 'queried']))
+    : noteTxnIds.length > 0
+      ? base.where(
+          or(
+            inArray(transactions.reviewStatus, ['unreviewed', 'queried']),
+            inArray(transactions.id, noteTxnIds)
+          )
+        )
+      : base.where(inArray(transactions.reviewStatus, ['unreviewed', 'queried']))
   )
     .orderBy(desc(transactions.isLargeFlagged), desc(transactions.createdAt))
     .limit(200);
 
-  const reviewMap = await fetchReviewHistoryMap(
-    db,
-    rows.map((r) => r.id)
-  );
+  const txIds = rows.map((r) => r.id);
+  const [reviewMap, notesMap] = await Promise.all([
+    fetchReviewHistoryMap(db, txIds),
+    fetchReviewerNotesMap(db, txIds),
+  ]);
 
   return c.json({
     entries: rows.map((tx) => ({
@@ -1332,6 +1355,7 @@ adminRoutes.get('/reviews', async (c) => {
       headNameEn: tx.headNameEn ?? '',
       headNameHi: tx.headNameHi ?? '',
       reviews: reviewMap.get(tx.id) ?? [],
+      reviewerNotes: notesMap.get(tx.id) ?? [],
     })),
   });
 });
@@ -1537,6 +1561,19 @@ adminRoutes.get('/daily-summary', async (c) => {
     ),
   ]);
 
+  const reviewerNotesCount = await (async () => {
+    try {
+      const r = await db
+        .select({ count: sql<number>`COUNT(DISTINCT ${reviewerNotes.transactionId})` })
+        .from(reviewerNotes);
+      return Number(r[0]?.count ?? 0);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes('no such table: reviewer_notes')) throw err;
+      return 0;
+    }
+  })();
+
   return c.json({
     today,
     salaryVisible,
@@ -1551,6 +1588,7 @@ adminRoutes.get('/daily-summary', async (c) => {
       cashCountDifferencesCount,
       overdueCountsCount,
       pendingSurpriseCountsCount,
+      reviewerNotesCount,
       ...(salaryPending ?? {}),
     },
   });

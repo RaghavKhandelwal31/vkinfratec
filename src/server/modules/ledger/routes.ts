@@ -8,6 +8,7 @@ import {
   categories,
   correctionRequests,
   heads,
+  reviewerNotes,
   sites,
   supervisorSites,
   transactionReviews,
@@ -20,6 +21,7 @@ import {
   CreateCorrectionRequestSchema,
   CreateTransactionSchema,
   DisputeHandoverSchema,
+  ReviewerNoteSchema,
   SupervisorReplySchema,
   UpdateTransactionSchema,
 } from '../../../shared/schemas';
@@ -39,6 +41,7 @@ import { canViewAll, requireAuth, requireOwnerOrReviewer } from '../../middlewar
 import { recordAudit, recordReviewerAccessOnce } from '../../lib/audit';
 import {
   buildLedgerFilter,
+  fetchReviewerNotesMap,
   fetchReviewHistoryMap,
   queryFilteredTransactions,
   queryLedgerBySite,
@@ -148,10 +151,11 @@ ledgerRoutes.get('/transactions', async (c) => {
     queryLedgerBySite(db, totalsWhere),
   ]);
 
-  const reviewMap = await fetchReviewHistoryMap(
-    db,
-    rows.map((r) => r.id)
-  );
+  const txIds = rows.map((r) => r.id);
+  const [reviewMap, notesMap] = await Promise.all([
+    fetchReviewHistoryMap(db, txIds),
+    canViewAll(user) ? fetchReviewerNotesMap(db, txIds) : Promise.resolve(null),
+  ]);
 
   const now = Date.now();
   const enriched = rows.map((tx) => ({
@@ -178,6 +182,7 @@ ledgerRoutes.get('/transactions', async (c) => {
     reviewStatus: tx.reviewStatus ?? 'unreviewed',
     reviewedAt: tx.reviewedAt ?? null,
     reviews: reviewMap.get(tx.id) ?? [],
+    ...(notesMap ? { reviewerNotes: notesMap.get(tx.id) ?? [] } : {}),
     cancelledAt: tx.cancelledAt ?? null,
     cancelledBy: tx.cancelledBy ?? null,
     cancelReason: tx.cancelReason ?? null,
@@ -1248,6 +1253,61 @@ ledgerRoutes.post('/transactions/:id/review-reply', async (c) => {
   });
 
   return c.json({ review }, 201);
+});
+
+ledgerRoutes.post('/transactions/:id/reviewer-notes', async (c) => {
+  const user = c.get('user')!;
+  if (user.role !== 'supervisor' || !user.canReviewOthers) {
+    return c.json({ error: 'Reviewer access required to add a reviewer note' }, 403);
+  }
+
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  const parsed = ReviewerNoteSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid reviewer note' }, 400);
+  }
+
+  const txRow = (
+    await db.select({ id: transactions.id }).from(transactions).where(eq(transactions.id, id)).limit(1)
+  )[0];
+  if (!txRow) return c.json({ error: 'Transaction not found' }, 404);
+
+  const now = Date.now();
+  const noteRecord = {
+    id: `rnote_${crypto.randomUUID()}`,
+    transactionId: id,
+    authorId: user.id,
+    note: parsed.data.note,
+    createdAt: now,
+  };
+  await db.insert(reviewerNotes).values(noteRecord);
+  await recordAudit(db, {
+    entityType: 'reviewer_note',
+    entityId: noteRecord.id,
+    actorId: user.id,
+    action: 'create',
+    after: noteRecord,
+  });
+
+  return c.json(
+    {
+      note: {
+        ...noteRecord,
+        authorName: user.name,
+      },
+    },
+    201
+  );
+});
+
+ledgerRoutes.patch('/reviewer-notes/:id', (c) => {
+  return c.json({ error: 'Reviewer notes cannot be edited or deleted' }, 403);
+});
+
+ledgerRoutes.delete('/reviewer-notes/:id', (c) => {
+  return c.json({ error: 'Reviewer notes cannot be edited or deleted' }, 403);
 });
 
 ledgerRoutes.put('/reviews/:reviewId/photo', async (c) => {

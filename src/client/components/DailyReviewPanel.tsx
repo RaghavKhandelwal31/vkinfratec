@@ -10,6 +10,7 @@ interface DailyReviewPanelProps {
   entries: TransactionItem[];
   loading: boolean;
   readOnly?: boolean;
+  canAddReviewerNote?: boolean;
   onRefresh: () => void;
   onPreviewUrl: (url: string) => void;
 }
@@ -20,13 +21,40 @@ export function DailyReviewPanel({
   entries,
   loading,
   readOnly = false,
+  canAddReviewerNote = false,
   onRefresh,
   onPreviewUrl,
 }: DailyReviewPanelProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [queryTargetId, setQueryTargetId] = useState<string | null>(null);
   const [queryNote, setQueryNote] = useState('');
+  const [noteTargetId, setNoteTargetId] = useState<string | null>(null);
+  const [reviewerNoteText, setReviewerNoteText] = useState('');
   const [error, setError] = useState('');
+
+  const handleReviewerNoteSubmit = async (id: string) => {
+    if (busyId) return;
+    const trimmed = reviewerNoteText.trim();
+    if (trimmed.length < 2) {
+      setError(lang === 'hi' ? 'नोट कम से कम 2 अक्षर लिखें' : 'Enter a note (min 2 chars)');
+      return;
+    }
+    setBusyId(id);
+    setError('');
+    try {
+      await apiJson(`/api/ledger/transactions/${id}/reviewer-notes`, {
+        method: 'POST',
+        body: JSON.stringify({ note: trimmed }),
+      });
+      setNoteTargetId(null);
+      setReviewerNoteText('');
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save note');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const handleChecked = async (id: string) => {
     if (busyId) return;
@@ -184,6 +212,25 @@ export function DailyReviewPanel({
                   </div>
                 ) : null}
 
+                {tx.reviewerNotes && tx.reviewerNotes.length > 0 ? (
+                  <div className="space-y-1.5 pt-1 border-t border-indigo-100">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-800">
+                      {t.reviewerNotesTitle}
+                    </div>
+                    {tx.reviewerNotes.map((rn) => (
+                      <div key={rn.id} className="text-xs p-2 rounded-lg bg-indigo-50 border border-indigo-200">
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-indigo-950">
+                          <span>{rn.authorName}</span>
+                          <span className="font-mono-num text-[11px] text-indigo-700">
+                            {new Date(rn.createdAt).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="text-indigo-950 mt-0.5 break-words">{rn.note}</div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   {tx.receiptKey ? (
                     <button
@@ -193,6 +240,20 @@ export function DailyReviewPanel({
                     >
                       <FileImage className="w-4 h-4" />
                       {t.viewBill}
+                    </button>
+                  ) : null}
+                  {canAddReviewerNote ? (
+                    <button
+                      type="button"
+                      disabled={busyId === tx.id}
+                      onClick={() => {
+                        setNoteTargetId(noteTargetId === tx.id ? null : tx.id);
+                        setReviewerNoteText('');
+                        setError('');
+                      }}
+                      className="min-h-11 px-3.5 rounded-xl bg-indigo-100 hover:bg-indigo-200 text-indigo-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {t.addReviewerNoteBtn}
                     </button>
                   ) : null}
                   {!readOnly ? (
@@ -222,20 +283,45 @@ export function DailyReviewPanel({
                   ) : null}
                 </div>
 
+                {canAddReviewerNote && noteTargetId === tx.id ? (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                      <input
+                        type="text"
+                        maxLength={300}
+                        value={reviewerNoteText}
+                        onChange={(e) => setReviewerNoteText(e.target.value)}
+                        placeholder={t.reviewerNotePlaceholder}
+                        className="flex-1 min-w-0 min-h-11 px-3 rounded-xl border-2 border-indigo-300 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={busyId === tx.id}
+                        onClick={() => void handleReviewerNoteSubmit(tx.id)}
+                        className="min-h-11 px-4 rounded-xl bg-indigo-700 text-white text-xs font-bold cursor-pointer shrink-0 disabled:opacity-60"
+                      >
+                        {lang === 'hi' ? 'सेव करें' : 'Save'}
+                      </button>
+                    </div>
+                    <div className="text-[11px] text-slate-500">{t.reviewerNoteImmutable}</div>
+                  </div>
+                ) : null}
+
                 {!readOnly && queryTargetId === tx.id ? (
-                  <div className="flex gap-2 pt-1">
+                  <div className="flex flex-wrap sm:flex-nowrap gap-2 pt-1">
                     <input
                       type="text"
+                      maxLength={300}
                       value={queryNote}
                       onChange={(e) => setQueryNote(e.target.value)}
                       placeholder={lang === 'hi' ? 'सवाल लिखें...' : 'Ask supervisor about this entry...'}
-                      className="flex-1 min-h-11 px-3 rounded-xl border-2 border-amber-300 text-xs"
+                      className="flex-1 min-w-0 min-h-11 px-3 rounded-xl border-2 border-amber-300 text-xs"
                     />
                     <button
                       type="button"
                       disabled={busyId === tx.id}
                       onClick={() => void handleQuerySubmit(tx.id)}
-                      className="min-h-11 px-4 rounded-xl bg-[#1E293B] text-white text-xs font-bold cursor-pointer"
+                      className="min-h-11 px-4 rounded-xl bg-[#1E293B] text-white text-xs font-bold cursor-pointer shrink-0"
                     >
                       {lang === 'hi' ? 'भेजें' : 'Send'}
                     </button>

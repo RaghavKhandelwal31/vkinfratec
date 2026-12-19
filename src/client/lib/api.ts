@@ -85,6 +85,7 @@ export interface TransactionItem {
   reviewStatus?: 'unreviewed' | 'queried' | 'checked';
   reviewedAt?: number | null;
   reviews?: TransactionReviewEntry[];
+  reviewerNotes?: ReviewerNoteEntry[];
   cancelledAt: number | null;
   cancelledBy: string | null;
   cancelReason: string | null;
@@ -102,6 +103,15 @@ export interface TransactionReviewEntry {
   action: 'checked' | 'query' | 'reply' | 'reopened';
   note: string;
   photoKey: string | null;
+  createdAt: number;
+}
+
+export interface ReviewerNoteEntry {
+  id: string;
+  transactionId: string;
+  authorId: string;
+  authorName: string;
+  note: string;
   createdAt: number;
 }
 
@@ -258,6 +268,7 @@ export interface DailySummaryResponse {
     cashCountDifferencesCount: number;
     overdueCountsCount: number;
     pendingSurpriseCountsCount: number;
+    reviewerNotesCount?: number;
     salaryAwaitingCourierCount?: number;
     salaryOverdueDepositCount?: number;
     salaryMismatchCount?: number;

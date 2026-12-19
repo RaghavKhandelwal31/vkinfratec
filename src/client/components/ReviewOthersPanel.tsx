@@ -267,6 +267,7 @@ export function ReviewOthersPanel({
           lang={lang}
           t={t}
           readOnly
+          canAddReviewerNote
           entries={reviews}
           loading={reviewsLoading}
           onRefresh={() => void loadAll()}

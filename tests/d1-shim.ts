@@ -271,6 +271,14 @@ CREATE TABLE transaction_reviews (
   photo_key TEXT,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE reviewer_notes (
+  id TEXT PRIMARY KEY NOT NULL,
+  transaction_id TEXT NOT NULL REFERENCES transactions(id),
+  author_id TEXT NOT NULL REFERENCES users(id),
+  note TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX idx_reviewer_notes_txn ON reviewer_notes(transaction_id, created_at);
 CREATE TABLE cash_count_requests (
   id TEXT PRIMARY KEY NOT NULL,
   supervisor_id TEXT NOT NULL REFERENCES users(id),
