@@ -77,20 +77,27 @@ export function OwnerDashboard({
   const [cancelReason, setCancelReason] = useState('');
   const [cancellingBusy, setCancellingBusy] = useState(false);
   const [corrBusyId, setCorrBusyId] = useState<string | null>(null);
+  const [corrDecisionTarget, setCorrDecisionTarget] = useState<{
+    id: string;
+    decision: 'approve' | 'reject';
+    label: string;
+  } | null>(null);
+  const [corrReviewNote, setCorrReviewNote] = useState('');
 
-  const handleReviewCorrection = async (id: string, decision: 'approve' | 'reject') => {
-    const note = window.prompt(
-      lang === 'hi' ? 'टिप (वैकल्पिक):' : 'Review note (optional):',
-      ''
-    );
-    if (note === null) return;
-    setCorrBusyId(id);
+  const handleConfirmReviewCorrection = async () => {
+    if (!corrDecisionTarget || corrBusyId) return;
+    setCorrBusyId(corrDecisionTarget.id);
     setActionError('');
     try {
-      await apiJson(`/api/admin/correction-requests/${id}/${decision}`, {
-        method: 'POST',
-        body: JSON.stringify({ reviewNote: note.trim() }),
-      });
+      await apiJson(
+        `/api/admin/correction-requests/${corrDecisionTarget.id}/${corrDecisionTarget.decision}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reviewNote: corrReviewNote.trim() }),
+        }
+      );
+      setCorrDecisionTarget(null);
+      setCorrReviewNote('');
       onRefresh();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Action failed');
@@ -339,7 +346,15 @@ export function OwnerDashboard({
                         <button
                           type="button"
                           disabled={corrBusyId === cr.id}
-                          onClick={() => void handleReviewCorrection(cr.id, 'approve')}
+                          onClick={() => {
+                            setCorrDecisionTarget({
+                              id: cr.id,
+                              decision: 'approve',
+                              label: `${cr.requesterName} • ${cr.txnDate}`,
+                            });
+                            setCorrReviewNote('');
+                            setActionError('');
+                          }}
                           className="min-h-11 px-3.5 rounded-xl bg-[#047857] text-white font-bold cursor-pointer disabled:opacity-60"
                         >
                           {t.approve}
@@ -347,7 +362,15 @@ export function OwnerDashboard({
                         <button
                           type="button"
                           disabled={corrBusyId === cr.id}
-                          onClick={() => void handleReviewCorrection(cr.id, 'reject')}
+                          onClick={() => {
+                            setCorrDecisionTarget({
+                              id: cr.id,
+                              decision: 'reject',
+                              label: `${cr.requesterName} • ${cr.txnDate}`,
+                            });
+                            setCorrReviewNote('');
+                            setActionError('');
+                          }}
                           className="min-h-11 px-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold cursor-pointer disabled:opacity-60"
                         >
                           {t.reject}
@@ -685,6 +708,15 @@ export function OwnerDashboard({
                   </div>
                 ) : null}
                 {tx.details ? <div className="text-xs text-slate-700 break-words">{tx.details}</div> : null}
+                {tx.reviewerNotes && tx.reviewerNotes.length > 0 ? (
+                  <div className="space-y-1 pt-1">
+                    {tx.reviewerNotes.map((rn) => (
+                      <div key={rn.id} className="text-xs p-2 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-950 break-words">
+                        <span className="font-bold">{rn.authorName}:</span> {rn.note}
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
                 <div className="flex flex-wrap gap-2 pt-0.5">
                   {tx.receiptKey ? (
                     <button
@@ -750,6 +782,62 @@ export function OwnerDashboard({
         onClose={() => setEditing(null)}
         onSaved={onRefresh}
       />
+
+      {corrDecisionTarget ? (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/75 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleConfirmReviewCorrection();
+            }}
+            className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border-2 border-[#E2DFD7] p-5 space-y-3"
+          >
+            <h3 className="text-lg font-extrabold text-slate-900">
+              {corrDecisionTarget.decision === 'approve' ? t.approve : t.reject}
+            </h3>
+            <p className="text-sm font-bold text-slate-700 break-words">
+              {corrDecisionTarget.label}
+            </p>
+            <div>
+              <label htmlFor="corr-review-note" className="block text-xs font-bold text-slate-700 mb-1">
+                {lang === 'hi' ? 'टिप / कारण (वैकल्पिक)' : 'Review note (optional)'}
+              </label>
+              <input
+                id="corr-review-note"
+                type="text"
+                maxLength={300}
+                value={corrReviewNote}
+                onChange={(e) => setCorrReviewNote(e.target.value)}
+                placeholder={lang === 'hi' ? 'अधिकतम 300 अक्षर...' : 'Max 300 characters...'}
+                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+              />
+            </div>
+            <div className="flex flex-wrap gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={corrBusyId === corrDecisionTarget.id}
+                className={`flex-1 min-h-11 px-4 rounded-xl text-white text-sm font-bold cursor-pointer disabled:opacity-60 ${
+                  corrDecisionTarget.decision === 'approve' ? 'bg-[#047857]' : 'bg-[#B91C1C]'
+                }`}
+              >
+                {corrDecisionTarget.decision === 'approve' ? t.approve : t.reject}
+              </button>
+              <button
+                type="button"
+                disabled={corrBusyId === corrDecisionTarget.id}
+                onClick={() => setCorrDecisionTarget(null)}
+                className="min-h-11 px-4 rounded-xl bg-slate-100 text-slate-800 text-sm font-bold cursor-pointer"
+              >
+                {lang === 'hi' ? 'वापस जाएं' : 'Back'}
+              </button>
+            </div>
+          </form>
+        </div>
+      ) : null}
 
       {cancellingTx ? (
         <div
