@@ -6331,4 +6331,227 @@ describe('API integration', () => {
       ).status
     ).toBe(403);
   });
+
+  it('passes the complete reviewer permission matrix across every route, normal supervisor ?scope=all, and instant revocation', async () => {
+    await seedTestFixtures(db);
+    const now = Date.now();
+    const today = new Date(now + 5.5 * 3600_000).toISOString().slice(0, 10);
+    const otherCreds = await hashPin('2222');
+    await db
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, is_active, created_at)
+         VALUES ('usr_mtx_other', 'Matrix Other', '9876543216', ?, ?, 'supervisor', 1, ?)`
+      )
+      .bind(otherCreds.hash, otherCreds.salt, now)
+      .run();
+    await db
+      .prepare('INSERT INTO supervisor_sites (supervisor_id, site_id) VALUES (?, ?)')
+      .bind('usr_mtx_other', TEST_SITE.id)
+      .run();
+
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const revCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const normCookie = await loginCookie('9876543216', '2222');
+
+    // Create resources under Matrix Other & Owner
+    const txId = ((await (
+      await app.request(
+        '/api/ledger/transactions',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: normCookie },
+          body: JSON.stringify({
+            clientMutationId: crypto.randomUUID(),
+            siteId: TEST_SITE.id,
+            type: 'paid',
+            amountPaise: 50000,
+            mode: 'cash',
+            txnDate: today,
+            categoryId: 'cat_fuel',
+            headId: 'hd_petrol',
+            details: 'Matrix entry',
+          }),
+        },
+        env
+      )
+    ).json()) as { transaction: { id: string } }).transaction.id;
+    const hndId = ((await (
+      await app.request(
+        '/api/admin/handovers',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({
+            supervisorId: 'usr_mtx_other',
+            siteId: TEST_SITE.id,
+            amountPaise: 100000,
+            mode: 'cash',
+            handoverDate: today,
+            note: 'Matrix hnd',
+          }),
+        },
+        env
+      )
+    ).json()) as { handover: { id: string } }).handover.id;
+    const corrId = ((await (
+      await app.request(
+        `/api/ledger/transactions/${txId}/correction-requests`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: normCookie },
+          body: JSON.stringify({ amountPaise: 60000, reason: 'Matrix corr' }),
+        },
+        env
+      )
+    ).json()) as { request: { id: string } }).request.id;
+    const payeeId = ((await (
+      await app.request(
+        '/api/salary/payees',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({ name: 'Matrix Worker', note: '' }),
+        },
+        env
+      )
+    ).json()) as { payee: { id: string } }).payee.id;
+    const salId = ((await (
+      await app.request(
+        '/api/salary/payments',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+          body: JSON.stringify({
+            payeeId,
+            month: today.slice(0, 7),
+            kind: 'salary',
+            method: 'direct_bank',
+            amountPaise: 200000,
+            paymentDate: today,
+            note: 'Matrix sal',
+          }),
+        },
+        env
+      )
+    ).json()) as { payment: { id: string } }).payment.id;
+
+    // 1. Normal supervisor passing ?scope=all MUST stay scoped to self; reviewer routes return 403
+    const normTxns = (await (
+      await app.request('/api/ledger/transactions?scope=all', { headers: { Cookie: revCookie } }, env)
+    ).json()) as { transactions: Array<{ id: string }> };
+    expect(normTxns.transactions).toHaveLength(0);
+    const normHnd = (await (
+      await app.request('/api/ledger/handovers?scope=all', { headers: { Cookie: revCookie } }, env)
+    ).json()) as { handovers: Array<{ id: string }> };
+    expect(normHnd.handovers).toHaveLength(0);
+    const normCorr = (await (
+      await app.request('/api/ledger/correction-requests?scope=all', { headers: { Cookie: revCookie } }, env)
+    ).json()) as { requests: Array<{ id: string }> };
+    expect(normCorr.requests).toHaveLength(0);
+
+    for (const url of [
+      '/api/admin/daily-summary',
+      '/api/admin/reviews',
+      '/api/admin/cash-counts',
+      '/api/ledger/review-directory',
+      '/api/salary/payees',
+      '/api/salary/payments',
+    ]) {
+      expect((await app.request(url, { headers: { Cookie: revCookie } }, env)).status, url).toBe(403);
+    }
+
+    // 2. Grant reviewer WITH salary OFF -> operational reads 200, salary reads 403, ALL writes 403
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ canReviewOthers: true, canReviewSalary: false }),
+      },
+      env
+    );
+    expect((await app.request('/api/salary/payees', { headers: { Cookie: revCookie } }, env)).status).toBe(403);
+    expect((await app.request('/api/salary/payments', { headers: { Cookie: revCookie } }, env)).status).toBe(403);
+
+    // 3. Grant salary ON -> salary GETs 200, ALL write/admin/CSV endpoints still 403
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ canReviewSalary: true }),
+      },
+      env
+    );
+    expect((await app.request('/api/salary/payees', { headers: { Cookie: revCookie } }, env)).status).toBe(200);
+    expect((await app.request('/api/salary/payments', { headers: { Cookie: revCookie } }, env)).status).toBe(200);
+
+    const allForbiddenWrites: Array<[string, string, unknown?]> = [
+      ['GET', '/api/admin/overview'],
+      ['GET', '/api/admin/export.csv'],
+      ['GET', '/api/salary/export.csv'],
+      ['PATCH', '/api/admin/settings', { largeExpenseLimitPaise: 999999 }],
+      ['POST', '/api/admin/users', { name: 'Bad', phone: '9000000009', pin: '1234' }],
+      ['PATCH', '/api/admin/users/usr_mtx_other', { name: 'Bad' }],
+      ['POST', '/api/admin/users/usr_mtx_other/reset-pin', { pin: '9999' }],
+      ['DELETE', '/api/admin/users/usr_mtx_other'],
+      ['POST', '/api/admin/sites', { name: 'Bad Site', code: 'BAD' }],
+      ['PATCH', `/api/admin/sites/${TEST_SITE.id}`, { name: 'Bad' }],
+      ['DELETE', `/api/admin/sites/${TEST_SITE.id}`],
+      ['POST', '/api/admin/categories', { nameEn: 'Bad', nameHi: 'गलत' }],
+      ['POST', '/api/admin/heads', { categoryId: 'cat_fuel', nameEn: 'Bad', nameHi: 'गलत' }],
+      ['DELETE', '/api/admin/heads/hd_petrol'],
+      ['POST', `/api/admin/correction-requests/${corrId}/approve`, {}],
+      ['POST', `/api/admin/correction-requests/${corrId}/reject`, { reviewNote: 'No' }],
+      ['POST', '/api/admin/handovers', { supervisorId: 'usr_mtx_other', siteId: TEST_SITE.id, amountPaise: 1000, mode: 'cash', handoverDate: today }],
+      ['POST', `/api/admin/handovers/${hndId}/cancel`, { reason: 'No perm' }],
+      ['POST', `/api/admin/transactions/${txId}/verify`],
+      ['POST', `/api/admin/transactions/${txId}/review`, { action: 'checked' }],
+      ['POST', `/api/admin/transactions/${txId}/review`, { action: 'query', note: 'Nope' }],
+      ['POST', '/api/admin/cash-counts/request', { supervisorId: 'usr_mtx_other' }],
+      ['POST', '/api/admin/cash-counts/cnt_fake/accept'],
+      ['POST', '/api/admin/cash-counts/cnt_fake/void', { reason: 'No perm' }],
+      ['POST', `/api/ledger/transactions/${txId}/cancel`, { reason: 'No perm' }],
+      ['PATCH', `/api/ledger/transactions/${txId}`, { siteId: TEST_SITE.id, type: 'paid', amountPaise: 50000, mode: 'cash', txnDate: today, categoryId: 'cat_fuel', headId: 'hd_petrol', details: 'hack' }],
+      ['DELETE', `/api/ledger/transactions/${txId}`],
+      ['POST', `/api/ledger/transactions/${txId}/review-reply`, { note: 'No perm' }],
+      ['POST', `/api/ledger/handovers/${hndId}/confirm`],
+      ['POST', `/api/ledger/handovers/${hndId}/dispute`, { reason: 'No perm' }],
+      ['POST', '/api/ledger/cash-counts/cnt_fake/void', { reason: 'No perm' }],
+      ['POST', '/api/salary/payees', { name: 'Bad' }],
+      ['PATCH', `/api/salary/payees/${payeeId}`, { name: 'Bad' }],
+      ['POST', '/api/salary/payments', { payeeId, month: today.slice(0, 7), kind: 'salary', method: 'direct_bank', amountPaise: 1000, paymentDate: today }],
+      ['PUT', `/api/salary/payments/${salId}/proof`, {}],
+      ['PATCH', `/api/salary/payments/${salId}`, {}],
+      ['DELETE', `/api/salary/payments/${salId}`],
+      ['POST', `/api/salary/payments/${salId}/cancel`, { reason: 'No perm' }],
+      ['POST', `/api/salary/payments/${salId}/resolve-mismatch`],
+    ];
+    for (const [method, url, body] of allForbiddenWrites) {
+      const res = await app.request(
+        url,
+        {
+          method,
+          headers: { 'Content-Type': 'application/json', Cookie: revCookie },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        },
+        env
+      );
+      expect(res.status, `${method} ${url} must be 403`).toBe(403);
+    }
+
+    // 4. Instant revocation of canReviewOthers clears BOTH operational AND salary access on SAME cookie
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ canReviewOthers: false }),
+      },
+      env
+    );
+    expect((await app.request('/api/admin/daily-summary', { headers: { Cookie: revCookie } }, env)).status).toBe(403);
+    expect((await app.request('/api/salary/payments', { headers: { Cookie: revCookie } }, env)).status).toBe(403);
+    expect((await app.request(`/api/ledger/transactions/${txId}/reviewer-notes`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: revCookie }, body: JSON.stringify({ note: 'Revoked' }) }, env)).status).toBe(403);
+  });
 });
