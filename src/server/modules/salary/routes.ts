@@ -9,7 +9,7 @@ import {
   UpdateSalaryPayeeSchema,
 } from '../../../shared/schemas';
 import { canViewSalary, requireAuth, requireOwner, requireOwnerOrSalaryReviewer } from '../../middleware/auth';
-import { prepareAuditOnce, recordAudit } from '../../lib/audit';
+import { prepareAuditOnce, recordAudit, recordReviewerAccessOnce } from '../../lib/audit';
 import { csvCell } from '../../lib/csv';
 import { computeSalarySummaries } from './helpers';
 
@@ -27,7 +27,17 @@ salaryRoutes.use('*', requireAuth);
 // --- Payee Management (Owner only) ---
 
 salaryRoutes.get('/payees', requireOwnerOrSalaryReviewer, async (c) => {
+  const actor = c.get('user')!;
   const db = c.get('db');
+  if (actor.role === 'supervisor' && actor.canReviewOthers) {
+    await recordReviewerAccessOnce(c.env.DB, {
+      actorId: actor.id,
+      entityType: 'salary_payee',
+      entityId: 'list',
+      action: 'reviewer_view',
+      item: { view: 'salary_payees' },
+    });
+  }
   const [payees, allUsers, allPayments] = await Promise.all([
     db.select().from(salaryPayees).orderBy(asc(salaryPayees.name)),
     db
@@ -189,9 +199,20 @@ salaryRoutes.patch('/payees/:id', requireOwner, async (c) => {
 // --- Owner Register, Payment Creation, Cancellation, Mismatch Ack, CSV Export ---
 
 salaryRoutes.get('/payments', requireOwnerOrSalaryReviewer, async (c) => {
+  const actor = c.get('user')!;
   const db = c.get('db');
   const monthFilter = c.req.query('month')?.trim() || '';
   const payeeFilter = c.req.query('payeeId')?.trim() || '';
+  if (actor.role === 'supervisor' && actor.canReviewOthers) {
+    const scopeKey = monthFilter || payeeFilter ? `list:${monthFilter}:${payeeFilter}` : 'list';
+    await recordReviewerAccessOnce(c.env.DB, {
+      actorId: actor.id,
+      entityType: 'salary_payment',
+      entityId: scopeKey,
+      action: 'reviewer_view',
+      item: { view: 'salary_payments', month: monthFilter || null, payeeId: payeeFilter || null },
+    });
+  }
 
   const [payeesList, allRows, allUsers, allSites] = await Promise.all([
     db.select().from(salaryPayees).orderBy(asc(salaryPayees.name)),
@@ -887,6 +908,15 @@ salaryRoutes.get('/payments/:id/proof', async (c) => {
 
   const obj = await c.env.RECEIPTS.get(existing.proofPhotoKey);
   if (!obj) return c.json({ error: 'Proof photo missing in storage' }, 404);
+  if (user.role === 'supervisor' && user.canReviewOthers && !isLinkedPayee) {
+    await recordReviewerAccessOnce(c.env.DB, {
+      actorId: user.id,
+      entityType: 'salary_payment',
+      entityId: id,
+      action: 'reviewer_view_proof',
+      item: { paymentId: id, month: existing.month },
+    });
+  }
   return new Response(obj.body, {
     headers: {
       'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg',
@@ -912,6 +942,15 @@ salaryRoutes.get('/payments/:id/deposit-slip', async (c) => {
 
   const obj = await c.env.RECEIPTS.get(existing.depositSlipKey);
   if (!obj) return c.json({ error: 'Deposit slip missing in storage' }, 404);
+  if (user.role === 'supervisor' && user.canReviewOthers && !isLinkedPayee && !isCourier) {
+    await recordReviewerAccessOnce(c.env.DB, {
+      actorId: user.id,
+      entityType: 'salary_payment',
+      entityId: id,
+      action: 'reviewer_view_deposit_slip',
+      item: { paymentId: id, month: existing.month },
+    });
+  }
   return new Response(obj.body, {
     headers: {
       'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg',

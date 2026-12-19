@@ -14,6 +14,7 @@ export interface AuditEntry {
     | 'cash_count_request'
     | 'app_setting'
     | 'transaction_review'
+    | 'reviewer_note'
     | 'salary_payee'
     | 'salary_payment';
   entityId: string;
@@ -66,4 +67,53 @@ export function prepareAuditOnce(
       entry.entityId,
       dedupeAction
     );
+}
+
+const REVIEWER_ACCESS_DEDUPE_MS = 10 * 60 * 1000;
+
+/**
+ * Record a reviewer view event in audit_logs, at most once per (actorId, entityType, entityId, action)
+ * within a 10-minute window.
+ */
+export async function recordReviewerAccessOnce(
+  d1: D1Database,
+  entry: {
+    actorId: string;
+    entityType: 'transaction' | 'transaction_review' | 'salary_payee' | 'salary_payment';
+    entityId: string;
+    action:
+      | 'reviewer_view'
+      | 'reviewer_view_receipt'
+      | 'reviewer_view_photo'
+      | 'reviewer_view_proof'
+      | 'reviewer_view_deposit_slip';
+    item?: Record<string, unknown>;
+  }
+): Promise<void> {
+  const now = Date.now();
+  const cutoff = now - REVIEWER_ACCESS_DEDUPE_MS;
+  await d1
+    .prepare(
+      `INSERT INTO audit_logs (id, entity_type, entity_id, actor_id, action, before_json, after_json, created_at)
+       SELECT ?, ?, ?, ?, ?, NULL, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM audit_logs
+         WHERE actor_id = ? AND entity_type = ? AND entity_id = ? AND action = ? AND created_at >= ?
+       )`
+    )
+    .bind(
+      `aud_${crypto.randomUUID()}`,
+      entry.entityType,
+      entry.entityId,
+      entry.actorId,
+      entry.action,
+      entry.item ? JSON.stringify(entry.item) : null,
+      now,
+      entry.actorId,
+      entry.entityType,
+      entry.entityId,
+      entry.action,
+      cutoff
+    )
+    .run();
 }

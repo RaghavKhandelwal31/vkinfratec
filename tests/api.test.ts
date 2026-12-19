@@ -5931,4 +5931,164 @@ describe('API integration', () => {
     expect(selfAfter.netBalancePaise).toBe(-250000);
     expect(selfAfter.lastCountDifferencePaise).toBe(0);
   });
+
+  it('logs reviewer access to salary data, bill photos, reply photos, and deposit slips in audit_logs deduped to once per item per 10 minutes', async () => {
+    await seedTestFixtures(db);
+    const now = Date.now();
+    const today = new Date(now + 5.5 * 3600_000).toISOString().slice(0, 10);
+    const otherCreds = await hashPin('2222');
+    await db
+      .prepare(
+        `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, is_active, created_at)
+         VALUES ('usr_acc_other', 'Other Sup', '9876543214', ?, ?, 'supervisor', 1, ?)`
+      )
+      .bind(otherCreds.hash, otherCreds.salt, now)
+      .run();
+    await db
+      .prepare('INSERT INTO supervisor_sites (supervisor_id, site_id) VALUES (?, ?)')
+      .bind('usr_acc_other', TEST_SITE.id)
+      .run();
+
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const reviewerCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    const otherCookie = await loginCookie('9876543214', '2222');
+
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ canReviewOthers: true, canReviewSalary: true }),
+      },
+      env
+    );
+
+    // Create other supervisor transaction + bill photo
+    const txRes = await app.request(
+      '/api/ledger/transactions',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: otherCookie },
+        body: JSON.stringify({
+          clientMutationId: crypto.randomUUID(),
+          siteId: TEST_SITE.id,
+          type: 'paid',
+          amountPaise: 100000,
+          mode: 'cash',
+          txnDate: today,
+          categoryId: 'cat_fuel',
+          headId: 'hd_petrol',
+          details: 'Bill access test',
+        }),
+      },
+      env
+    );
+    const txId = ((await txRes.json()) as { transaction: { id: string } }).transaction.id;
+    await app.request(
+      `/api/ledger/transactions/${txId}/receipt`,
+      {
+        method: 'PUT',
+        headers: { Cookie: otherCookie, 'Content-Type': 'image/jpeg' },
+        body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      },
+      env
+    );
+
+    // Create salary payment + proof + deposit slip
+    const payeeRes = await app.request(
+      '/api/salary/payees',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Worker Log', note: '' }),
+      },
+      env
+    );
+    const payeeId = ((await payeeRes.json()) as { payee: { id: string } }).payee.id;
+    const salRes = await app.request(
+      '/api/salary/payments',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          payeeId,
+          month: today.slice(0, 7),
+          kind: 'salary',
+          method: 'cash_courier',
+          courierSupervisorId: 'usr_acc_other',
+          amountPaise: 400000,
+          paymentDate: today,
+          note: 'Log test',
+        }),
+      },
+      env
+    );
+    const salId = ((await salRes.json()) as { payment: { id: string } }).payment.id;
+    await app.request(
+      `/api/salary/payments/${salId}/proof`,
+      {
+        method: 'PUT',
+        headers: { Cookie: ownerCookie, 'Content-Type': 'image/jpeg' },
+        body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      },
+      env
+    );
+    await app.request(
+      `/api/salary/payments/${salId}/courier-confirm`,
+      { method: 'POST', headers: { Cookie: otherCookie } },
+      env
+    );
+    const fd = new FormData();
+    fd.append('depositedAmountPaise', '400000');
+    fd.append('file', new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], { type: 'image/jpeg' }), 'slip.jpg');
+    await app.request(
+      `/api/salary/payments/${salId}/courier-deposit`,
+      { method: 'POST', headers: { Cookie: otherCookie }, body: fd },
+      env
+    );
+
+    // Owner opening these must NOT log reviewer_view entries
+    await app.request(`/api/ledger/transactions/${txId}/receipt`, { headers: { Cookie: ownerCookie } }, env);
+    await app.request('/api/salary/payments', { headers: { Cookie: ownerCookie } }, env);
+    // Supervisor opening their own bill photo must NOT log reviewer_view entries
+    await app.request(`/api/ledger/transactions/${txId}/receipt`, { headers: { Cookie: otherCookie } }, env);
+
+    // Reviewer opens each item TWICE within 10 minutes
+    await app.request('/api/salary/payees', { headers: { Cookie: reviewerCookie } }, env);
+    await app.request('/api/salary/payees', { headers: { Cookie: reviewerCookie } }, env);
+    await app.request('/api/salary/payments', { headers: { Cookie: reviewerCookie } }, env);
+    await app.request('/api/salary/payments', { headers: { Cookie: reviewerCookie } }, env);
+    await app.request(`/api/salary/payments/${salId}/proof`, { headers: { Cookie: reviewerCookie } }, env);
+    await app.request(`/api/salary/payments/${salId}/proof`, { headers: { Cookie: reviewerCookie } }, env);
+    await app.request(`/api/salary/payments/${salId}/deposit-slip`, { headers: { Cookie: reviewerCookie } }, env);
+    await app.request(`/api/salary/payments/${salId}/deposit-slip`, { headers: { Cookie: reviewerCookie } }, env);
+    await app.request(`/api/ledger/transactions/${txId}/receipt`, { headers: { Cookie: reviewerCookie } }, env);
+    await app.request(`/api/ledger/transactions/${txId}/receipt`, { headers: { Cookie: reviewerCookie } }, env);
+
+    const overview = (await (
+      await app.request('/api/admin/overview', { headers: { Cookie: ownerCookie } }, env)
+    ).json()) as {
+      auditLogs: Array<{ actorId: string; entityType: string; entityId: string; action: string }>;
+    };
+    const revViews = overview.auditLogs.filter((l) => l.action.startsWith('reviewer_view'));
+    expect(revViews.length).toBe(5);
+    expect(revViews.every((l) => l.actorId === TEST_SUPERVISOR.id)).toBe(true);
+    expect(revViews.some((l) => l.entityType === 'transaction' && l.entityId === txId && l.action === 'reviewer_view_receipt')).toBe(true);
+    expect(revViews.some((l) => l.entityType === 'salary_payment' && l.entityId === salId && l.action === 'reviewer_view_proof')).toBe(true);
+    expect(revViews.some((l) => l.entityType === 'salary_payment' && l.entityId === salId && l.action === 'reviewer_view_deposit_slip')).toBe(true);
+    expect(revViews.some((l) => l.entityType === 'salary_payee' && l.action === 'reviewer_view')).toBe(true);
+    expect(revViews.some((l) => l.entityType === 'salary_payment' && l.action === 'reviewer_view')).toBe(true);
+
+    // Push the bill receipt access log back 11 minutes -> next open writes a second entry
+    await db
+      .prepare("UPDATE audit_logs SET created_at = ? WHERE action = 'reviewer_view_receipt' AND entity_id = ?")
+      .bind(now - 11 * 60 * 1000, txId)
+      .run();
+    await app.request(`/api/ledger/transactions/${txId}/receipt`, { headers: { Cookie: reviewerCookie } }, env);
+    const receiptLogs = await db
+      .prepare("SELECT COUNT(*) as cnt FROM audit_logs WHERE action = 'reviewer_view_receipt' AND entity_id = ?")
+      .bind(txId)
+      .first<{ cnt: number }>();
+    expect(receiptLogs?.cnt).toBe(2);
+  });
 });

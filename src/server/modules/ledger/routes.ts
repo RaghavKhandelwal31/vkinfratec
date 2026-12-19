@@ -36,7 +36,7 @@ import {
 import { getLargeExpenseLimitPaise, refreshDailyHeadFlags } from './flags';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 import { canViewAll, requireAuth, requireOwnerOrReviewer } from '../../middleware/auth';
-import { recordAudit } from '../../lib/audit';
+import { recordAudit, recordReviewerAccessOnce } from '../../lib/audit';
 import {
   buildLedgerFilter,
   fetchReviewHistoryMap,
@@ -1300,7 +1300,8 @@ ledgerRoutes.get('/reviews/:reviewId/photo', async (c) => {
   const review = rows[0];
   if (!review || !review.photoKey) return c.json({ error: 'Photo not found' }, 404);
 
-  if (!canViewAll(user)) {
+  let ownerSupId: string | null = null;
+  if (!canViewAll(user) || (user.role === 'supervisor' && user.canReviewOthers)) {
     const tx = (
       await db
         .select({ supervisorId: transactions.supervisorId })
@@ -1308,13 +1309,23 @@ ledgerRoutes.get('/reviews/:reviewId/photo', async (c) => {
         .where(eq(transactions.id, review.transactionId))
         .limit(1)
     )[0];
-    if (!tx || tx.supervisorId !== user.id) {
+    ownerSupId = tx?.supervisorId ?? null;
+    if (!canViewAll(user) && (!tx || tx.supervisorId !== user.id)) {
       return c.json({ error: 'Forbidden' }, 403);
     }
   }
 
   const obj = await c.env.RECEIPTS.get(review.photoKey);
   if (!obj) return c.json({ error: 'Photo missing in storage' }, 404);
+  if (user.role === 'supervisor' && user.canReviewOthers && ownerSupId !== user.id) {
+    await recordReviewerAccessOnce(c.env.DB, {
+      actorId: user.id,
+      entityType: 'transaction_review',
+      entityId: reviewId,
+      action: 'reviewer_view_photo',
+      item: { reviewId, transactionId: review.transactionId },
+    });
+  }
   return new Response(obj.body, {
     headers: {
       'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg',
@@ -1337,6 +1348,15 @@ ledgerRoutes.get('/transactions/:id/receipt', async (c) => {
 
   const obj = await c.env.RECEIPTS.get(existing.receiptKey);
   if (!obj) return c.json({ error: 'Receipt missing in storage' }, 404);
+  if (user.role === 'supervisor' && user.canReviewOthers && existing.supervisorId !== user.id) {
+    await recordReviewerAccessOnce(c.env.DB, {
+      actorId: user.id,
+      entityType: 'transaction',
+      entityId: id,
+      action: 'reviewer_view_receipt',
+      item: { transactionId: id, txnDate: existing.txnDate },
+    });
+  }
 
   return new Response(obj.body, {
     headers: {
