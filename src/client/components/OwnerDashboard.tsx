@@ -201,7 +201,9 @@ export function OwnerDashboard({
             {view.balanceHidden ? '—' : formatINR(view.summary.balancePaise)}
           </div>
           <div className="text-xs text-slate-300 mt-1">
-            {view.balanceHidden ? t.balanceHiddenNotice : `${view.summary.count} ${t.entriesWord}`}
+            {view.balanceHidden
+              ? t.balanceHiddenNotice
+              : `${view.summary.count} ${lang === 'en' && view.summary.count === 1 ? 'entry' : t.entriesWord}`}
           </div>
         </div>
 

@@ -425,10 +425,10 @@ export function OwnerAdmin({
           type="button"
           disabled={loading}
           onClick={() => void onReload()}
-          className="min-h-10 px-3 rounded-xl bg-white border border-[#E2DFD7] hover:bg-slate-100 text-xs font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+          className="min-h-11 px-3.5 rounded-xl bg-white border border-[#E2DFD7] hover:bg-slate-100 text-xs font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
+          <span>{lang === 'hi' ? 'रिफ्रेश' : 'Refresh'}</span>
         </button>
       </div>
 
@@ -1002,14 +1002,14 @@ export function OwnerAdmin({
                   return (
                     <span
                       key={h.id}
-                      className="min-h-10 pl-3 pr-1.5 py-1 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5"
+                      className="min-h-11 pl-3 pr-0.5 py-0.5 rounded-xl bg-[#F7F5F0] border border-[#E2DFD7] text-xs font-semibold text-slate-800 inline-flex items-center gap-1"
                     >
                       <span>{label}</span>
                       <button
                         type="button"
                         onClick={() => void handleDeleteHead(h.id, label)}
                         aria-label={`Remove head ${label}`}
-                        className="min-h-8 min-w-8 flex items-center justify-center rounded-lg hover:bg-red-100 text-slate-500 hover:text-red-700 cursor-pointer"
+                        className="min-h-11 min-w-11 flex items-center justify-center rounded-lg hover:bg-red-100 text-slate-500 hover:text-red-700 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                       </button>

@@ -626,7 +626,7 @@ export function SalaryOwnerPanel({
                   value={filterPayeeId}
                   onChange={(e) => setFilterPayeeId(e.target.value)}
                   aria-label={t.salaryPayeeName}
-                  className="w-full min-h-11 px-2.5 rounded-xl border border-[#E2DFD7] bg-[#F7F5F0] text-xs font-bold"
+                  className="w-full min-h-11 pl-3 pr-8 rounded-xl border border-[#E2DFD7] bg-[#F7F5F0] text-xs font-bold"
                 >
                   <option value="">{lang === 'hi' ? 'सभी कर्मचारी' : 'All payees'}</option>
                   {payees.map((p) => (
