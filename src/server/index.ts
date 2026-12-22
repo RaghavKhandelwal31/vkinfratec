@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
-import { drizzle } from 'drizzle-orm/d1';
-import type { AppEnv, EnvBindings } from './types';
-import * as schema from './db/schema';
+import type { AppEnv } from './types';
+import { getDatabase } from './lib/db';
+import { createSupabaseStorage } from './lib/storage';
 import { attachAuth } from './middleware/auth';
 import { authRoutes } from './modules/auth/routes';
 import { ledgerRoutes } from './modules/ledger/routes';
@@ -12,13 +12,15 @@ export function createApp() {
   const app = new Hono<AppEnv>();
 
   app.use('/api/*', async (c, next) => {
-    c.set('db', drizzle(c.env.DB, { schema }));
+    const env = c.env ?? {};
+    c.set('db', getDatabase(env));
+    c.set('storage', env.STORAGE ?? createSupabaseStorage(env));
     await next();
   });
 
   app.use('/api/*', attachAuth);
 
-  app.get('/api/health', (c) => c.json({ ok: true, service: 'vkinfratec' }));
+  app.get('/api/health', (c) => c.json({ ok: true, service: 'vkinfratec', runtime: 'vercel-supabase' }));
 
   app.route('/api/auth', authRoutes);
   app.route('/api/ledger', ledgerRoutes);
@@ -29,9 +31,6 @@ export function createApp() {
     if (c.req.path.startsWith('/api/')) {
       return c.json({ error: 'API route not found' }, 404);
     }
-    if (c.env.ASSETS) {
-      return c.env.ASSETS.fetch(c.req.raw);
-    }
     return c.text('Not Found', 404);
   });
 
@@ -40,8 +39,4 @@ export function createApp() {
 
 const app = createApp();
 
-export default {
-  fetch(request: Request, env: EnvBindings, ctx: ExecutionContext) {
-    return app.fetch(request, env, ctx);
-  },
-};
+export default app;

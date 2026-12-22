@@ -43,11 +43,11 @@ export function buildLedgerFilter(
   const searchNeedle = query.q?.trim() ?? '';
   if (searchNeedle) {
     const searchCond = or(
-      sql`instr(lower(${transactions.details}), lower(${searchNeedle})) > 0`,
-      sql`instr(lower(COALESCE(${heads.nameEn}, '')), lower(${searchNeedle})) > 0`,
-      sql`instr(lower(COALESCE(${heads.nameHi}, '')), lower(${searchNeedle})) > 0`,
-      sql`instr(lower(COALESCE(${sites.name}, '')), lower(${searchNeedle})) > 0`,
-      sql`instr(lower(COALESCE(${users.name}, '')), lower(${searchNeedle})) > 0`
+      sql`strpos(lower(${transactions.details}), lower(${searchNeedle})) > 0`,
+      sql`strpos(lower(COALESCE(${heads.nameEn}, '')), lower(${searchNeedle})) > 0`,
+      sql`strpos(lower(COALESCE(${heads.nameHi}, '')), lower(${searchNeedle})) > 0`,
+      sql`strpos(lower(COALESCE(${sites.name}, '')), lower(${searchNeedle})) > 0`,
+      sql`strpos(lower(COALESCE(${users.name}, '')), lower(${searchNeedle})) > 0`
     );
     if (searchCond) conditions.push(searchCond);
   }
@@ -276,36 +276,31 @@ export async function fetchReviewerNotesMap(db: AppDatabase, transactionIds: str
   >();
   if (transactionIds.length === 0) return map;
 
-  try {
-    const rows = await db
-      .select({
-        id: reviewerNotes.id,
-        transactionId: reviewerNotes.transactionId,
-        authorId: reviewerNotes.authorId,
-        authorName: users.name,
-        note: reviewerNotes.note,
-        createdAt: reviewerNotes.createdAt,
-      })
-      .from(reviewerNotes)
-      .leftJoin(users, eq(reviewerNotes.authorId, users.id))
-      .where(inArray(reviewerNotes.transactionId, transactionIds))
-      .orderBy(asc(reviewerNotes.createdAt));
+  const rows = await db
+    .select({
+      id: reviewerNotes.id,
+      transactionId: reviewerNotes.transactionId,
+      authorId: reviewerNotes.authorId,
+      authorName: users.name,
+      note: reviewerNotes.note,
+      createdAt: reviewerNotes.createdAt,
+    })
+    .from(reviewerNotes)
+    .leftJoin(users, eq(reviewerNotes.authorId, users.id))
+    .where(inArray(reviewerNotes.transactionId, transactionIds))
+    .orderBy(asc(reviewerNotes.createdAt));
 
-    for (const r of rows) {
-      const arr = map.get(r.transactionId) ?? [];
-      arr.push({
-        id: r.id,
-        transactionId: r.transactionId,
-        authorId: r.authorId,
-        authorName: r.authorName ?? r.authorId,
-        note: r.note,
-        createdAt: r.createdAt,
-      });
-      map.set(r.transactionId, arr);
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!msg.includes('no such table: reviewer_notes')) throw err;
+  for (const r of rows) {
+    const arr = map.get(r.transactionId) ?? [];
+    arr.push({
+      id: r.id,
+      transactionId: r.transactionId,
+      authorId: r.authorId,
+      authorName: r.authorName ?? r.authorId,
+      note: r.note,
+      createdAt: r.createdAt,
+    });
+    map.set(r.transactionId, arr);
   }
   return map;
 }

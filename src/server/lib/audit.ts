@@ -1,4 +1,5 @@
-import type { AppDatabase } from '../types';
+import { sql } from 'drizzle-orm';
+import type { DbOrTx } from '../types';
 import { auditLogs } from '../db/schema';
 
 export interface AuditEntry {
@@ -24,7 +25,7 @@ export interface AuditEntry {
   after?: unknown;
 }
 
-export async function recordAudit(db: AppDatabase, entry: AuditEntry): Promise<void> {
+export async function recordAudit(db: DbOrTx, entry: AuditEntry): Promise<void> {
   await db.insert(auditLogs).values({
     id: `aud_${crypto.randomUUID()}`,
     entityType: entry.entityType,
@@ -38,35 +39,24 @@ export async function recordAudit(db: AppDatabase, entry: AuditEntry): Promise<v
 }
 
 /**
- * Prepare an idempotent audit insert inside an atomic D1 batch so parallel or
+ * Insert an idempotent audit row inside a Postgres transaction so parallel or
  * retried requests record at most one row per (entityType, entityId, action).
  */
-export function prepareAuditOnce(
-  d1: D1Database,
+export async function insertAuditOnce(
+  tx: DbOrTx,
   entry: AuditEntry & { now: number; dedupeAction?: string }
-): D1PreparedStatement {
+): Promise<void> {
   const dedupeAction = entry.dedupeAction ?? entry.action;
-  return d1
-    .prepare(
-      `INSERT INTO audit_logs (id, entity_type, entity_id, actor_id, action, before_json, after_json, created_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?
-       WHERE NOT EXISTS (
-         SELECT 1 FROM audit_logs WHERE entity_type = ? AND entity_id = ? AND action = ?
-       )`
+  const beforeJson = entry.before !== undefined ? JSON.stringify(entry.before) : null;
+  const afterJson = entry.after !== undefined ? JSON.stringify(entry.after) : null;
+  await tx.execute(sql`
+    INSERT INTO audit_logs (id, entity_type, entity_id, actor_id, action, before_json, after_json, created_at)
+    SELECT ${`aud_${crypto.randomUUID()}`}, ${entry.entityType}, ${entry.entityId}, ${entry.actorId}, ${entry.action}, ${beforeJson}, ${afterJson}, ${entry.now}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM audit_logs
+      WHERE entity_type = ${entry.entityType} AND entity_id = ${entry.entityId} AND action = ${dedupeAction}
     )
-    .bind(
-      `aud_${crypto.randomUUID()}`,
-      entry.entityType,
-      entry.entityId,
-      entry.actorId,
-      entry.action,
-      entry.before !== undefined ? JSON.stringify(entry.before) : null,
-      entry.after !== undefined ? JSON.stringify(entry.after) : null,
-      entry.now,
-      entry.entityType,
-      entry.entityId,
-      dedupeAction
-    );
+  `);
 }
 
 const REVIEWER_ACCESS_DEDUPE_MS = 10 * 60 * 1000;
@@ -76,7 +66,7 @@ const REVIEWER_ACCESS_DEDUPE_MS = 10 * 60 * 1000;
  * within a 10-minute window.
  */
 export async function recordReviewerAccessOnce(
-  d1: D1Database,
+  db: DbOrTx,
   entry: {
     actorId: string;
     entityType: 'transaction' | 'transaction_review' | 'salary_payee' | 'salary_payment';
@@ -92,28 +82,17 @@ export async function recordReviewerAccessOnce(
 ): Promise<void> {
   const now = Date.now();
   const cutoff = now - REVIEWER_ACCESS_DEDUPE_MS;
-  await d1
-    .prepare(
-      `INSERT INTO audit_logs (id, entity_type, entity_id, actor_id, action, before_json, after_json, created_at)
-       SELECT ?, ?, ?, ?, ?, NULL, ?, ?
-       WHERE NOT EXISTS (
-         SELECT 1 FROM audit_logs
-         WHERE actor_id = ? AND entity_type = ? AND entity_id = ? AND action = ? AND created_at >= ?
-       )`
+  const afterJson = entry.item ? JSON.stringify(entry.item) : null;
+  await db.execute(sql`
+    INSERT INTO audit_logs (id, entity_type, entity_id, actor_id, action, before_json, after_json, created_at)
+    SELECT ${`aud_${crypto.randomUUID()}`}, ${entry.entityType}, ${entry.entityId}, ${entry.actorId}, ${entry.action}, NULL, ${afterJson}, ${now}
+    WHERE NOT EXISTS (
+      SELECT 1 FROM audit_logs
+      WHERE actor_id = ${entry.actorId}
+        AND entity_type = ${entry.entityType}
+        AND entity_id = ${entry.entityId}
+        AND action = ${entry.action}
+        AND created_at >= ${cutoff}
     )
-    .bind(
-      `aud_${crypto.randomUUID()}`,
-      entry.entityType,
-      entry.entityId,
-      entry.actorId,
-      entry.action,
-      entry.item ? JSON.stringify(entry.item) : null,
-      now,
-      entry.actorId,
-      entry.entityType,
-      entry.entityId,
-      entry.action,
-      cutoff
-    )
-    .run();
+  `);
 }

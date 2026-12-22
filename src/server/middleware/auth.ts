@@ -26,8 +26,8 @@ export function setSessionCookie(c: Context<AppEnv>, token: string): void {
   });
 }
 
-export function getSessionSecret(env: EnvBindings): string {
-  const secret = env.SESSION_SECRET?.trim();
+export function getSessionSecret(env?: EnvBindings): string {
+  const secret = (env?.SESSION_SECRET ?? process.env.SESSION_SECRET ?? '').trim();
   if (!secret || secret.length < 16) {
     throw new Error('SESSION_SECRET binding is missing or too short (min 16 chars)');
   }
@@ -43,72 +43,21 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
       const payload = await verifySessionToken(token, secret);
       if (payload) {
         const db = c.get('db');
-        let found: {
-          id: string;
-          name: string;
-          phone: string;
-          role: 'owner' | 'supervisor';
-          sessionVersion: number;
-          canReviewOthers: boolean;
-          canReviewSalary: boolean;
-          isActive: boolean;
-        } | undefined;
-        try {
-          const rows = await db
-            .select({
-              id: users.id,
-              name: users.name,
-              phone: users.phone,
-              role: users.role,
-              sessionVersion: users.sessionVersion,
-              canReviewOthers: users.canReviewOthers,
-              canReviewSalary: users.canReviewSalary,
-              isActive: users.isActive,
-            })
-            .from(users)
-            .where(eq(users.id, payload.sub))
-            .limit(1);
-          found = rows[0];
-        } catch (err) {
-          // Pre-0012 / pre-0013 schema fallback so deploying code before migrations never logs everyone out
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes('can_review_salary')) {
-            const rows0012 = await db
-              .select({
-                id: users.id,
-                name: users.name,
-                phone: users.phone,
-                role: users.role,
-                sessionVersion: users.sessionVersion,
-                canReviewOthers: users.canReviewOthers,
-                isActive: users.isActive,
-              })
-              .from(users)
-              .where(eq(users.id, payload.sub))
-              .limit(1);
-            if (rows0012[0]) {
-              found = { ...rows0012[0], canReviewSalary: false };
-            }
-          } else if (msg.includes('can_review_others')) {
-            const legacyRows = await db
-              .select({
-                id: users.id,
-                name: users.name,
-                phone: users.phone,
-                role: users.role,
-                sessionVersion: users.sessionVersion,
-                isActive: users.isActive,
-              })
-              .from(users)
-              .where(eq(users.id, payload.sub))
-              .limit(1);
-            if (legacyRows[0]) {
-              found = { ...legacyRows[0], canReviewOthers: false, canReviewSalary: false };
-            }
-          } else {
-            throw err;
-          }
-        }
+        const rows = await db
+          .select({
+            id: users.id,
+            name: users.name,
+            phone: users.phone,
+            role: users.role,
+            sessionVersion: users.sessionVersion,
+            canReviewOthers: users.canReviewOthers,
+            canReviewSalary: users.canReviewSalary,
+            isActive: users.isActive,
+          })
+          .from(users)
+          .where(eq(users.id, payload.sub))
+          .limit(1);
+        const found = rows[0];
         const tokenVersion = payload.sv ?? 0;
         if (found && found.isActive && tokenVersion === found.sessionVersion) {
           const canReviewOthers = found.role === 'supervisor' && Boolean(found.canReviewOthers);

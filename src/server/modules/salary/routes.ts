@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, desc, eq, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, isNull, ne } from 'drizzle-orm';
 import type { AppEnv } from '../../types';
 import { salaryPayees, salaryPayments, sites, users } from '../../db/schema';
 import {
@@ -9,7 +9,7 @@ import {
   UpdateSalaryPayeeSchema,
 } from '../../../shared/schemas';
 import { canViewSalary, requireAuth, requireOwner, requireOwnerOrSalaryReviewer } from '../../middleware/auth';
-import { prepareAuditOnce, recordAudit, recordReviewerAccessOnce } from '../../lib/audit';
+import { insertAuditOnce, recordAudit, recordReviewerAccessOnce } from '../../lib/audit';
 import { csvCell } from '../../lib/csv';
 import { computeSalarySummaries } from './helpers';
 
@@ -30,7 +30,7 @@ salaryRoutes.get('/payees', requireOwnerOrSalaryReviewer, async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
   if (actor.role === 'supervisor' && actor.canReviewOthers) {
-    await recordReviewerAccessOnce(c.env.DB, {
+    await recordReviewerAccessOnce(db, {
       actorId: actor.id,
       entityType: 'salary_payee',
       entityId: 'list',
@@ -205,7 +205,7 @@ salaryRoutes.get('/payments', requireOwnerOrSalaryReviewer, async (c) => {
   const payeeFilter = c.req.query('payeeId')?.trim() || '';
   if (actor.role === 'supervisor' && actor.canReviewOthers) {
     const scopeKey = monthFilter || payeeFilter ? `list:${monthFilter}:${payeeFilter}` : 'list';
-    await recordReviewerAccessOnce(c.env.DB, {
+    await recordReviewerAccessOnce(db, {
       actorId: actor.id,
       entityType: 'salary_payment',
       entityId: scopeKey,
@@ -368,9 +368,7 @@ salaryRoutes.put('/payments/:id/proof', requireOwner, async (c) => {
   }
 
   const proofPhotoKey = `salary-proofs/${existing.month}/${existing.id}.${ext}`;
-  await c.env.RECEIPTS.put(proofPhotoKey, bytes, {
-    httpMetadata: { contentType },
-  });
+  await c.get('storage').put(proofPhotoKey, bytes, contentType);
 
   const now = Date.now();
   await db
@@ -423,15 +421,18 @@ salaryRoutes.post('/payments/:id/cancel', requireOwner, async (c) => {
     updatedAt: now,
   };
 
-  await c.env.DB.batch([
-    c.env.DB
-      .prepare(
-        `UPDATE salary_payments
-         SET cancelled_at = ?, cancelled_by = ?, cancel_reason = ?, updated_at = ?
-         WHERE id = ? AND cancelled_at IS NULL`
-      )
-      .bind(now, actor.id, reason, now, id),
-    prepareAuditOnce(c.env.DB, {
+  await db.transaction(async (trx) => {
+    await trx
+      .update(salaryPayments)
+      .set({
+        cancelledAt: now,
+        cancelledBy: actor.id,
+        cancelReason: reason,
+        updatedAt: now,
+      })
+      .where(and(eq(salaryPayments.id, id), isNull(salaryPayments.cancelledAt)));
+
+    await insertAuditOnce(trx, {
       entityType: 'salary_payment',
       entityId: id,
       actorId: actor.id,
@@ -439,8 +440,8 @@ salaryRoutes.post('/payments/:id/cancel', requireOwner, async (c) => {
       before: existing,
       after: updated,
       now,
-    }),
-  ]);
+    });
+  });
 
   const fresh = (await db.select().from(salaryPayments).where(eq(salaryPayments.id, id)).limit(1))[0] ?? updated;
   return c.json({ ok: true, idempotent: false, payment: fresh });
@@ -467,15 +468,17 @@ salaryRoutes.post('/payments/:id/resolve-mismatch', requireOwner, async (c) => {
     updatedAt: now,
   };
 
-  await c.env.DB.batch([
-    c.env.DB
-      .prepare(
-        `UPDATE salary_payments
-         SET mismatch_resolved_at = ?, mismatch_resolved_by = ?, updated_at = ?
-         WHERE id = ? AND mismatch_resolved_at IS NULL`
-      )
-      .bind(now, actor.id, now, id),
-    prepareAuditOnce(c.env.DB, {
+  await db.transaction(async (trx) => {
+    await trx
+      .update(salaryPayments)
+      .set({
+        mismatchResolvedAt: now,
+        mismatchResolvedBy: actor.id,
+        updatedAt: now,
+      })
+      .where(and(eq(salaryPayments.id, id), isNull(salaryPayments.mismatchResolvedAt)));
+
+    await insertAuditOnce(trx, {
       entityType: 'salary_payment',
       entityId: id,
       actorId: actor.id,
@@ -483,8 +486,8 @@ salaryRoutes.post('/payments/:id/resolve-mismatch', requireOwner, async (c) => {
       before: existing,
       after: updated,
       now,
-    }),
-  ]);
+    });
+  });
 
   return c.json({ ok: true, idempotent: false, payment: updated });
 });
@@ -638,16 +641,25 @@ salaryRoutes.post('/payments/:id/courier-confirm', async (c) => {
   }
 
   const now = Date.now();
-  const batchRes = await c.env.DB.batch([
-    c.env.DB
-      .prepare(
-        `UPDATE salary_payments
-         SET courier_confirmed_at = ?, courier_confirmed_by = ?, updated_at = ?
-         WHERE id = ? AND courier_supervisor_id = ? AND cancelled_at IS NULL AND courier_confirmed_at IS NULL
-         RETURNING *`
+  const won = await db.transaction(async (trx) => {
+    const updatedRows = await trx
+      .update(salaryPayments)
+      .set({
+        courierConfirmedAt: now,
+        courierConfirmedBy: user.id,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(salaryPayments.id, id),
+          eq(salaryPayments.courierSupervisorId, user.id),
+          isNull(salaryPayments.cancelledAt),
+          isNull(salaryPayments.courierConfirmedAt)
+        )
       )
-      .bind(now, user.id, now, id, user.id),
-    prepareAuditOnce(c.env.DB, {
+      .returning();
+
+    await insertAuditOnce(trx, {
       entityType: 'salary_payment',
       entityId: id,
       actorId: user.id,
@@ -655,11 +667,11 @@ salaryRoutes.post('/payments/:id/courier-confirm', async (c) => {
       before: existing,
       after: { ...existing, courierConfirmedAt: now, courierConfirmedBy: user.id, updatedAt: now },
       now,
-    }),
-  ]);
+    });
+    return updatedRows.length > 0;
+  });
 
   const fresh = (await db.select().from(salaryPayments).where(eq(salaryPayments.id, id)).limit(1))[0] ?? existing;
-  const won = (batchRes[0]?.results.length ?? 0) > 0;
   return c.json({ ok: true, idempotent: !won, payment: fresh });
 });
 
@@ -711,9 +723,7 @@ salaryRoutes.post('/payments/:id/courier-deposit', async (c) => {
   }
 
   const depositSlipKey = `salary-slips/${existing.month}/${existing.id}.${ext}`;
-  await c.env.RECEIPTS.put(depositSlipKey, bytes, {
-    httpMetadata: { contentType },
-  });
+  await c.get('storage').put(depositSlipKey, bytes, contentType);
 
   const now = Date.now();
   const isMismatch = depositedAmountPaise !== existing.amountPaise;
@@ -727,17 +737,28 @@ salaryRoutes.post('/payments/:id/courier-deposit', async (c) => {
     updatedAt: now,
   };
 
-  const stmts: D1PreparedStatement[] = [
-    c.env.DB
-      .prepare(
-        `UPDATE salary_payments
-         SET courier_deposited_at = ?, courier_deposited_by = ?, deposited_amount_paise = ?,
-             deposit_slip_key = ?, deposit_mismatch_flag = ?, updated_at = ?
-         WHERE id = ? AND courier_supervisor_id = ? AND cancelled_at IS NULL
-           AND courier_confirmed_at IS NOT NULL AND courier_deposited_at IS NULL`
-      )
-      .bind(now, user.id, depositedAmountPaise, depositSlipKey, isMismatch ? 1 : 0, now, id, user.id),
-    prepareAuditOnce(c.env.DB, {
+  await db.transaction(async (trx) => {
+    await trx
+      .update(salaryPayments)
+      .set({
+        courierDepositedAt: now,
+        courierDepositedBy: user.id,
+        depositedAmountPaise,
+        depositSlipKey,
+        depositMismatchFlag: isMismatch,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(salaryPayments.id, id),
+          eq(salaryPayments.courierSupervisorId, user.id),
+          isNull(salaryPayments.cancelledAt),
+          isNotNull(salaryPayments.courierConfirmedAt),
+          isNull(salaryPayments.courierDepositedAt)
+        )
+      );
+
+    await insertAuditOnce(trx, {
       entityType: 'salary_payment',
       entityId: id,
       actorId: user.id,
@@ -745,12 +766,10 @@ salaryRoutes.post('/payments/:id/courier-deposit', async (c) => {
       before: existing,
       after: updated,
       now,
-    }),
-  ];
+    });
 
-  if (isMismatch) {
-    stmts.push(
-      prepareAuditOnce(c.env.DB, {
+    if (isMismatch) {
+      await insertAuditOnce(trx, {
         entityType: 'salary_payment',
         entityId: id,
         actorId: user.id,
@@ -758,11 +777,9 @@ salaryRoutes.post('/payments/:id/courier-deposit', async (c) => {
         before: { expectedPaise: existing.amountPaise },
         after: { expectedPaise: existing.amountPaise, depositedAmountPaise },
         now,
-      })
-    );
-  }
-
-  await c.env.DB.batch(stmts);
+      });
+    }
+  });
   const fresh = (await db.select().from(salaryPayments).where(eq(salaryPayments.id, id)).limit(1))[0] ?? updated;
   return c.json({ ok: true, payment: fresh });
 });
@@ -867,15 +884,23 @@ salaryRoutes.post('/payments/:id/payee-confirm', async (c) => {
     updatedAt: now,
   };
 
-  await c.env.DB.batch([
-    c.env.DB
-      .prepare(
-        `UPDATE salary_payments
-         SET payee_confirmed_at = ?, payee_confirmed_by = ?, updated_at = ?
-         WHERE id = ? AND cancelled_at IS NULL AND payee_confirmed_at IS NULL`
-      )
-      .bind(now, user.id, now, id),
-    prepareAuditOnce(c.env.DB, {
+  await db.transaction(async (trx) => {
+    await trx
+      .update(salaryPayments)
+      .set({
+        payeeConfirmedAt: now,
+        payeeConfirmedBy: user.id,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(salaryPayments.id, id),
+          isNull(salaryPayments.cancelledAt),
+          isNull(salaryPayments.payeeConfirmedAt)
+        )
+      );
+
+    await insertAuditOnce(trx, {
       entityType: 'salary_payment',
       entityId: id,
       actorId: user.id,
@@ -883,8 +908,8 @@ salaryRoutes.post('/payments/:id/payee-confirm', async (c) => {
       before: existing,
       after: updated,
       now,
-    }),
-  ]);
+    });
+  });
 
   const fresh = (await db.select().from(salaryPayments).where(eq(salaryPayments.id, id)).limit(1))[0] ?? updated;
   return c.json({ ok: true, idempotent: false, payment: fresh });
@@ -906,10 +931,10 @@ salaryRoutes.get('/payments/:id/proof', async (c) => {
     return c.json({ error: 'Forbidden' }, 403);
   }
 
-  const obj = await c.env.RECEIPTS.get(existing.proofPhotoKey);
+  const obj = await c.get('storage').get(existing.proofPhotoKey);
   if (!obj) return c.json({ error: 'Proof photo missing in storage' }, 404);
   if (user.role === 'supervisor' && user.canReviewOthers && !isLinkedPayee) {
-    await recordReviewerAccessOnce(c.env.DB, {
+    await recordReviewerAccessOnce(db, {
       actorId: user.id,
       entityType: 'salary_payment',
       entityId: id,
@@ -919,7 +944,7 @@ salaryRoutes.get('/payments/:id/proof', async (c) => {
   }
   return new Response(obj.body, {
     headers: {
-      'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg',
+      'Content-Type': obj.contentType || 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
     },
   });
@@ -940,10 +965,10 @@ salaryRoutes.get('/payments/:id/deposit-slip', async (c) => {
     return c.json({ error: 'Forbidden' }, 403);
   }
 
-  const obj = await c.env.RECEIPTS.get(existing.depositSlipKey);
+  const obj = await c.get('storage').get(existing.depositSlipKey);
   if (!obj) return c.json({ error: 'Deposit slip missing in storage' }, 404);
   if (user.role === 'supervisor' && user.canReviewOthers && !isLinkedPayee && !isCourier) {
-    await recordReviewerAccessOnce(c.env.DB, {
+    await recordReviewerAccessOnce(db, {
       actorId: user.id,
       entityType: 'salary_payment',
       entityId: id,
@@ -953,7 +978,7 @@ salaryRoutes.get('/payments/:id/deposit-slip', async (c) => {
   }
   return new Response(obj.body, {
     headers: {
-      'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg',
+      'Content-Type': obj.contentType || 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
     },
   });
