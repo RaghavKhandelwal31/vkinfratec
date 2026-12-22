@@ -87,9 +87,9 @@ async function main() {
   if (!dumpDir) {
     throw new Error('Pass --dump-dir <path containing <table>.json exports from D1>');
   }
-  const databaseUrl = process.env.DATABASE_URL?.trim();
-  if (!databaseUrl) {
-    throw new Error('DATABASE_URL env var is required');
+  const databaseUrl = (process.env.DATABASE_URL ?? process.env.POSTGRES_URL ?? '').trim();
+  if (!dryRun && !databaseUrl) {
+    throw new Error('DATABASE_URL (or POSTGRES_URL) env var is required');
   }
 
   const loaded = new Map<string, Array<Record<string, unknown>>>();
@@ -166,8 +166,12 @@ async function main() {
   }
 
   if (receiptsDir) {
-    const supabaseUrl = process.env.SUPABASE_URL?.trim();
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    const supabaseUrl = (process.env.SUPABASE_URL?.trim() || 'https://afqdjmyyajdcfbnegbsf.supabase.co');
+    const serviceRoleKey = (
+      process.env.SUPABASE_SERVICE_ROLE_KEY ??
+      process.env.SUPABASE_SECRET_KEY ??
+      ''
+    ).trim();
     const bucket = process.env.SUPABASE_STORAGE_BUCKET?.trim() || 'vkinfratec-receipts';
     if (!supabaseUrl || !serviceRoleKey) {
       throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required when --receipts-dir is set');
