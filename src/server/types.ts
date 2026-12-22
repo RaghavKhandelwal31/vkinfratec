@@ -19,6 +19,7 @@ export interface ObjectStorage {
 export interface EnvBindings {
   SESSION_SECRET?: string;
   DATABASE_URL?: string;
+  POSTGRES_URL?: string;
   SUPABASE_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   SUPABASE_STORAGE_BUCKET?: string;

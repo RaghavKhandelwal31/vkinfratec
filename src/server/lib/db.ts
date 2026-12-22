@@ -8,9 +8,15 @@ let cachedUrl = '';
 
 export function getDatabase(env: EnvBindings): AppDatabase {
   if (env.DB) return env.DB;
-  const connectionString = (env.DATABASE_URL ?? process.env.DATABASE_URL ?? '').trim();
+  const connectionString = (
+    env.DATABASE_URL ??
+    process.env.DATABASE_URL ??
+    env.POSTGRES_URL ??
+    process.env.POSTGRES_URL ??
+    ''
+  ).trim();
   if (!connectionString) {
-    throw new Error('DATABASE_URL environment variable is required');
+    throw new Error('DATABASE_URL (or POSTGRES_URL) environment variable is required');
   }
   if (!cachedDb || cachedUrl !== connectionString) {
     const client = postgres(connectionString, {
