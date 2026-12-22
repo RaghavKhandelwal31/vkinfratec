@@ -20,10 +20,13 @@ export function getDatabase(env: EnvBindings): AppDatabase {
   }
   if (!cachedDb || cachedUrl !== connectionString) {
     const client = postgres(connectionString, {
-      prepare: false, // required for Supabase Transaction Pooler (PgBouncer)
-      max: 5,
-      idle_timeout: 20,
-      connect_timeout: 15,
+      prepare: false, // required for Supabase Transaction Pooler (Supavisor :6543)
+      fetch_types: false, // avoid extra pg_type round-trips through pooler
+      max_pipeline: 1, // Supavisor transaction mode stalls when queries are pipelined
+      max: 2, // small per-isolate pool; serverless isolates share via Fluid Compute
+      idle_timeout: 10,
+      connect_timeout: 10,
+      max_lifetime: 300,
     });
     cachedDb = drizzle(client, { schema });
     cachedUrl = connectionString;

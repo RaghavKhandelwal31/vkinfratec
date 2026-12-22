@@ -54,6 +54,9 @@ export function createSupabaseStorage(env: EnvBindings): ObjectStorage {
     async get(key: string) {
       const { data, error } = await client.storage.from(bucket).download(key);
       if (error || !data) {
+        if (error) {
+          console.error('[storage] download failed:', error.message);
+        }
         return null;
       }
       const contentType = data.type || 'application/octet-stream';
