@@ -1,7 +1,7 @@
-import { and, eq, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { AppDatabase } from '../../types';
-import { prepareAuditOnce } from '../../lib/audit';
-import { cashHandovers, correctionRequests, transactions } from '../../db/schema';
+import { insertAuditOnce } from '../../lib/audit';
+import { cashHandovers, correctionRequests, transactionReviews, transactions } from '../../db/schema';
 
 export type HandoverRow = typeof cashHandovers.$inferSelect;
 export type TransactionRow = typeof transactions.$inferSelect;
@@ -28,7 +28,6 @@ export async function findHandoverForTransaction(
 
 /** Atomically cancel a pending or disputed handover (no money entry exists) and record audit. */
 export async function cancelPendingOrDisputedHandover(
-  d1: D1Database,
   db: AppDatabase,
   input: { actorId: string; handover: HandoverRow; reason: string; now: number }
 ): Promise<HandoverRow | null> {
@@ -40,15 +39,23 @@ export async function cancelPendingOrDisputedHandover(
     cancelReason: input.reason,
   };
 
-  const stmts: D1PreparedStatement[] = [
-    d1
-      .prepare(
-        `UPDATE cash_handovers
-         SET status = 'cancelled', cancelled_at = ?, cancelled_by = ?, cancel_reason = ?
-         WHERE id = ? AND status IN ('pending', 'disputed')`
-      )
-      .bind(input.now, input.actorId, input.reason, input.handover.id),
-    prepareAuditOnce(d1, {
+  await db.transaction(async (trx) => {
+    await trx
+      .update(cashHandovers)
+      .set({
+        status: 'cancelled',
+        cancelledAt: input.now,
+        cancelledBy: input.actorId,
+        cancelReason: input.reason,
+      })
+      .where(
+        and(
+          eq(cashHandovers.id, input.handover.id),
+          inArray(cashHandovers.status, ['pending', 'disputed'])
+        )
+      );
+
+    await insertAuditOnce(trx, {
       entityType: 'cash_handover',
       entityId: input.handover.id,
       actorId: input.actorId,
@@ -56,10 +63,9 @@ export async function cancelPendingOrDisputedHandover(
       before: input.handover,
       after: updatedHandover,
       now: input.now,
-    }),
-  ];
+    });
+  });
 
-  await d1.batch(stmts);
   const fresh = (
     await db.select().from(cashHandovers).where(eq(cashHandovers.id, input.handover.id)).limit(1)
   )[0];
@@ -71,7 +77,6 @@ export async function cancelPendingOrDisputedHandover(
  * close open correction requests, reopen review history, and record audit logs.
  */
 export async function cancelTransactionAndHandoverAtomically(
-  d1: D1Database,
   db: AppDatabase,
   input: {
     actorId: string;
@@ -86,28 +91,30 @@ export async function cancelTransactionAndHandoverAtomically(
   handover: HandoverRow | null;
   closedCorrectionsCount: number;
 }> {
-  const stmts: D1PreparedStatement[] = [];
   let updatedHandover: HandoverRow | null = input.handover;
   let updatedTx: TransactionRow | null = input.tx;
-  let pendingCorrections: Array<typeof correctionRequests.$inferSelect> = [];
+  let closedCorrectionsCount = 0;
 
-  if (input.handover && input.handover.status !== 'cancelled') {
-    updatedHandover = {
-      ...input.handover,
-      status: 'cancelled',
-      cancelledAt: input.now,
-      cancelledBy: input.actorId,
-      cancelReason: input.handoverReason,
-    };
-    stmts.push(
-      d1
-        .prepare(
-          `UPDATE cash_handovers
-           SET status = 'cancelled', cancelled_at = ?, cancelled_by = ?, cancel_reason = ?
-           WHERE id = ? AND status != 'cancelled'`
-        )
-        .bind(input.now, input.actorId, input.handoverReason, input.handover.id),
-      prepareAuditOnce(d1, {
+  await db.transaction(async (trx) => {
+    if (input.handover && input.handover.status !== 'cancelled') {
+      updatedHandover = {
+        ...input.handover,
+        status: 'cancelled',
+        cancelledAt: input.now,
+        cancelledBy: input.actorId,
+        cancelReason: input.handoverReason,
+      };
+      await trx
+        .update(cashHandovers)
+        .set({
+          status: 'cancelled',
+          cancelledAt: input.now,
+          cancelledBy: input.actorId,
+          cancelReason: input.handoverReason,
+        })
+        .where(and(eq(cashHandovers.id, input.handover.id), ne(cashHandovers.status, 'cancelled')));
+
+      await insertAuditOnce(trx, {
         entityType: 'cash_handover',
         entityId: input.handover.id,
         actorId: input.actorId,
@@ -115,62 +122,71 @@ export async function cancelTransactionAndHandoverAtomically(
         before: input.handover,
         after: updatedHandover,
         now: input.now,
-      })
-    );
-  }
+      });
+    }
 
-  if (input.tx && !input.tx.cancelledAt) {
-    pendingCorrections = await db
-      .select()
-      .from(correctionRequests)
-      .where(and(eq(correctionRequests.transactionId, input.tx.id), eq(correctionRequests.status, 'pending')));
+    if (input.tx && !input.tx.cancelledAt) {
+      const pendingCorrections = await trx
+        .select()
+        .from(correctionRequests)
+        .where(
+          and(
+            eq(correctionRequests.transactionId, input.tx.id),
+            eq(correctionRequests.status, 'pending')
+          )
+        );
+      closedCorrectionsCount = pendingCorrections.length;
 
-    updatedTx = {
-      ...input.tx,
-      cancelledAt: input.now,
-      cancelledBy: input.actorId,
-      cancelReason: input.txReason,
-      reviewStatus: 'unreviewed',
-      reviewedBy: null,
-      reviewedAt: null,
-      updatedAt: input.now,
-    };
+      updatedTx = {
+        ...input.tx,
+        cancelledAt: input.now,
+        cancelledBy: input.actorId,
+        cancelReason: input.txReason,
+        reviewStatus: 'unreviewed',
+        reviewedBy: null,
+        reviewedAt: null,
+        updatedAt: input.now,
+      };
 
-    const reviewNote = `Cancelled: ${input.txReason}`;
-    stmts.push(
-      d1
-        .prepare(
-          `UPDATE transactions
-           SET cancelled_at = ?, cancelled_by = ?, cancel_reason = ?,
-               review_status = 'unreviewed', reviewed_by = NULL, reviewed_at = NULL, updated_at = ?
-           WHERE id = ? AND cancelled_at IS NULL`
+      const reviewNote = `Cancelled: ${input.txReason}`;
+      await trx
+        .update(transactions)
+        .set({
+          cancelledAt: input.now,
+          cancelledBy: input.actorId,
+          cancelReason: input.txReason,
+          reviewStatus: 'unreviewed',
+          reviewedBy: null,
+          reviewedAt: null,
+          updatedAt: input.now,
+        })
+        .where(and(eq(transactions.id, input.tx.id), isNull(transactions.cancelledAt)));
+
+      await trx.execute(sql`
+        INSERT INTO transaction_reviews (id, transaction_id, actor_id, actor_role, action, note, photo_key, created_at)
+        SELECT ${`rev_${crypto.randomUUID()}`}, ${input.tx.id}, ${input.actorId}, 'owner', 'reopened', ${reviewNote}, NULL, ${input.now}
+        WHERE NOT EXISTS (
+          SELECT 1 FROM transaction_reviews
+          WHERE transaction_id = ${input.tx.id} AND action = 'reopened' AND note = ${reviewNote}
         )
-        .bind(input.now, input.actorId, input.txReason, input.now, input.tx.id),
-      d1
-        .prepare(
-          `INSERT INTO transaction_reviews (id, transaction_id, actor_id, actor_role, action, note, photo_key, created_at)
-           SELECT ?, ?, ?, 'owner', 'reopened', ?, NULL, ?
-           WHERE NOT EXISTS (
-             SELECT 1 FROM transaction_reviews WHERE transaction_id = ? AND action = 'reopened' AND note = ?
-           )`
-        )
-        .bind(
-          `rev_${crypto.randomUUID()}`,
-          input.tx.id,
-          input.actorId,
-          reviewNote,
-          input.now,
-          input.tx.id,
-          reviewNote
-        ),
-      d1
-        .prepare(
-          `UPDATE correction_requests
-           SET status = 'rejected', reviewed_by = ?, reviewed_at = ?, review_note = ?
-           WHERE transaction_id = ? AND status = 'pending'`
-        )
-        .bind(input.actorId, input.now, `Closed: entry cancelled (${input.txReason})`, input.tx.id),
-      prepareAuditOnce(d1, {
+      `);
+
+      await trx
+        .update(correctionRequests)
+        .set({
+          status: 'rejected',
+          reviewedBy: input.actorId,
+          reviewedAt: input.now,
+          reviewNote: `Closed: entry cancelled (${input.txReason})`,
+        })
+        .where(
+          and(
+            eq(correctionRequests.transactionId, input.tx.id),
+            eq(correctionRequests.status, 'pending')
+          )
+        );
+
+      await insertAuditOnce(trx, {
         entityType: 'transaction',
         entityId: input.tx.id,
         actorId: input.actorId,
@@ -178,12 +194,10 @@ export async function cancelTransactionAndHandoverAtomically(
         before: input.tx,
         after: updatedTx,
         now: input.now,
-      })
-    );
+      });
 
-    for (const cr of pendingCorrections) {
-      stmts.push(
-        prepareAuditOnce(d1, {
+      for (const cr of pendingCorrections) {
+        await insertAuditOnce(trx, {
           entityType: 'correction_request',
           entityId: cr.id,
           actorId: input.actorId,
@@ -197,18 +211,17 @@ export async function cancelTransactionAndHandoverAtomically(
             reviewNote: `Closed: entry cancelled (${input.txReason})`,
           },
           now: input.now,
-        })
-      );
+        });
+      }
     }
-  }
+  });
 
-  if (stmts.length > 0) {
-    await d1.batch(stmts);
-  }
+  // Unused import guard check
+  void transactionReviews;
 
   return {
     transaction: updatedTx,
     handover: updatedHandover,
-    closedCorrectionsCount: pendingCorrections.length,
+    closedCorrectionsCount,
   };
 }

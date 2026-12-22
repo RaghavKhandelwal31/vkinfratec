@@ -41,7 +41,7 @@ import {
   VoidCashCountSchema,
 } from '../../../shared/schemas';
 import { hashPin } from '../../lib/crypto';
-import { prepareAuditOnce, recordAudit } from '../../lib/audit';
+import { insertAuditOnce, recordAudit } from '../../lib/audit';
 import { csvCell } from '../../lib/csv';
 import {
   cancelPendingOrDisputedHandover,
@@ -655,8 +655,8 @@ adminRoutes.post('/correction-requests/:id/approve', async (c) => {
     updatedAt: now,
   };
 
-  const batchRes = await db.batch([
-    db
+  const cr = await db.transaction(async (trx) => {
+    const claimed = await trx
       .update(correctionRequests)
       .set({
         status: 'approved',
@@ -665,8 +665,9 @@ adminRoutes.post('/correction-requests/:id/approve', async (c) => {
         reviewNote: parsed.data.reviewNote?.trim() || null,
       })
       .where(and(eq(correctionRequests.id, reqId), eq(correctionRequests.status, 'pending')))
-      .returning(),
-    db
+      .returning();
+    if (!claimed[0]) return null;
+    await trx
       .update(transactions)
       .set({
         amountPaise: updatedTx.amountPaise,
@@ -678,8 +679,8 @@ adminRoutes.post('/correction-requests/:id/approve', async (c) => {
         reviewedAt: null,
         updatedAt: updatedTx.updatedAt,
       })
-      .where(eq(transactions.id, existingTx.id)),
-    db.insert(transactionReviews).values({
+      .where(eq(transactions.id, existingTx.id));
+    await trx.insert(transactionReviews).values({
       id: `rev_${crypto.randomUUID()}`,
       transactionId: existingTx.id,
       actorId: actor.id,
@@ -688,10 +689,9 @@ adminRoutes.post('/correction-requests/:id/approve', async (c) => {
       note: `Correction approved: ${existingCr.reason}`,
       photoKey: null,
       createdAt: now,
-    }),
-  ]);
-
-  const cr = batchRes[0][0];
+    });
+    return claimed[0];
+  });
   if (!cr) {
     return c.json({ error: 'Correction request already processed' }, 409);
   }
@@ -845,7 +845,7 @@ adminRoutes.post('/handovers/:id/cancel', async (c) => {
   const reason = parsed.data.reason;
 
   if (existing.status === 'pending' || existing.status === 'disputed') {
-    const cancelled = await cancelPendingOrDisputedHandover(c.env.DB, db, {
+    const cancelled = await cancelPendingOrDisputedHandover(db, {
       actorId: actor.id,
       handover: existing,
       reason,
@@ -867,7 +867,7 @@ adminRoutes.post('/handovers/:id/cancel', async (c) => {
     .limit(1);
   const linkedTx = linkedTxRows[0] ?? null;
 
-  const result = await cancelTransactionAndHandoverAtomically(c.env.DB, db, {
+  const result = await cancelTransactionAndHandoverAtomically(db, {
     actorId: actor.id,
     tx: linkedTx,
     handover: existing,
@@ -1197,16 +1197,17 @@ adminRoutes.post('/cash-counts/:id/void', async (c) => {
     }
   }
 
-  const d1 = c.env.DB;
-  const stmts: D1PreparedStatement[] = [
-    d1
-      .prepare(
-        `UPDATE cash_counts
-         SET voided_at = ?, voided_by = ?, void_reason = ?
-         WHERE id = ? AND voided_at IS NULL`
-      )
-      .bind(now, actor.id, reason, id),
-    prepareAuditOnce(d1, {
+  await db.transaction(async (trx) => {
+    await trx
+      .update(cashCounts)
+      .set({
+        voidedAt: now,
+        voidedBy: actor.id,
+        voidReason: reason,
+      })
+      .where(and(eq(cashCounts.id, id), isNull(cashCounts.voidedAt)));
+
+    await insertAuditOnce(trx, {
       entityType: 'cash_count',
       entityId: id,
       actorId: actor.id,
@@ -1214,48 +1215,32 @@ adminRoutes.post('/cash-counts/:id/void', async (c) => {
       before: existing,
       after: updatedCount,
       now,
-    }),
-  ];
+    });
 
-  if (linkedReq) {
-    const reopenedReq = {
-      ...linkedReq,
-      status: 'pending' as const,
-      cashCountId: null,
-      submittedAt: null,
-    };
-    stmts.push(
-      d1
-        .prepare(
-          `UPDATE cash_count_requests
-           SET status = 'pending', cash_count_id = NULL, submitted_at = NULL
-           WHERE id = ? AND status = 'submitted'`
-        )
-        .bind(linkedReq.id),
-      d1
-        .prepare(
-          `INSERT INTO audit_logs (id, entity_type, entity_id, actor_id, action, before_json, after_json, created_at)
-           SELECT ?, 'cash_count_request', ?, ?, 'reopen_on_void', ?, ?, ?
-           WHERE NOT EXISTS (
-             SELECT 1 FROM audit_logs
-             WHERE entity_type = 'cash_count_request' AND entity_id = ? AND action = 'reopen_on_void'
-               AND json_extract(after_json, '$.voidedCountId') = ?
-           )`
-        )
-        .bind(
-          `aud_${crypto.randomUUID()}`,
-          linkedReq.id,
-          actor.id,
-          JSON.stringify(linkedReq),
-          JSON.stringify({ ...reopenedReq, voidedCountId: id }),
-          now,
-          linkedReq.id,
-          id
-        )
-    );
-  }
+    if (linkedReq) {
+      const reopenedReq = {
+        ...linkedReq,
+        status: 'pending' as const,
+        cashCountId: null,
+        submittedAt: null,
+      };
+      await trx
+        .update(cashCountRequests)
+        .set({ status: 'pending', cashCountId: null, submittedAt: null })
+        .where(and(eq(cashCountRequests.id, linkedReq.id), eq(cashCountRequests.status, 'submitted')));
 
-  await d1.batch(stmts);
+      await trx.execute(sql`
+        INSERT INTO audit_logs (id, entity_type, entity_id, actor_id, action, before_json, after_json, created_at)
+        SELECT ${`aud_${crypto.randomUUID()}`}, 'cash_count_request', ${linkedReq.id}, ${actor.id}, 'reopen_on_void',
+               ${JSON.stringify(linkedReq)}, ${JSON.stringify({ ...reopenedReq, voidedCountId: id })}, ${now}
+        WHERE NOT EXISTS (
+          SELECT 1 FROM audit_logs
+          WHERE entity_type = 'cash_count_request' AND entity_id = ${linkedReq.id} AND action = 'reopen_on_void'
+            AND (after_json::jsonb ->> 'voidedCountId') = ${id}
+        )
+      `);
+    }
+  });
   const freshCount = (await db.select().from(cashCounts).where(eq(cashCounts.id, id)).limit(1))[0] ?? updatedCount;
 
   return c.json({
@@ -1312,15 +1297,10 @@ adminRoutes.get('/reviews', async (c) => {
 
   let noteTxnIds: string[] = [];
   if (!includeChecked) {
-    try {
-      const noteRows = await db
-        .select({ transactionId: reviewerNotes.transactionId })
-        .from(reviewerNotes);
-      noteTxnIds = [...new Set(noteRows.map((r) => r.transactionId))];
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('no such table: reviewer_notes')) throw err;
-    }
+    const noteRows = await db
+      .select({ transactionId: reviewerNotes.transactionId })
+      .from(reviewerNotes);
+    noteTxnIds = [...new Set(noteRows.map((r) => r.transactionId))];
   }
 
   const rows = await (includeChecked
@@ -1561,18 +1541,10 @@ adminRoutes.get('/daily-summary', async (c) => {
     ),
   ]);
 
-  const reviewerNotesCount = await (async () => {
-    try {
-      const r = await db
-        .select({ count: sql<number>`COUNT(DISTINCT ${reviewerNotes.transactionId})` })
-        .from(reviewerNotes);
-      return Number(r[0]?.count ?? 0);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes('no such table: reviewer_notes')) throw err;
-      return 0;
-    }
-  })();
+  const reviewerNotesCountRow = await db
+    .select({ count: sql<number>`COUNT(DISTINCT ${reviewerNotes.transactionId})` })
+    .from(reviewerNotes);
+  const reviewerNotesCount = Number(reviewerNotesCountRow[0]?.count ?? 0);
 
   return c.json({
     today,

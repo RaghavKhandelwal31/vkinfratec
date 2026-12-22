@@ -17,9 +17,11 @@
     "deploy": "vite build && wrangler deploy"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
     "drizzle-orm": "^0.45.2",
     "hono": "^4.7.4",
     "lucide-react": "^0.475.0",
+    "postgres": "^4.3.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "zod": "^4.6.6"
@@ -27,6 +29,7 @@
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.0.4",
     "@cloudflare/workers-types": "^4.20250405.0",
+    "@electric-sql/pglite": "^0.6.4",
     "@tailwindcss/vite": "^4.0.14",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",

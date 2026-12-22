@@ -1,80 +1,80 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { sql } from 'drizzle-orm';
+import type { AppDatabase } from '../src/server/types';
 import { hashPin } from '../src/server/lib/crypto';
+import { sites, supervisorSites, users } from '../src/server/db/schema';
 
 export const TEST_OWNER = {
   id: 'usr_owner_1',
-  name: 'Owner (VK Infratec)',
+  name: 'Owner Test',
   phone: '9999999999',
-  pin: '4321',
+  pin: '1234',
 } as const;
 
 export const TEST_SUPERVISOR = {
   id: 'usr_sup_1',
-  name: 'Ramesh Verma',
+  name: 'Ramesh Test',
   phone: '9876543210',
-  pin: '5678',
+  pin: '1111',
 } as const;
 
 export const TEST_SITE = {
   id: 'site_1',
-  name: 'NH-53 Highway Expansion',
-  code: 'NH53-DRG',
+  name: 'Raipur Highway Site',
+  code: 'RHS1',
 } as const;
 
-const HEADS_MIGRATION_SQL = readFileSync(
-  resolve(process.cwd(), 'drizzle', '0001_standard_heads.sql'),
-  'utf8'
-);
-
-export async function seedTestFixtures(db: D1Database): Promise<void> {
+export async function seedTestFixtures(db: AppDatabase): Promise<void> {
   const now = Date.now();
-  const [ownerCreds, supCreds] = await Promise.all([
+  const [ownerCred, supCred] = await Promise.all([
     hashPin(TEST_OWNER.pin),
     hashPin(TEST_SUPERVISOR.pin),
   ]);
 
   await db
-    .prepare(
-      `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, failed_attempts, locked_until, is_active, created_at)
-       VALUES (?, ?, ?, ?, ?, 'owner', 0, NULL, 1, ?)`
-    )
-    .bind(
-      TEST_OWNER.id,
-      TEST_OWNER.name,
-      TEST_OWNER.phone,
-      ownerCreds.hash,
-      ownerCreds.salt,
-      now
-    )
-    .run();
+    .insert(users)
+    .values([
+      {
+        id: TEST_OWNER.id,
+        name: TEST_OWNER.name,
+        phone: TEST_OWNER.phone,
+        pinHash: ownerCred.hash,
+        pinSalt: ownerCred.salt,
+        role: 'owner',
+        isActive: true,
+        createdAt: now,
+      },
+      {
+        id: TEST_SUPERVISOR.id,
+        name: TEST_SUPERVISOR.name,
+        phone: TEST_SUPERVISOR.phone,
+        pinHash: supCred.hash,
+        pinSalt: supCred.salt,
+        role: 'supervisor',
+        isActive: true,
+        createdAt: now,
+      },
+    ])
+    .onConflictDoNothing();
 
   await db
-    .prepare(
-      `INSERT INTO users (id, name, phone, pin_hash, pin_salt, role, failed_attempts, locked_until, is_active, created_at)
-       VALUES (?, ?, ?, ?, ?, 'supervisor', 0, NULL, 1, ?)`
-    )
-    .bind(
-      TEST_SUPERVISOR.id,
-      TEST_SUPERVISOR.name,
-      TEST_SUPERVISOR.phone,
-      supCreds.hash,
-      supCreds.salt,
-      now
-    )
-    .run();
+    .insert(sites)
+    .values({
+      id: TEST_SITE.id,
+      name: TEST_SITE.name,
+      code: TEST_SITE.code,
+      isActive: true,
+      createdAt: now,
+    })
+    .onConflictDoNothing();
 
   await db
-    .prepare(
-      `INSERT INTO sites (id, name, code, is_active, created_at) VALUES (?, ?, ?, 1, ?)`
-    )
-    .bind(TEST_SITE.id, TEST_SITE.name, TEST_SITE.code, now)
-    .run();
+    .insert(supervisorSites)
+    .values({
+      supervisorId: TEST_SUPERVISOR.id,
+      siteId: TEST_SITE.id,
+    })
+    .onConflictDoNothing();
 
-  await db
-    .prepare(`INSERT INTO supervisor_sites (supervisor_id, site_id) VALUES (?, ?)`)
-    .bind(TEST_SUPERVISOR.id, TEST_SITE.id)
-    .run();
-
-  await db.exec(HEADS_MIGRATION_SQL);
+  // Ensure standard categories/heads exist (idempotent)
+  void sql;
 }

@@ -1,6 +1,16 @@
-import { integer, primaryKey, sqliteTable, text, index } from 'drizzle-orm/sqlite-core';
+import {
+  bigint,
+  boolean,
+  index,
+  integer,
+  pgTable,
+  primaryKey,
+  text,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 
-export const users = sqliteTable('users', {
+export const users = pgTable('users', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   phone: text('phone').notNull().unique(),
@@ -8,24 +18,24 @@ export const users = sqliteTable('users', {
   pinSalt: text('pin_salt').notNull(),
   role: text('role', { enum: ['owner', 'supervisor'] }).notNull(),
   failedAttempts: integer('failed_attempts').notNull().default(0),
-  lockedUntil: integer('locked_until'),
+  lockedUntil: bigint('locked_until', { mode: 'number' }),
   lockoutCount: integer('lockout_count').notNull().default(0),
   sessionVersion: integer('session_version').notNull().default(0),
-  canReviewOthers: integer('can_review_others', { mode: 'boolean' }).notNull().default(false),
-  canReviewSalary: integer('can_review_salary', { mode: 'boolean' }).notNull().default(false),
-  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
-  createdAt: integer('created_at').notNull(),
+  canReviewOthers: boolean('can_review_others').notNull().default(false),
+  canReviewSalary: boolean('can_review_salary').notNull().default(false),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
 });
 
-export const sites = sqliteTable('sites', {
+export const sites = pgTable('sites', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   code: text('code').notNull().unique(),
-  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
-  createdAt: integer('created_at').notNull(),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
 });
 
-export const supervisorSites = sqliteTable(
+export const supervisorSites = pgTable(
   'supervisor_sites',
   {
     supervisorId: text('supervisor_id')
@@ -38,15 +48,15 @@ export const supervisorSites = sqliteTable(
   (table) => [primaryKey({ columns: [table.supervisorId, table.siteId] })]
 );
 
-export const categories = sqliteTable('categories', {
+export const categories = pgTable('categories', {
   id: text('id').primaryKey(),
   nameEn: text('name_en').notNull(),
   nameHi: text('name_hi').notNull(),
   sortOrder: integer('sort_order').notNull().default(100),
-  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+  isActive: boolean('is_active').notNull().default(true),
 });
 
-export const heads = sqliteTable(
+export const heads = pgTable(
   'heads',
   {
     id: text('id').primaryKey(),
@@ -56,12 +66,12 @@ export const heads = sqliteTable(
     nameEn: text('name_en').notNull(),
     nameHi: text('name_hi').notNull(),
     sortOrder: integer('sort_order').notNull().default(100),
-    isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+    isActive: boolean('is_active').notNull().default(true),
   },
   (table) => [index('idx_heads_category').on(table.categoryId)]
 );
 
-export const transactions = sqliteTable(
+export const transactions = pgTable(
   'transactions',
   {
     id: text('id').primaryKey(),
@@ -73,7 +83,7 @@ export const transactions = sqliteTable(
       .notNull()
       .references(() => sites.id),
     type: text('type', { enum: ['received', 'paid'] }).notNull(),
-    amountPaise: integer('amount_paise').notNull(),
+    amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
     mode: text('mode', { enum: ['cash', 'upi', 'bank'] }).notNull(),
     txnDate: text('txn_date').notNull(),
     categoryId: text('category_id')
@@ -90,20 +100,20 @@ export const transactions = sqliteTable(
     payerName: text('payer_name'),
     verificationStatus: text('verification_status', { enum: ['verified', 'unverified'] }),
     verifiedBy: text('verified_by').references(() => users.id),
-    verifiedAt: integer('verified_at'),
-    limitAtSavePaise: integer('limit_at_save_paise').notNull().default(500_000),
-    isLargeFlagged: integer('is_large_flagged', { mode: 'boolean' }).notNull().default(false),
+    verifiedAt: bigint('verified_at', { mode: 'number' }),
+    limitAtSavePaise: bigint('limit_at_save_paise', { mode: 'number' }).notNull().default(500_000),
+    isLargeFlagged: boolean('is_large_flagged').notNull().default(false),
     flagReason: text('flag_reason'),
     reviewStatus: text('review_status', { enum: ['unreviewed', 'queried', 'checked'] })
       .notNull()
       .default('unreviewed'),
     reviewedBy: text('reviewed_by').references(() => users.id),
-    reviewedAt: integer('reviewed_at'),
-    cancelledAt: integer('cancelled_at'),
+    reviewedAt: bigint('reviewed_at', { mode: 'number' }),
+    cancelledAt: bigint('cancelled_at', { mode: 'number' }),
     cancelledBy: text('cancelled_by').references(() => users.id),
     cancelReason: text('cancel_reason'),
-    createdAt: integer('created_at').notNull(),
-    updatedAt: integer('updated_at').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   },
   (table) => [
     index('idx_txn_sup_date').on(table.supervisorId, table.txnDate),
@@ -112,7 +122,7 @@ export const transactions = sqliteTable(
   ]
 );
 
-export const auditLogs = sqliteTable(
+export const auditLogs = pgTable(
   'audit_logs',
   {
     id: text('id').primaryKey(),
@@ -124,12 +134,12 @@ export const auditLogs = sqliteTable(
     action: text('action').notNull(),
     beforeJson: text('before_json'),
     afterJson: text('after_json'),
-    createdAt: integer('created_at').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   },
   (table) => [index('idx_audit_created').on(table.createdAt)]
 );
 
-export const correctionRequests = sqliteTable(
+export const correctionRequests = pgTable(
   'correction_requests',
   {
     id: text('id').primaryKey(),
@@ -143,8 +153,8 @@ export const correctionRequests = sqliteTable(
     status: text('status', { enum: ['pending', 'approved', 'rejected'] })
       .notNull()
       .default('pending'),
-    origAmountPaise: integer('orig_amount_paise').notNull(),
-    newAmountPaise: integer('new_amount_paise'),
+    origAmountPaise: bigint('orig_amount_paise', { mode: 'number' }).notNull(),
+    newAmountPaise: bigint('new_amount_paise', { mode: 'number' }),
     origType: text('orig_type', { enum: ['received', 'paid'] }).notNull(),
     newType: text('new_type', { enum: ['received', 'paid'] }),
     origSiteId: text('orig_site_id').notNull(),
@@ -152,17 +162,20 @@ export const correctionRequests = sqliteTable(
     origMode: text('orig_mode', { enum: ['cash', 'upi', 'bank'] }).notNull(),
     newMode: text('new_mode', { enum: ['cash', 'upi', 'bank'] }),
     reviewedBy: text('reviewed_by').references(() => users.id),
-    reviewedAt: integer('reviewed_at'),
+    reviewedAt: bigint('reviewed_at', { mode: 'number' }),
     reviewNote: text('review_note'),
-    createdAt: integer('created_at').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   },
   (table) => [
     index('idx_corr_txn').on(table.transactionId, table.createdAt),
     index('idx_corr_status').on(table.status, table.createdAt),
+    uniqueIndex('idx_corr_one_pending')
+      .on(table.transactionId)
+      .where(sql`${table.status} = 'pending'`),
   ]
 );
 
-export const cashHandovers = sqliteTable(
+export const cashHandovers = pgTable(
   'cash_handovers',
   {
     id: text('id').primaryKey(),
@@ -175,7 +188,7 @@ export const cashHandovers = sqliteTable(
     siteId: text('site_id')
       .notNull()
       .references(() => sites.id),
-    amountPaise: integer('amount_paise').notNull(),
+    amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
     mode: text('mode', { enum: ['cash', 'upi', 'bank'] }).notNull(),
     handoverDate: text('handover_date').notNull(),
     note: text('note').notNull().default(''),
@@ -183,52 +196,50 @@ export const cashHandovers = sqliteTable(
       .notNull()
       .default('pending'),
     disputeReason: text('dispute_reason'),
-    respondedAt: integer('responded_at'),
-    cancelledAt: integer('cancelled_at'),
+    respondedAt: bigint('responded_at', { mode: 'number' }),
+    cancelledAt: bigint('cancelled_at', { mode: 'number' }),
     cancelledBy: text('cancelled_by').references(() => users.id),
     cancelReason: text('cancel_reason'),
-    transactionId: text('transaction_id').references(() => transactions.id),
-    createdAt: integer('created_at').notNull(),
+    transactionId: text('transaction_id').unique().references(() => transactions.id),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   },
   (table) => [index('idx_handover_sup_status').on(table.supervisorId, table.status, table.createdAt)]
 );
 
-export const cashCounts = sqliteTable(
+export const cashCounts = pgTable(
   'cash_counts',
   {
     id: text('id').primaryKey(),
     supervisorId: text('supervisor_id')
       .notNull()
       .references(() => users.id),
-    countedPaise: integer('counted_paise').notNull(),
-    expectedPaise: integer('expected_paise').notNull(),
-    differencePaise: integer('difference_paise').notNull(),
+    countedPaise: bigint('counted_paise', { mode: 'number' }).notNull(),
+    expectedPaise: bigint('expected_paise', { mode: 'number' }).notNull(),
+    differencePaise: bigint('difference_paise', { mode: 'number' }).notNull(),
     note: text('note').notNull().default(''),
     countKind: text('count_kind', { enum: ['weekly', 'surprise'] })
       .notNull()
       .default('weekly'),
     requestId: text('request_id'),
-    isBaselineAccepted: integer('is_baseline_accepted', { mode: 'boolean' })
-      .notNull()
-      .default(false),
+    isBaselineAccepted: boolean('is_baseline_accepted').notNull().default(false),
     acceptedBy: text('accepted_by').references(() => users.id),
-    acceptedAt: integer('accepted_at'),
-    voidedAt: integer('voided_at'),
+    acceptedAt: bigint('accepted_at', { mode: 'number' }),
+    voidedAt: bigint('voided_at', { mode: 'number' }),
     voidedBy: text('voided_by').references(() => users.id),
     voidReason: text('void_reason'),
-    createdAt: integer('created_at').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   },
   (table) => [index('idx_cash_counts_sup_created').on(table.supervisorId, table.createdAt)]
 );
 
-export const appSettings = sqliteTable('app_settings', {
+export const appSettings = pgTable('app_settings', {
   key: text('key').primaryKey(),
   value: text('value').notNull(),
-  updatedAt: integer('updated_at').notNull(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   updatedBy: text('updated_by').references(() => users.id),
 });
 
-export const transactionReviews = sqliteTable(
+export const transactionReviews = pgTable(
   'transaction_reviews',
   {
     id: text('id').primaryKey(),
@@ -242,12 +253,12 @@ export const transactionReviews = sqliteTable(
     action: text('action', { enum: ['checked', 'query', 'reply', 'reopened'] }).notNull(),
     note: text('note').notNull().default(''),
     photoKey: text('photo_key'),
-    createdAt: integer('created_at').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   },
   (table) => [index('idx_reviews_txn').on(table.transactionId, table.createdAt)]
 );
 
-export const reviewerNotes = sqliteTable(
+export const reviewerNotes = pgTable(
   'reviewer_notes',
   {
     id: text('id').primaryKey(),
@@ -258,12 +269,12 @@ export const reviewerNotes = sqliteTable(
       .notNull()
       .references(() => users.id),
     note: text('note').notNull(),
-    createdAt: integer('created_at').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
   },
   (table) => [index('idx_reviewer_notes_txn').on(table.transactionId, table.createdAt)]
 );
 
-export const cashCountRequests = sqliteTable(
+export const cashCountRequests = pgTable(
   'cash_count_requests',
   {
     id: text('id').primaryKey(),
@@ -278,23 +289,36 @@ export const cashCountRequests = sqliteTable(
       .notNull()
       .default('pending'),
     cashCountId: text('cash_count_id').references(() => cashCounts.id),
-    requestedAt: integer('requested_at').notNull(),
-    submittedAt: integer('submitted_at'),
+    requestedAt: bigint('requested_at', { mode: 'number' }).notNull(),
+    submittedAt: bigint('submitted_at', { mode: 'number' }),
   },
-  (table) => [index('idx_count_req_sup').on(table.supervisorId, table.status, table.requestedAt)]
+  (table) => [
+    index('idx_count_req_sup').on(table.supervisorId, table.status, table.requestedAt),
+    uniqueIndex('idx_count_req_one_pending')
+      .on(table.supervisorId)
+      .where(sql`${table.status} = 'pending'`),
+  ]
 );
 
-export const salaryPayees = sqliteTable('salary_payees', {
-  id: text('id').primaryKey(),
-  name: text('name').notNull(),
-  linkedUserId: text('linked_user_id').references(() => users.id),
-  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
-  note: text('note').notNull().default(''),
-  createdAt: integer('created_at').notNull(),
-  updatedAt: integer('updated_at').notNull(),
-});
+export const salaryPayees = pgTable(
+  'salary_payees',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    linkedUserId: text('linked_user_id').references(() => users.id),
+    isActive: boolean('is_active').notNull().default(true),
+    note: text('note').notNull().default(''),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_salary_payee_user')
+      .on(table.linkedUserId)
+      .where(sql`${table.linkedUserId} IS NOT NULL`),
+  ]
+);
 
-export const salaryPayments = sqliteTable(
+export const salaryPayments = pgTable(
   'salary_payments',
   {
     id: text('id').primaryKey(),
@@ -304,7 +328,7 @@ export const salaryPayments = sqliteTable(
     month: text('month').notNull(),
     kind: text('kind', { enum: ['salary', 'advance', 'recovery'] }).notNull(),
     method: text('method', { enum: ['direct_bank', 'cash_courier', 'recovery'] }).notNull(),
-    amountPaise: integer('amount_paise').notNull(),
+    amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
     paymentDate: text('payment_date').notNull(),
     note: text('note').notNull().default(''),
     siteId: text('site_id').references(() => sites.id),
@@ -313,24 +337,22 @@ export const salaryPayments = sqliteTable(
       .notNull()
       .references(() => users.id),
     courierSupervisorId: text('courier_supervisor_id').references(() => users.id),
-    courierConfirmedAt: integer('courier_confirmed_at'),
+    courierConfirmedAt: bigint('courier_confirmed_at', { mode: 'number' }),
     courierConfirmedBy: text('courier_confirmed_by').references(() => users.id),
-    courierDepositedAt: integer('courier_deposited_at'),
+    courierDepositedAt: bigint('courier_deposited_at', { mode: 'number' }),
     courierDepositedBy: text('courier_deposited_by').references(() => users.id),
-    depositedAmountPaise: integer('deposited_amount_paise'),
+    depositedAmountPaise: bigint('deposited_amount_paise', { mode: 'number' }),
     depositSlipKey: text('deposit_slip_key'),
-    depositMismatchFlag: integer('deposit_mismatch_flag', { mode: 'boolean' })
-      .notNull()
-      .default(false),
-    mismatchResolvedAt: integer('mismatch_resolved_at'),
+    depositMismatchFlag: boolean('deposit_mismatch_flag').notNull().default(false),
+    mismatchResolvedAt: bigint('mismatch_resolved_at', { mode: 'number' }),
     mismatchResolvedBy: text('mismatch_resolved_by').references(() => users.id),
-    payeeConfirmedAt: integer('payee_confirmed_at'),
+    payeeConfirmedAt: bigint('payee_confirmed_at', { mode: 'number' }),
     payeeConfirmedBy: text('payee_confirmed_by').references(() => users.id),
-    cancelledAt: integer('cancelled_at'),
+    cancelledAt: bigint('cancelled_at', { mode: 'number' }),
     cancelledBy: text('cancelled_by').references(() => users.id),
     cancelReason: text('cancel_reason'),
-    createdAt: integer('created_at').notNull(),
-    updatedAt: integer('updated_at').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   },
   (table) => [index('idx_salary_pay_payee_month').on(table.payeeId, table.month, table.createdAt)]
 );

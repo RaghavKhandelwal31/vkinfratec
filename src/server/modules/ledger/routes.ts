@@ -523,7 +523,7 @@ ledgerRoutes.post('/transactions/:id/cancel', async (c) => {
 
   const now = Date.now();
   const linkedHandover = await findHandoverForTransaction(db, existing);
-  const result = await cancelTransactionAndHandoverAtomically(c.env.DB, db, {
+  const result = await cancelTransactionAndHandoverAtomically(db, {
     actorId: user.id,
     tx: existing,
     handover: linkedHandover,
@@ -588,9 +588,7 @@ ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
   }
 
   const receiptKey = `receipts/${existing.txnDate}/${existing.id}.${ext}`;
-  await c.env.RECEIPTS.put(receiptKey, bytes, {
-    httpMetadata: { contentType },
-  });
+  await c.get('storage').put(receiptKey, bytes, contentType);
 
   const now = Date.now();
   const isSupervisorUpload = user.role === 'supervisor';
@@ -943,12 +941,12 @@ ledgerRoutes.post('/handovers/:id/confirm', async (c) => {
   };
 
   if (existing.status === 'pending') {
-    const batchRes = await db.batch([
-      db
+    const won = await db.transaction(async (trx) => {
+      await trx
         .insert(transactions)
         .values(txnRecord)
-        .onConflictDoNothing({ target: transactions.clientMutationId }),
-      db
+        .onConflictDoNothing({ target: transactions.clientMutationId });
+      const rows = await trx
         .update(cashHandovers)
         .set({ status: 'confirmed', respondedAt: now, transactionId: txnId })
         .where(
@@ -958,10 +956,9 @@ ledgerRoutes.post('/handovers/:id/confirm', async (c) => {
             eq(cashHandovers.status, 'pending')
           )
         )
-        .returning(),
-    ]);
-
-    const won = batchRes[1][0];
+        .returning();
+      return rows[0];
+    });
     if (!won) {
       const latestHandover = (
         await db.select().from(cashHandovers).where(eq(cashHandovers.id, id)).limit(1)
@@ -1000,18 +997,19 @@ ledgerRoutes.post('/handovers/:id/confirm', async (c) => {
   }
 
   // Confirmed handover missing its transaction entry: repair atomically on retry
-  const repairRes = await db.batch([
-    db
+  const repairedRow = await db.transaction(async (trx) => {
+    await trx
       .insert(transactions)
       .values(txnRecord)
-      .onConflictDoNothing({ target: transactions.clientMutationId }),
-    db
+      .onConflictDoNothing({ target: transactions.clientMutationId });
+    const rows = await trx
       .update(cashHandovers)
       .set({ transactionId: txnId, respondedAt: txnCreatedAt })
       .where(and(eq(cashHandovers.id, id), eq(cashHandovers.status, 'confirmed')))
-      .returning(),
-  ]);
-  const repairedHandover = repairRes[1][0] ?? { ...existing, transactionId: txnId, respondedAt: txnCreatedAt };
+      .returning();
+    return rows[0];
+  });
+  const repairedHandover = repairedRow ?? { ...existing, transactionId: txnId, respondedAt: txnCreatedAt };
   const repairedTx = (await findExistingTx(txnId)) ?? txnRecord;
 
   await recordAudit(db, {
@@ -1174,13 +1172,13 @@ ledgerRoutes.post('/cash-counts', async (c) => {
   };
 
   if (pendingReq) {
-    await db.batch([
-      db.insert(cashCounts).values(record),
-      db
+    await db.transaction(async (trx) => {
+      await trx.insert(cashCounts).values(record);
+      await trx
         .update(cashCountRequests)
         .set({ status: 'submitted', cashCountId: id, submittedAt: now })
-        .where(and(eq(cashCountRequests.id, pendingReq.id), eq(cashCountRequests.status, 'pending'))),
-    ]);
+        .where(and(eq(cashCountRequests.id, pendingReq.id), eq(cashCountRequests.status, 'pending')));
+    });
   } else {
     await db.insert(cashCounts).values(record);
   }
@@ -1338,7 +1336,7 @@ ledgerRoutes.put('/reviews/:reviewId/photo', async (c) => {
   }
 
   const photoKey = `review-replies/${review.transactionId}/${reviewId}.${ext}`;
-  await c.env.RECEIPTS.put(photoKey, bytes, { httpMetadata: { contentType } });
+  await c.get('storage').put(photoKey, bytes, contentType);
   await db
     .update(transactionReviews)
     .set({ photoKey })
@@ -1375,10 +1373,10 @@ ledgerRoutes.get('/reviews/:reviewId/photo', async (c) => {
     }
   }
 
-  const obj = await c.env.RECEIPTS.get(review.photoKey);
+  const obj = await c.get('storage').get(review.photoKey);
   if (!obj) return c.json({ error: 'Photo missing in storage' }, 404);
   if (user.role === 'supervisor' && user.canReviewOthers && ownerSupId !== user.id) {
-    await recordReviewerAccessOnce(c.env.DB, {
+    await recordReviewerAccessOnce(db, {
       actorId: user.id,
       entityType: 'transaction_review',
       entityId: reviewId,
@@ -1388,7 +1386,7 @@ ledgerRoutes.get('/reviews/:reviewId/photo', async (c) => {
   }
   return new Response(obj.body, {
     headers: {
-      'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg',
+      'Content-Type': obj.contentType || 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
     },
   });
@@ -1406,10 +1404,10 @@ ledgerRoutes.get('/transactions/:id/receipt', async (c) => {
     return c.json({ error: 'Forbidden' }, 403);
   }
 
-  const obj = await c.env.RECEIPTS.get(existing.receiptKey);
+  const obj = await c.get('storage').get(existing.receiptKey);
   if (!obj) return c.json({ error: 'Receipt missing in storage' }, 404);
   if (user.role === 'supervisor' && user.canReviewOthers && existing.supervisorId !== user.id) {
-    await recordReviewerAccessOnce(c.env.DB, {
+    await recordReviewerAccessOnce(db, {
       actorId: user.id,
       entityType: 'transaction',
       entityId: id,
@@ -1420,7 +1418,7 @@ ledgerRoutes.get('/transactions/:id/receipt', async (c) => {
 
   return new Response(obj.body, {
     headers: {
-      'Content-Type': obj.httpMetadata?.contentType ?? 'image/jpeg',
+      'Content-Type': obj.contentType || 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
     },
   });

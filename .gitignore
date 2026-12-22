@@ -3,6 +3,7 @@ node_modules/
 
 # Build & Wrangler
 dist/
+api/_bundle.js
 .wrangler/
 .dev.vars
 *.local

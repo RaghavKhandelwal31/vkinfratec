@@ -1,14 +1,32 @@
-import type { DrizzleD1Database } from 'drizzle-orm/d1';
+import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
 import type * as schema from './db/schema';
 import type { UserRole } from '../shared/schemas';
 
-export type AppDatabase = DrizzleD1Database<typeof schema>;
+export type AppDatabase = PgDatabase<PgQueryResultHKT, typeof schema>;
+export type AppTx = Parameters<Parameters<AppDatabase['transaction']>[0]>[0];
+export type DbOrTx = AppDatabase | AppTx;
+
+export interface ObjectGetResult {
+  body: ReadableStream<Uint8Array>;
+  contentType: string;
+}
+
+export interface ObjectStorage {
+  put(key: string, data: ArrayBuffer, contentType: string): Promise<void>;
+  get(key: string): Promise<ObjectGetResult | null>;
+}
 
 export interface EnvBindings {
-  DB: D1Database;
-  RECEIPTS: R2Bucket;
-  ASSETS: Fetcher;
   SESSION_SECRET?: string;
+  DATABASE_URL?: string;
+  POSTGRES_URL?: string;
+  SUPABASE_URL?: string;
+  SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SECRET_KEY?: string;
+  SUPABASE_STORAGE_BUCKET?: string;
+  // Optional overrides used by local/unit tests
+  DB?: AppDatabase;
+  STORAGE?: ObjectStorage;
 }
 
 export interface SessionUser {
@@ -22,6 +40,7 @@ export interface SessionUser {
 
 export interface AppVariables {
   db: AppDatabase;
+  storage: ObjectStorage;
   user: SessionUser | null;
 }
 

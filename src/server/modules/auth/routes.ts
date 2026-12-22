@@ -36,20 +36,20 @@ authRoutes.post('/login', async (c) => {
   const reservedRows = await db
     .update(users)
     .set({
-      failedAttempts: sql<number>`CASE WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now} THEN 1 ELSE ${users.failedAttempts} + 1 END`,
+      failedAttempts: sql<number>`CASE WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now}::bigint THEN 1 ELSE ${users.failedAttempts} + 1 END`,
       lockedUntil: sql<number | null>`CASE
-        WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now} THEN NULL
-        WHEN ${users.failedAttempts} + 1 >= ${MAX_FAILED_ATTEMPTS} THEN
+        WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now}::bigint THEN NULL::bigint
+        WHEN ${users.failedAttempts} + 1 >= ${MAX_FAILED_ATTEMPTS}::integer THEN
           CASE
-            WHEN ${users.lockoutCount} <= 0 THEN ${now + LOCK_15M_MS}
-            WHEN ${users.lockoutCount} = 1 THEN ${now + LOCK_1H_MS}
-            ELSE ${now + LOCK_24H_MS}
+            WHEN ${users.lockoutCount} <= 0 THEN ${now + LOCK_15M_MS}::bigint
+            WHEN ${users.lockoutCount} = 1 THEN ${now + LOCK_1H_MS}::bigint
+            ELSE ${now + LOCK_24H_MS}::bigint
           END
-        ELSE NULL
+        ELSE NULL::bigint
       END`,
       lockoutCount: sql<number>`CASE
-        WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now} THEN ${users.lockoutCount}
-        WHEN ${users.failedAttempts} + 1 >= ${MAX_FAILED_ATTEMPTS} THEN ${users.lockoutCount} + 1
+        WHEN ${users.lockedUntil} IS NOT NULL AND ${users.lockedUntil} <= ${now}::bigint THEN ${users.lockoutCount}
+        WHEN ${users.failedAttempts} + 1 >= ${MAX_FAILED_ATTEMPTS}::integer THEN ${users.lockoutCount} + 1
         ELSE ${users.lockoutCount}
       END`,
     })

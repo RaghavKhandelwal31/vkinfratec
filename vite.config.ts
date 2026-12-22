@@ -38,8 +38,16 @@ export default defineConfig(({ mode }) => ({
   plugins: [
     react(),
     tailwindcss(),
-    ...(mode === 'test' ? [] : [cloudflare(), precacheSwPlugin()]),
+    ...(mode === 'test'
+      ? []
+      : process.env.DEPLOY_TARGET === 'cloudflare'
+        ? [cloudflare(), precacheSwPlugin()]
+        : [precacheSwPlugin()]),
   ],
+  build: {
+    outDir: 'dist/client',
+    emptyOutDir: true,
+  },
   resolve: {
     alias: {
       '@shared': path.resolve(__dirname, 'src/shared'),
