@@ -22,6 +22,7 @@ export interface EnvBindings {
   POSTGRES_URL?: string;
   SUPABASE_URL?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
+  SUPABASE_SECRET_KEY?: string;
   SUPABASE_STORAGE_BUCKET?: string;
   // Optional overrides used by local/unit tests
   DB?: AppDatabase;

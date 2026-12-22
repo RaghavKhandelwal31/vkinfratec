@@ -22,6 +22,8 @@ export function createSupabaseStorage(env: EnvBindings): ObjectStorage {
   const serviceRoleKey = (
     env.SUPABASE_SERVICE_ROLE_KEY ??
     process.env.SUPABASE_SERVICE_ROLE_KEY ??
+    env.SUPABASE_SECRET_KEY ??
+    process.env.SUPABASE_SECRET_KEY ??
     ''
   ).trim();
   const bucket = (
@@ -31,7 +33,9 @@ export function createSupabaseStorage(env: EnvBindings): ObjectStorage {
   ).trim();
 
   if (!url || !serviceRoleKey) {
-    throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required for receipt storage');
+    throw new Error(
+      'SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) are required for receipt storage'
+    );
   }
 
   const client = getSupabaseClient(url, serviceRoleKey);
