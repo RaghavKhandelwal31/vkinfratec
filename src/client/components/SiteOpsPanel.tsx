@@ -13,9 +13,9 @@ import {
   PauseCircle,
   PlayCircle,
   Plus,
+  Table2,
   Truck,
   Users,
-  XCircle,
 } from 'lucide-react';
 import type { Lang } from '@shared/i18n';
 import { formatINR, rupeesToPaise, todayIST } from '@shared/money';
@@ -189,6 +189,9 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
   const isOwner = userRole === 'owner';
   const hi = lang === 'hi';
   const [view, setView] = useState<OpsView>('home');
+  const [panelMode, setPanelMode] = useState<'sheet' | 'add'>('sheet');
+  const [machineFilter, setMachineFilter] = useState('all');
+  const [matFilter, setMatFilter] = useState<'all' | MaterialType>('all');
   const [siteId, setSiteId] = useState('');
   const [boot, setBoot] = useState<OpsBootstrap | null>(null);
   const [loading, setLoading] = useState(true);
@@ -263,18 +266,20 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
       setBoot(data);
       const nextSite = data.activeSiteId ?? data.sites[0]?.id ?? '';
       setSiteId(nextSite);
-      if (data.suppliers[0] && !fuelSupplierId) {
-        setFuelSupplierId(data.suppliers[0].id);
+      if (data.suppliers[0]) {
+        setFuelSupplierId((prev) => prev || data.suppliers[0]!.id);
       }
       if (data.machines.length > 0) {
         setSelectedMachineId((prev) => (data.machines.some((m) => m.id === prev) ? prev : data.machines[0]!.id));
+      } else {
+        setSelectedMachineId('');
       }
     } catch (err) {
       flash('err', err instanceof ApiError ? err.message : hi ? 'डेटा लोड नहीं हुआ' : 'Could not load site work');
     } finally {
       setLoading(false);
     }
-  }, [fuelSupplierId, hi]);
+  }, [hi]);
 
   const loadSubView = useCallback(async (activeView: OpsView, activeSite: string, dateForAtt: string) => {
     if (!activeSite || activeView === 'home') return;
@@ -303,8 +308,9 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
   }, [hi]);
 
   useEffect(() => {
-    void loadBoot();
-  }, [loadBoot]);
+    void loadBoot(siteId || undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (siteId && view !== 'home') {
@@ -637,6 +643,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
             onChange={(e) => {
               const next = e.target.value;
               setSiteId(next);
+              setMachineFilter('all');
               void loadBoot(next);
             }}
             className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm font-bold text-slate-900 max-w-[220px]"
@@ -648,6 +655,30 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
             ))}
           </select>
         </div>
+        {view !== 'home' && view !== 'attendance' ? (
+          <div className="grid grid-cols-2 gap-1 bg-[#F7F5F0] p-1 rounded-xl border border-[#E2DFD7] w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setPanelMode('sheet')}
+              className={`min-h-11 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                panelMode === 'sheet' ? 'bg-[#1E293B] text-white shadow-sm' : 'text-slate-700'
+              }`}
+            >
+              <Table2 className="w-4 h-4" />
+              {hi ? 'तालिका (Sheet)' : 'Sheet'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPanelMode('add')}
+              className={`min-h-11 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                panelMode === 'add' ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-700'
+              }`}
+            >
+              <Plus className="w-4 h-4" />
+              {hi ? 'नई एंट्री' : 'Add Entry'}
+            </button>
+          </div>
+        ) : null}
       </div>
 
       {msg ? (
@@ -667,7 +698,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
         <div className="grid grid-cols-2 gap-3">
           <button
             type="button"
-            onClick={() => setView('machines')}
+            onClick={() => { setPanelMode('sheet'); setView('machines'); }}
             className="min-h-36 p-4 rounded-2xl bg-white border-2 border-[#E2DFD7] hover:border-amber-500 text-left flex flex-col justify-between cursor-pointer active:scale-[0.99]"
           >
             <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-800 flex items-center justify-center">
@@ -685,7 +716,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
 
           <button
             type="button"
-            onClick={() => setView('materials')}
+            onClick={() => { setPanelMode('sheet'); setView('materials'); }}
             className="min-h-36 p-4 rounded-2xl bg-white border-2 border-[#E2DFD7] hover:border-emerald-600 text-left flex flex-col justify-between cursor-pointer active:scale-[0.99]"
           >
             <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-emerald-800 flex items-center justify-center">
@@ -703,7 +734,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
 
           <button
             type="button"
-            onClick={() => setView('attendance')}
+            onClick={() => { setPanelMode('sheet'); setView('attendance'); }}
             className="min-h-36 p-4 rounded-2xl bg-white border-2 border-[#E2DFD7] hover:border-indigo-500 text-left flex flex-col justify-between cursor-pointer active:scale-[0.99]"
           >
             <div className="w-12 h-12 rounded-2xl bg-indigo-100 text-indigo-800 flex items-center justify-center">
@@ -721,7 +752,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
 
           <button
             type="button"
-            onClick={() => setView('fuel')}
+            onClick={() => { setPanelMode('sheet'); setView('fuel'); }}
             className="min-h-36 p-4 rounded-2xl bg-white border-2 border-[#E2DFD7] hover:border-slate-800 text-left flex flex-col justify-between cursor-pointer active:scale-[0.99]"
           >
             <div className="w-12 h-12 rounded-2xl bg-slate-200 text-slate-800 flex items-center justify-center">
@@ -742,6 +773,8 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
       {/* === 1. MACHINES & FUEL === */}
       {view === 'machines' ? (
         <div className="space-y-3">
+          {panelMode === 'add' ? (
+            <>
           {boot.machines.filter((m) => m.isActive).length > 0 ? (
             <form onSubmit={handleSaveMachineLog} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
               <h3 className="font-display font-bold text-base text-slate-900">
@@ -952,45 +985,117 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
               </button>
             </form>
           ) : null}
-
-          <div className="space-y-2">
-            {machineLogs.map((l) => (
-              <div
-                key={l.id}
-                className={`bg-white border-2 rounded-2xl p-3 space-y-1 ${
-                  l.cancelledAt ? 'border-red-200 opacity-65' : 'border-[#E2DFD7]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-sm text-slate-900">{l.machineName}</span>
-                  <span className="text-xs font-semibold text-slate-500">{l.logDate}</span>
-                </div>
-                <div className="text-xs font-semibold text-slate-700 flex flex-wrap gap-2">
-                  {l.cancelledAt ? (
-                    <span className="text-red-700 font-bold">{hi ? 'रद्द:' : 'Cancelled:'} {l.cancelReason}</span>
-                  ) : l.isStopped ? (
-                    <span className="text-red-700 font-bold">{hi ? 'बंद / खराब' : 'Stopped'}{l.stopReason ? ` · ${l.stopReason}` : ''}</span>
-                  ) : l.hasMeter ? (
-                    <span>
-                      {fmtTenths(l.openingTenths)} → {fmtTenths(l.closingTenths)} = <strong>{fmtTenths(l.workingTenths)} {l.meterUnit}</strong>
-                    </span>
-                  ) : null}
-                  {l.dieselMl > 0 ? <span className="text-amber-800 font-bold">⛽ {fmtLitres(l.dieselMl)}</span> : null}
-                </div>
-                {l.workNote ? <div className="text-xs text-slate-600">{l.workNote}</div> : null}
-                {isOwner && !l.cancelledAt ? (
+            </>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  onClick={() => setMachineFilter('all')}
+                  className={`min-h-10 px-3 rounded-xl text-xs font-bold whitespace-nowrap border cursor-pointer shrink-0 ${
+                    machineFilter === 'all'
+                      ? 'bg-[#1E293B] border-[#1E293B] text-white'
+                      : 'bg-white border-[#E2DFD7] text-slate-700'
+                  }`}
+                >
+                  {hi ? 'सभी मशीन' : 'All'} ({machineLogs.length})
+                </button>
+                {boot.machines.filter((m) => m.isActive).map((m) => (
                   <button
+                    key={m.id}
                     type="button"
-                    onClick={() => setCancelTarget({ kind: 'machine-log', id: l.id })}
-                    className="min-h-9 px-2.5 rounded-lg bg-red-50 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer mt-1"
+                    onClick={() => setMachineFilter(m.id)}
+                    className={`min-h-10 px-3 rounded-xl text-xs font-bold whitespace-nowrap border cursor-pointer shrink-0 ${
+                      machineFilter === m.id
+                        ? 'bg-amber-500 border-amber-600 text-slate-950'
+                        : 'bg-white border-[#E2DFD7] text-slate-700'
+                    }`}
                   >
-                    <XCircle className="w-3.5 h-3.5" />
-                    {hi ? 'रद्द करें' : 'Cancel'}
+                    {m.name}
                   </button>
-                ) : null}
+                ))}
               </div>
-            ))}
-          </div>
+              {(() => {
+                const rows = machineLogs.filter((l) => machineFilter === 'all' || l.machineId === machineFilter);
+                const activeRows = rows.filter((l) => !l.cancelledAt);
+                const totalDieselMl = activeRows.reduce((s, r) => s + r.dieselMl, 0);
+                return (
+                  <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
+                    <div className="px-3 py-2 bg-[#F7F5F0] border-b border-[#E2DFD7] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
+                      <span>{rows.length} {hi ? 'एंट्री' : 'rows'}</span>
+                      <span className="font-mono-num text-amber-800">⛽ {hi ? 'कुल डीज़ल:' : 'Total Diesel:'} {fmtLitres(totalDieselMl)}</span>
+                    </div>
+                    <div className="overflow-x-auto max-h-[62vh]">
+                      <table className="w-full border-collapse text-xs">
+                        <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
+                          <tr>
+                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'तारीख' : 'Date'}</th>
+                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'मशीन' : 'Machine'}</th>
+                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'शुरू' : 'Open'}</th>
+                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'बंद' : 'Close'}</th>
+                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'चला' : 'Work'}</th>
+                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'डीज़ल (L)' : 'Diesel (L)'}</th>
+                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'काम / कारण' : 'Work / Status'}</th>
+                            {isOwner ? <th className="px-2 py-2.5 text-center font-bold whitespace-nowrap">{hi ? 'क्रिया' : 'Act'}</th> : null}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((l, idx) => (
+                            <tr
+                              key={l.id}
+                              className={`border-b border-[#E2DFD7] ${
+                                l.cancelledAt ? 'bg-red-50/70 opacity-60 line-through' : idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'
+                              }`}
+                            >
+                              <td className="px-2.5 py-2 whitespace-nowrap font-mono-num text-slate-700 border-r border-[#E2DFD7]">{l.logDate}</td>
+                              <td className="px-2.5 py-2 whitespace-nowrap font-bold text-slate-900 border-r border-[#E2DFD7]">{l.machineName}</td>
+                              <td className="px-2.5 py-2 text-right font-mono-num text-slate-700 border-r border-[#E2DFD7] whitespace-nowrap">{l.isStopped || !l.hasMeter ? '—' : fmtTenths(l.openingTenths)}</td>
+                              <td className="px-2.5 py-2 text-right font-mono-num text-slate-700 border-r border-[#E2DFD7] whitespace-nowrap">{l.isStopped || !l.hasMeter ? '—' : fmtTenths(l.closingTenths)}</td>
+                              <td className="px-2.5 py-2 text-right font-mono-num font-bold text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap">
+                                {l.isStopped ? <span className="text-red-700">0</span> : l.hasMeter ? `${fmtTenths(l.workingTenths)} ${l.meterUnit}` : '—'}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono-num font-bold text-amber-800 border-r border-[#E2DFD7] whitespace-nowrap">
+                                {l.dieselMl > 0 ? (l.dieselMl / 1000).toFixed(2).replace(/\.?0+$/, '') : '—'}
+                              </td>
+                              <td className="px-2.5 py-2 text-slate-700 border-r border-[#E2DFD7] min-w-[180px] max-w-[260px]">
+                                {l.cancelledAt ? (
+                                  <span className="text-red-700 font-bold">{hi ? 'रद्द:' : 'Cancelled:'} {l.cancelReason}</span>
+                                ) : l.isStopped ? (
+                                  <span className="text-red-700 font-semibold">{hi ? 'बंद:' : 'Stopped:'} {l.stopReason || '—'}</span>
+                                ) : (
+                                  l.workNote || '—'
+                                )}
+                              </td>
+                              {isOwner ? (
+                                <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                                  {!l.cancelledAt ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setCancelTarget({ kind: 'machine-log', id: l.id })}
+                                      className="px-2 py-1 rounded-md bg-red-50 text-red-700 text-[11px] font-bold cursor-pointer"
+                                    >
+                                      {hi ? 'रद्द' : 'Cancel'}
+                                    </button>
+                                  ) : '—'}
+                                </td>
+                              ) : null}
+                            </tr>
+                          ))}
+                          {rows.length === 0 ? (
+                            <tr>
+                              <td colSpan={isOwner ? 8 : 7} className="px-4 py-6 text-center text-slate-500">
+                                {hi ? 'कोई एंट्री नहीं है।' : 'No logs yet.'}
+                              </td>
+                            </tr>
+                          ) : null}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
         </div>
       ) : null}
 
@@ -1011,6 +1116,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
             })}
           </div>
 
+          {panelMode === 'add' ? (
           <form onSubmit={handleSaveMaterial} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -1159,57 +1265,117 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
               {saving ? (hi ? 'सेव हो रहा है…' : 'Saving…') : (hi ? 'स्टॉक सेव करें' : 'Save Stock Entry')}
             </button>
           </form>
-
-          <div className="space-y-2">
-            {matEntries.map((e) => (
-              <div
-                key={e.id}
-                className={`bg-white border-2 rounded-2xl p-3 flex items-start justify-between gap-2 ${
-                  e.cancelledAt ? 'border-red-200 opacity-65' : 'border-[#E2DFD7]'
-                }`}
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="font-bold text-sm text-slate-900">
-                    {hi ? MATERIAL_LABELS[e.materialType].hi : MATERIAL_LABELS[e.materialType].en} · {e.entryDate}
-                  </div>
-                  <div className="text-xs text-slate-600">
-                    {e.challanNo ? `${hi ? 'पर्ची' : 'Slip'} ${e.challanNo} · ` : ''}
-                    {e.partyName ? `${e.partyName} · ` : ''}
-                    {e.usageKind ? `${e.usageKind} · ` : ''}
-                    {e.remark}
-                  </div>
-                  {e.cancelledAt ? (
-                    <div className="text-xs font-bold text-red-700">{hi ? 'रद्द:' : 'Cancelled:'} {e.cancelReason}</div>
-                  ) : null}
-                  <div className="flex items-center gap-2 pt-1">
-                    {e.photoKey ? (
-                      <button
-                        type="button"
-                        onClick={() => onPreviewUrl(`/api/ops/materials/${e.id}/photo`)}
-                        className="min-h-9 px-2.5 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <FileImage className="w-3.5 h-3.5" />
-                        {hi ? 'फोटो' : 'Photo'}
-                      </button>
-                    ) : null}
-                    {isOwner && !e.cancelledAt ? (
-                      <button
-                        type="button"
-                        onClick={() => setCancelTarget({ kind: 'material', id: e.id })}
-                        className="min-h-9 px-2.5 rounded-lg bg-red-50 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <XCircle className="w-3.5 h-3.5" />
-                        {hi ? 'रद्द करें' : 'Cancel'}
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-                <div className={`font-bold text-base font-mono-num shrink-0 ${e.direction === 'in' ? 'text-emerald-700' : 'text-red-700'}`}>
-                  {e.direction === 'in' ? '+' : '-'}{e.qtyNum}
-                </div>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                {(['all', 'cement', 'metal_10mm', 'metal_20mm', 'metal_40mm'] as const).map((mf) => (
+                  <button
+                    key={mf}
+                    type="button"
+                    onClick={() => setMatFilter(mf)}
+                    className={`min-h-10 px-3 rounded-xl text-xs font-bold whitespace-nowrap border cursor-pointer shrink-0 ${
+                      matFilter === mf
+                        ? 'bg-[#1E293B] border-[#1E293B] text-white'
+                        : 'bg-white border-[#E2DFD7] text-slate-700'
+                    }`}
+                  >
+                    {mf === 'all' ? (hi ? 'सभी' : 'All') : (hi ? MATERIAL_LABELS[mf].hi : MATERIAL_LABELS[mf].en)}
+                  </button>
+                ))}
               </div>
-            ))}
-          </div>
+              {(() => {
+                const rows = matEntries.filter((e) => matFilter === 'all' || e.materialType === matFilter);
+                const active = rows.filter((e) => !e.cancelledAt);
+                const totIn = active.filter((e) => e.direction === 'in').reduce((s, e) => s + e.qtyNum, 0);
+                const totOut = active.filter((e) => e.direction === 'out').reduce((s, e) => s + e.qtyNum, 0);
+                return (
+                  <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
+                    <div className="px-3 py-2 bg-[#F7F5F0] border-b border-[#E2DFD7] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
+                      <span>{rows.length} {hi ? 'एंट्री' : 'rows'}</span>
+                      {matFilter !== 'all' ? (
+                        <span className="font-mono-num flex gap-3">
+                          <span className="text-emerald-700">{hi ? 'आया:' : 'In:'} +{totIn} {hi ? MATERIAL_LABELS[matFilter].unitHi : MATERIAL_LABELS[matFilter].unitEn}</span>
+                          <span className="text-red-700">{hi ? 'लगा:' : 'Out:'} -{totOut} {hi ? MATERIAL_LABELS[matFilter].unitHi : MATERIAL_LABELS[matFilter].unitEn}</span>
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-slate-500">{hi ? 'कुल देखने के लिए एक सामान चुनें' : 'Pick a material for In/Out total'}</span>
+                      )}
+                    </div>
+                    <div className="overflow-x-auto max-h-[60vh]">
+                      <table className="w-full border-collapse text-xs">
+                        <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
+                          <tr>
+                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'तारीख' : 'Date'}</th>
+                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'सामान' : 'Material'}</th>
+                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'आया' : 'In'}</th>
+                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'लगा' : 'Out'}</th>
+                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'पर्ची नं.' : 'Challan'}</th>
+                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'पार्टी / गाड़ी' : 'Party / Vehicle'}</th>
+                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'नोट / काम' : 'Remark'}</th>
+                            <th className="px-2 py-2.5 text-center font-bold whitespace-nowrap">{hi ? 'क्रिया' : 'Act'}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((e, idx) => (
+                            <tr
+                              key={e.id}
+                              className={`border-b border-[#E2DFD7] ${
+                                e.cancelledAt ? 'bg-red-50/70 opacity-60 line-through' : idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'
+                              }`}
+                            >
+                              <td className="px-2.5 py-2 whitespace-nowrap font-mono-num text-slate-700 border-r border-[#E2DFD7]">{e.entryDate}</td>
+                              <td className="px-2.5 py-2 whitespace-nowrap font-bold text-slate-900 border-r border-[#E2DFD7]">
+                                {hi ? MATERIAL_LABELS[e.materialType].hi : MATERIAL_LABELS[e.materialType].en}
+                                {e.usageKind ? <span className="ml-1 text-[10px] font-semibold text-slate-500">({e.usageKind})</span> : null}
+                              </td>
+                              <td className="px-2.5 py-2 text-right font-mono-num font-bold text-emerald-700 border-r border-[#E2DFD7] whitespace-nowrap">{e.direction === 'in' ? e.qtyNum : '—'}</td>
+                              <td className="px-2.5 py-2 text-right font-mono-num font-bold text-red-700 border-r border-[#E2DFD7] whitespace-nowrap">{e.direction === 'out' ? e.qtyNum : '—'}</td>
+                              <td className="px-2.5 py-2 whitespace-nowrap font-mono-num text-slate-700 border-r border-[#E2DFD7]">{e.challanNo || '—'}</td>
+                              <td className="px-2.5 py-2 whitespace-nowrap text-slate-700 border-r border-[#E2DFD7]">
+                                {[e.partyName, e.vehicleNo].filter(Boolean).join(' · ') || '—'}
+                              </td>
+                              <td className="px-2.5 py-2 text-slate-600 border-r border-[#E2DFD7] min-w-[160px] max-w-[240px]">
+                                {e.cancelledAt ? `${hi ? 'रद्द:' : 'Cancelled:'} ${e.cancelReason}` : (e.remark || '—')}
+                              </td>
+                              <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                                <div className="inline-flex gap-1">
+                                  {e.photoKey ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onPreviewUrl(`/api/ops/materials/${e.id}/photo`)}
+                                      className="px-2 py-1 rounded-md bg-slate-100 text-slate-800 text-[11px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                                    >
+                                      <FileImage className="w-3 h-3" />
+                                    </button>
+                                  ) : null}
+                                  {isOwner && !e.cancelledAt ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setCancelTarget({ kind: 'material', id: e.id })}
+                                      className="px-2 py-1 rounded-md bg-red-50 text-red-700 text-[11px] font-bold cursor-pointer"
+                                    >
+                                      {hi ? 'रद्द' : 'Cancel'}
+                                    </button>
+                                  ) : null}
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                          {rows.length === 0 ? (
+                            <tr>
+                              <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                                {hi ? 'कोई एंट्री नहीं है।' : 'No entries yet.'}
+                              </td>
+                            </tr>
+                          ) : null}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
         </div>
       ) : null}
 
@@ -1258,35 +1424,55 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
             </div>
           ) : null}
 
-          <div className="space-y-2">
-            {(attData?.workers ?? []).filter((w) => w.isActive).map((w) => (
-              <div key={w.id} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="font-bold text-sm text-slate-900">{w.name}</div>
-                  <div className="text-[11px] text-slate-500">
-                    {w.roleLabel ? `${w.roleLabel} · ` : ''}{hi ? 'इस महीने:' : 'Month:'} <strong>{w.monthDays}</strong> {hi ? 'दिन' : 'days'}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {([
-                    { status: 'present' as const, label: hi ? 'आए' : 'P', active: 'bg-emerald-700 text-white border-emerald-800' },
-                    { status: 'half' as const, label: '½', active: 'bg-amber-500 text-slate-950 border-amber-600' },
-                    { status: 'absent' as const, label: hi ? 'नहीं' : 'A', active: 'bg-red-700 text-white border-red-800' },
-                  ]).map((btn) => (
-                    <button
-                      key={btn.status}
-                      type="button"
-                      onClick={() => void handleMarkAttendance(w.id, btn.status)}
-                      className={`min-h-11 min-w-12 px-2 rounded-xl border-2 text-xs font-bold cursor-pointer ${
-                        w.todayStatus === btn.status ? btn.active : 'bg-[#F7F5F0] text-slate-700 border-[#E2DFD7]'
-                      }`}
-                    >
-                      {btn.label}
-                    </button>
+          <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
+            <div className="overflow-x-auto max-h-[60vh]">
+              <table className="w-full border-collapse text-xs">
+                <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
+                  <tr>
+                    <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'नाम' : 'Name'}</th>
+                    <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'काम' : 'Post'}</th>
+                    <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'कुल दिन' : 'Month'}</th>
+                    <th className="px-2.5 py-2.5 text-center font-bold whitespace-nowrap">{attDate}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(attData?.workers ?? []).filter((w) => w.isActive).map((w, idx) => (
+                    <tr key={w.id} className={`border-b border-[#E2DFD7] ${idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'}`}>
+                      <td className="px-2.5 py-2 font-bold text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap">{w.name}</td>
+                      <td className="px-2.5 py-2 text-slate-600 border-r border-[#E2DFD7] whitespace-nowrap">{w.roleLabel || '—'}</td>
+                      <td className="px-2.5 py-2 text-right font-mono-num font-bold text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap">{w.monthDays}</td>
+                      <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          {([
+                            { status: 'present' as const, label: hi ? 'आए' : 'P', active: 'bg-emerald-700 text-white border-emerald-800' },
+                            { status: 'half' as const, label: '½', active: 'bg-amber-500 text-slate-950 border-amber-600' },
+                            { status: 'absent' as const, label: hi ? 'नहीं' : 'A', active: 'bg-red-700 text-white border-red-800' },
+                          ]).map((btn) => (
+                            <button
+                              key={btn.status}
+                              type="button"
+                              onClick={() => void handleMarkAttendance(w.id, btn.status)}
+                              className={`min-h-10 min-w-10 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
+                                w.todayStatus === btn.status ? btn.active : 'bg-[#F7F5F0] text-slate-700 border-[#E2DFD7]'
+                              }`}
+                            >
+                              {btn.label}
+                            </button>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
                   ))}
-                </div>
-              </div>
-            ))}
+                  {(attData?.workers ?? []).filter((w) => w.isActive).length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                        {hi ? 'कोई स्टाफ नहीं जोड़ा गया है।' : 'No staff added yet.'}
+                      </td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
           </div>
 
           {isOwner ? (
@@ -1340,7 +1526,12 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
               {supSummaries.map((s) => (
                 <div key={s.supplierId} className="bg-[#1E293B] text-white rounded-2xl p-3.5 flex items-center justify-between gap-2">
                   <div>
-                    <div className="font-bold text-sm">{s.name}</div>
+                    <div className="font-bold text-sm">
+                      {s.name}{' '}
+                      <span className="text-[10px] font-semibold text-slate-300">
+                        ({hi ? 'सिर्फ असली बिल' : 'Excel bills only'})
+                      </span>
+                    </div>
                     <div className="text-[11px] text-slate-300">
                       {hi ? 'बिल:' : 'Bill:'} {formatINR(s.totalBillPaise)} · {hi ? 'दिया:' : 'Paid:'} {formatINR(s.totalPaidPaise)}
                     </div>
@@ -1354,6 +1545,8 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
             </div>
           ) : null}
 
+          {panelMode === 'add' ? (
+            <>
           <form onSubmit={handleSaveFuel} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
             <div className={`grid gap-2 ${isOwner ? 'grid-cols-2' : 'grid-cols-1'}`}>
               <button
@@ -1519,57 +1712,89 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
               </button>
             </form>
           ) : null}
-
-          <div className="space-y-2">
-            {fuelEntries.map((e) => (
-              <div
-                key={e.id}
-                className={`bg-white border-2 rounded-2xl p-3 flex items-start justify-between gap-2 ${
-                  e.cancelledAt ? 'border-red-200 opacity-65' : 'border-[#E2DFD7]'
-                }`}
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="font-bold text-sm text-slate-900">
-                    {e.entryKind === 'payment'
-                      ? (hi ? 'पेमेंट' : 'Payment')
-                      : e.entryKind === 'inward'
-                        ? (hi ? `${e.fuelType === 'diesel' ? 'डीज़ल' : 'पेट्रोल'} आया` : `${e.fuelType} in`)
-                        : (hi ? `${e.fuelType === 'diesel' ? 'डीज़ल' : 'पेट्रोल'} लगा` : `${e.fuelType} used`)} · {e.entryDate}
-                  </div>
-                  <div className="text-xs text-slate-600">
-                    {e.supplierName ? `${e.supplierName} · ` : ''}
-                    {e.vehicleNote ? `${e.vehicleNote} · ` : ''}
-                    {e.note}
-                  </div>
-                  {e.cancelledAt ? (
-                    <div className="text-xs font-bold text-red-700">{hi ? 'रद्द:' : 'Cancelled:'} {e.cancelReason}</div>
-                  ) : null}
-                  {isOwner && !e.cancelledAt && !e.machineLogId ? (
-                    <button
-                      type="button"
-                      onClick={() => setCancelTarget({ kind: 'fuel', id: e.id })}
-                      className="min-h-9 px-2.5 rounded-lg bg-red-50 text-red-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer mt-1"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      {hi ? 'रद्द करें' : 'Cancel'}
-                    </button>
-                  ) : null}
-                </div>
-                <div className="text-right shrink-0">
-                  {e.entryKind === 'payment' ? (
-                    <div className="font-bold text-base font-mono-num text-emerald-700">-{formatINR(e.amountPaise)}</div>
-                  ) : (
-                    <>
-                      <div className={`font-bold text-sm font-mono-num ${e.entryKind === 'inward' ? 'text-emerald-700' : 'text-red-700'}`}>
-                        {e.entryKind === 'inward' ? '+' : '-'}{fmtLitres(e.qtyMl)}
-                      </div>
-                      {e.amountPaise > 0 ? <div className="text-[11px] text-slate-500 font-mono-num">{formatINR(e.amountPaise)}</div> : null}
-                    </>
-                  )}
-                </div>
+            </>
+          ) : (
+            <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
+              <div className="px-3 py-2 bg-[#F7F5F0] border-b border-[#E2DFD7] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
+                <span>{fuelEntries.length} {hi ? 'एंट्री' : 'rows'}</span>
+                <span className="text-[11px] text-slate-500 font-semibold">
+                  {hi ? '— = एक्सेल में रेट/बिल नहीं था' : '— = no rate/bill in Excel'}
+                </span>
               </div>
-            ))}
-          </div>
+              <div className="overflow-x-auto max-h-[60vh]">
+                <table className="w-full border-collapse text-xs">
+                  <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
+                    <tr>
+                      <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'तारीख' : 'Date'}</th>
+                      <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'प्रकार' : 'Type'}</th>
+                      <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'मात्रा (L)' : 'Qty (L)'}</th>
+                      <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'रेट (₹)' : 'Rate'}</th>
+                      <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'रकम (₹)' : 'Amount'}</th>
+                      <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'गाड़ी / पंप' : 'Vehicle / Pump'}</th>
+                      <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'नोट' : 'Note'}</th>
+                      {isOwner ? <th className="px-2 py-2.5 text-center font-bold whitespace-nowrap">{hi ? 'क्रिया' : 'Act'}</th> : null}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fuelEntries.map((e, idx) => (
+                      <tr
+                        key={e.id}
+                        className={`border-b border-[#E2DFD7] ${
+                          e.cancelledAt ? 'bg-red-50/70 opacity-60 line-through' : idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'
+                        }`}
+                      >
+                        <td className="px-2.5 py-2 whitespace-nowrap font-mono-num text-slate-700 border-r border-[#E2DFD7]">{e.entryDate}</td>
+                        <td className="px-2.5 py-2 whitespace-nowrap font-bold border-r border-[#E2DFD7]">
+                          {e.entryKind === 'payment' ? (
+                            <span className="text-emerald-800">{hi ? 'पेमेंट' : 'Payment'}</span>
+                          ) : e.entryKind === 'inward' ? (
+                            <span className="text-emerald-700">{hi ? (e.fuelType === 'diesel' ? 'डीज़ल आया' : 'पेट्रोल आया') : `${e.fuelType === 'diesel' ? 'Diesel' : 'Petrol'} In`}</span>
+                          ) : (
+                            <span className="text-red-700">{hi ? (e.fuelType === 'diesel' ? 'डीज़ल लगा' : 'पेट्रोल लगा') : `${e.fuelType === 'diesel' ? 'Diesel' : 'Petrol'} Out`}</span>
+                          )}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono-num font-bold border-r border-[#E2DFD7] whitespace-nowrap">
+                          {e.entryKind === 'payment' ? '—' : `${e.entryKind === 'inward' ? '+' : '-'}${(e.qtyMl / 1000).toFixed(2).replace(/\.?0+$/, '')}`}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono-num text-slate-700 border-r border-[#E2DFD7] whitespace-nowrap">
+                          {e.ratePaise > 0 ? `₹${(e.ratePaise / 100).toFixed(2)}` : '—'}
+                        </td>
+                        <td className={`px-2.5 py-2 text-right font-mono-num font-bold border-r border-[#E2DFD7] whitespace-nowrap ${e.entryKind === 'payment' ? 'text-emerald-700' : 'text-slate-900'}`}>
+                          {e.amountPaise > 0 ? `${e.entryKind === 'payment' ? '-' : ''}${formatINR(e.amountPaise)}` : '—'}
+                        </td>
+                        <td className="px-2.5 py-2 whitespace-nowrap text-slate-700 border-r border-[#E2DFD7]">
+                          {[e.supplierName, e.vehicleNote].filter(Boolean).join(' · ') || '—'}
+                        </td>
+                        <td className="px-2.5 py-2 text-slate-600 border-r border-[#E2DFD7] min-w-[160px] max-w-[260px]">
+                          {e.cancelledAt ? `${hi ? 'रद्द:' : 'Cancelled:'} ${e.cancelReason}` : (e.note || '—')}
+                        </td>
+                        {isOwner ? (
+                          <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                            {!e.cancelledAt && !e.machineLogId ? (
+                              <button
+                                type="button"
+                                onClick={() => setCancelTarget({ kind: 'fuel', id: e.id })}
+                                className="px-2 py-1 rounded-md bg-red-50 text-red-700 text-[11px] font-bold cursor-pointer"
+                              >
+                                {hi ? 'रद्द' : 'Cancel'}
+                              </button>
+                            ) : '—'}
+                          </td>
+                        ) : null}
+                      </tr>
+                    ))}
+                    {fuelEntries.length === 0 ? (
+                      <tr>
+                        <td colSpan={isOwner ? 8 : 7} className="px-4 py-6 text-center text-slate-500">
+                          {hi ? 'कोई एंट्री नहीं है।' : 'No entries yet.'}
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       ) : null}
 

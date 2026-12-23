@@ -107,7 +107,16 @@ opsRoutes.get('/bootstrap', async (c) => {
           .orderBy(sites.name),
   ]);
 
-  const activeSiteId = siteId && allSites.some((s) => s.id === siteId) ? siteId : allSites[0]?.id ?? '';
+  let activeSiteId = siteId && allSites.some((s) => s.id === siteId) ? siteId : '';
+  if (!activeSiteId && allSites.length > 0) {
+    // Prefer the first site that already has machines/ops data instead of an empty site sorting first alphabetically
+    const populatedRows = await db
+      .select({ siteId: siteMachines.siteId })
+      .from(siteMachines)
+      .groupBy(siteMachines.siteId);
+    const populatedIds = new Set(populatedRows.map((r) => r.siteId));
+    activeSiteId = allSites.find((s) => populatedIds.has(s.id))?.id ?? allSites[0]!.id;
+  }
   if (!activeSiteId) {
     return c.json({ sites: allSites, suppliers: allSuppliers, machines: [], workers: [], fuelBalances: [], materialBalances: [] });
   }
@@ -276,7 +285,7 @@ opsRoutes.get('/machine-logs', async (c) => {
     .innerJoin(users, eq(machineLogs.supervisorId, users.id))
     .where(and(...conds))
     .orderBy(desc(machineLogs.logDate), desc(machineLogs.createdAt))
-    .limit(100);
+    .limit(500);
 
   return c.json({
     logs: rows.map((r) => {
@@ -533,7 +542,7 @@ opsRoutes.get('/fuel', async (c) => {
     .innerJoin(users, eq(fuelLedgerEntries.supervisorId, users.id))
     .where(and(...conds))
     .orderBy(desc(fuelLedgerEntries.entryDate), desc(fuelLedgerEntries.createdAt))
-    .limit(150);
+    .limit(500);
 
   let billPaise = 0;
   let paidPaise = 0;
@@ -707,7 +716,7 @@ opsRoutes.get('/materials', async (c) => {
       .innerJoin(users, eq(materialEntries.supervisorId, users.id))
       .where(and(...conds))
       .orderBy(desc(materialEntries.entryDate), desc(materialEntries.createdAt))
-      .limit(150),
+      .limit(500),
     db
       .select({
         materialType: materialEntries.materialType,

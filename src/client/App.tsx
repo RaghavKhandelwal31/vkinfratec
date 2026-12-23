@@ -709,7 +709,13 @@ export function App() {
         lang={lang}
         appTitle={t.appTitle}
         userName={bootstrap.user.name}
-        roleLabel={isOwner ? (lang === 'hi' ? 'विक्रम सर' : 'Vikram sir') : (lang === 'hi' ? 'सुपरवाइज़र' : 'Supervisor')}
+        roleLabel={
+          isOwner
+            ? bootstrap.user.name.toLowerCase().includes('vikram')
+              ? (lang === 'hi' ? 'एडमिन' : 'Admin')
+              : (lang === 'hi' ? 'विक्रम सर' : 'Vikram sir')
+            : (lang === 'hi' ? 'सुपरवाइज़र' : 'Supervisor')
+        }
         activeId={activeTab}
         items={drawerItems}
         signOutLabel={t.signOut}
