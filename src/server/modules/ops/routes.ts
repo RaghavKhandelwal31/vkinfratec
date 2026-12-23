@@ -1,0 +1,1020 @@
+import { Hono } from 'hono';
+import { and, desc, eq, gte, isNull, lte, sql } from 'drizzle-orm';
+import type { AppDatabase, AppEnv, SessionUser } from '../../types';
+import {
+  attendanceLogs,
+  dailyLabourCounts,
+  fuelLedgerEntries,
+  fuelSuppliers,
+  machineLogs,
+  materialEntries,
+  siteMachines,
+  sites,
+  siteWorkers,
+  supervisorSites,
+  users,
+} from '../../db/schema';
+import {
+  CreateFuelEntrySchema,
+  CreateFuelSupplierSchema,
+  CreateMachineLogSchema,
+  CreateMachineSchema,
+  CreateMaterialEntrySchema,
+  CreateSiteWorkerSchema,
+  OpsCancelSchema,
+  UpdateFuelSupplierSchema,
+  UpdateMachineSchema,
+  UpdateSiteWorkerSchema,
+  UpsertAttendanceSchema,
+  UpsertLabourCountSchema,
+} from '../../../shared/schemas';
+import { canViewAll, requireAuth, requireOwner } from '../../middleware/auth';
+import { recordAudit } from '../../lib/audit';
+
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = new Map<string, string>([
+  ['image/jpeg', 'jpg'],
+  ['image/jpg', 'jpg'],
+  ['image/png', 'png'],
+  ['image/webp', 'webp'],
+]);
+
+function monthBounds(ym: string): { start: string; end: string } {
+  const [yStr, mStr] = ym.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return {
+    start: `${ym}-01`,
+    end: `${ym}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+async function isSiteAssigned(db: AppDatabase, userId: string, siteId: string): Promise<boolean> {
+  const rows = await db
+    .select({ siteId: supervisorSites.siteId })
+    .from(supervisorSites)
+    .where(and(eq(supervisorSites.supervisorId, userId), eq(supervisorSites.siteId, siteId)))
+    .limit(1);
+  return rows.length > 0;
+}
+
+async function canReadSite(db: AppDatabase, user: SessionUser, siteId: string): Promise<boolean> {
+  if (canViewAll(user)) return true;
+  return isSiteAssigned(db, user.id, siteId);
+}
+
+async function canWriteSite(db: AppDatabase, user: SessionUser, siteId: string): Promise<boolean> {
+  if (user.role === 'owner') return true;
+  return isSiteAssigned(db, user.id, siteId);
+}
+
+async function getSiteInfo(db: AppDatabase, siteId: string) {
+  const rows = await db.select().from(sites).where(eq(sites.id, siteId)).limit(1);
+  return rows[0] ?? null;
+}
+
+function calcFuelAmountPaise(qtyMl: number, ratePaise: number): number {
+  if (qtyMl <= 0 || ratePaise <= 0) return 0;
+  return Math.round((qtyMl * ratePaise) / 1000);
+}
+
+export const opsRoutes = new Hono<AppEnv>();
+
+opsRoutes.use('*', requireAuth);
+
+// === Bootstrap / overview for a site (single fast call) ===
+opsRoutes.get('/bootstrap', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const siteId = c.req.query('siteId')?.trim();
+
+  const [allSuppliers, allSites] = await Promise.all([
+    db.select().from(fuelSuppliers).orderBy(fuelSuppliers.name),
+    canViewAll(user)
+      ? db.select().from(sites).orderBy(sites.name)
+      : db
+          .select({
+            id: sites.id,
+            name: sites.name,
+            code: sites.code,
+            isActive: sites.isActive,
+            createdAt: sites.createdAt,
+          })
+          .from(supervisorSites)
+          .innerJoin(sites, eq(supervisorSites.siteId, sites.id))
+          .where(eq(supervisorSites.supervisorId, user.id))
+          .orderBy(sites.name),
+  ]);
+
+  const activeSiteId = siteId && allSites.some((s) => s.id === siteId) ? siteId : allSites[0]?.id ?? '';
+  if (!activeSiteId) {
+    return c.json({ sites: allSites, suppliers: allSuppliers, machines: [], workers: [], fuelBalances: [], materialBalances: [] });
+  }
+
+  if (!(await canReadSite(db, user, activeSiteId))) {
+    return c.json({ error: 'Forbidden' }, 403);
+  }
+
+  const [machines, workers, fuelBalRows, matBalRows, lastReadings] = await Promise.all([
+    db.select().from(siteMachines).where(eq(siteMachines.siteId, activeSiteId)).orderBy(siteMachines.name),
+    db.select().from(siteWorkers).where(eq(siteWorkers.siteId, activeSiteId)).orderBy(siteWorkers.name),
+    db
+      .select({
+        fuelType: fuelLedgerEntries.fuelType,
+        inwardMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.entryKind} = 'inward' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
+        usedMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.entryKind} = 'used' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
+      })
+      .from(fuelLedgerEntries)
+      .where(and(eq(fuelLedgerEntries.siteId, activeSiteId), isNull(fuelLedgerEntries.cancelledAt)))
+      .groupBy(fuelLedgerEntries.fuelType),
+    db
+      .select({
+        materialType: materialEntries.materialType,
+        inQty: sql<string>`COALESCE(SUM(CASE WHEN ${materialEntries.direction} = 'in' THEN ${materialEntries.qtyNum} ELSE 0 END), 0)::text`,
+        outQty: sql<string>`COALESCE(SUM(CASE WHEN ${materialEntries.direction} = 'out' THEN ${materialEntries.qtyNum} ELSE 0 END), 0)::text`,
+      })
+      .from(materialEntries)
+      .where(and(eq(materialEntries.siteId, activeSiteId), isNull(materialEntries.cancelledAt)))
+      .groupBy(materialEntries.materialType),
+    db
+      .select({
+        machineId: machineLogs.machineId,
+        closingTenths: machineLogs.closingTenths,
+        logDate: machineLogs.logDate,
+        createdAt: machineLogs.createdAt,
+      })
+      .from(machineLogs)
+      .where(
+        and(
+          eq(machineLogs.siteId, activeSiteId),
+          isNull(machineLogs.cancelledAt),
+          eq(machineLogs.isStopped, false),
+          sql`${machineLogs.closingTenths} IS NOT NULL`
+        )
+      )
+      .orderBy(desc(machineLogs.logDate), desc(machineLogs.createdAt)),
+  ]);
+
+  const latestByMachine = new Map<string, number>();
+  for (const r of lastReadings) {
+    if (!latestByMachine.has(r.machineId) && r.closingTenths !== null) {
+      latestByMachine.set(r.machineId, Number(r.closingTenths));
+    }
+  }
+
+  return c.json({
+    sites: allSites,
+    activeSiteId,
+    suppliers: allSuppliers,
+    machines: machines.map((m) => ({
+      ...m,
+      lastClosingTenths: latestByMachine.get(m.id) ?? null,
+    })),
+    workers,
+    fuelBalances: ['diesel', 'petrol'].map((ft) => {
+      const row = fuelBalRows.find((r) => r.fuelType === ft);
+      const inwardMl = Number(row?.inwardMl ?? 0);
+      const usedMl = Number(row?.usedMl ?? 0);
+      return { fuelType: ft, inwardMl, usedMl, balanceMl: inwardMl - usedMl };
+    }),
+    materialBalances: ['cement', 'metal_10mm', 'metal_20mm', 'metal_40mm'].map((mt) => {
+      const row = matBalRows.find((r) => r.materialType === mt);
+      const inQty = Number(row?.inQty ?? 0);
+      const outQty = Number(row?.outQty ?? 0);
+      return { materialType: mt, inQty, outQty, balanceQty: inQty - outQty };
+    }),
+  });
+});
+
+// === Machines Config (Owner only) ===
+opsRoutes.post('/machines', requireOwner, async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const parsed = CreateMachineSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const site = await getSiteInfo(db, parsed.data.siteId);
+  if (!site) return c.json({ error: 'Site not found' }, 404);
+
+  const id = `mch_${crypto.randomUUID()}`;
+  const row = {
+    id,
+    siteId: parsed.data.siteId,
+    name: parsed.data.name,
+    machineType: parsed.data.machineType,
+    meterUnit: parsed.data.hasMeter ? parsed.data.meterUnit : 'none',
+    hasMeter: parsed.data.hasMeter,
+    isActive: true,
+    createdAt: Date.now(),
+  };
+  await db.insert(siteMachines).values(row);
+  await recordAudit(db, { entityType: 'site_machine', entityId: id, actorId: user.id, action: 'create', after: row });
+  return c.json({ machine: row }, 201);
+});
+
+opsRoutes.patch('/machines/:id', requireOwner, async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  if (!id) return c.json({ error: 'Invalid ID' }, 400);
+  const parsed = UpdateMachineSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const existing = (await db.select().from(siteMachines).where(eq(siteMachines.id, id)).limit(1))[0];
+  if (!existing) return c.json({ error: 'Machine not found' }, 404);
+
+  const patch = {
+    ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+    ...(parsed.data.isActive !== undefined ? { isActive: parsed.data.isActive } : {}),
+    ...(parsed.data.hasMeter !== undefined ? { hasMeter: parsed.data.hasMeter } : {}),
+    ...(parsed.data.meterUnit !== undefined ? { meterUnit: parsed.data.meterUnit } : {}),
+  };
+  await db.update(siteMachines).set(patch).where(eq(siteMachines.id, id));
+  await recordAudit(db, { entityType: 'site_machine', entityId: id, actorId: user.id, action: 'update', before: existing, after: { ...existing, ...patch } });
+  return c.json({ machine: { ...existing, ...patch } });
+});
+
+// === Machine Logs ===
+opsRoutes.get('/machine-logs', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const siteId = c.req.query('siteId')?.trim();
+  const machineId = c.req.query('machineId')?.trim();
+  if (!siteId) return c.json({ error: 'siteId is required' }, 400);
+  if (!(await canReadSite(db, user, siteId))) return c.json({ error: 'Forbidden' }, 403);
+
+  const conds = [eq(machineLogs.siteId, siteId)];
+  if (machineId) conds.push(eq(machineLogs.machineId, machineId));
+
+  const rows = await db
+    .select({
+      id: machineLogs.id,
+      siteId: machineLogs.siteId,
+      machineId: machineLogs.machineId,
+      machineName: siteMachines.name,
+      meterUnit: siteMachines.meterUnit,
+      hasMeter: siteMachines.hasMeter,
+      supervisorId: machineLogs.supervisorId,
+      supervisorName: users.name,
+      logDate: machineLogs.logDate,
+      isStopped: machineLogs.isStopped,
+      stopReason: machineLogs.stopReason,
+      openingTenths: machineLogs.openingTenths,
+      closingTenths: machineLogs.closingTenths,
+      meterOverride: machineLogs.meterOverride,
+      dieselMl: machineLogs.dieselMl,
+      fuelSupplierId: machineLogs.fuelSupplierId,
+      workNote: machineLogs.workNote,
+      remark: machineLogs.remark,
+      cancelledAt: machineLogs.cancelledAt,
+      cancelReason: machineLogs.cancelReason,
+      createdAt: machineLogs.createdAt,
+    })
+    .from(machineLogs)
+    .innerJoin(siteMachines, eq(machineLogs.machineId, siteMachines.id))
+    .innerJoin(users, eq(machineLogs.supervisorId, users.id))
+    .where(and(...conds))
+    .orderBy(desc(machineLogs.logDate), desc(machineLogs.createdAt))
+    .limit(100);
+
+  return c.json({
+    logs: rows.map((r) => {
+      const opening = r.openingTenths !== null ? Number(r.openingTenths) : null;
+      const closing = r.closingTenths !== null ? Number(r.closingTenths) : null;
+      const workingTenths =
+        !r.isStopped && !r.cancelledAt && r.hasMeter && opening !== null && closing !== null && closing >= opening
+          ? closing - opening
+          : 0;
+      return {
+        ...r,
+        openingTenths: opening,
+        closingTenths: closing,
+        dieselMl: Number(r.dieselMl),
+        workingTenths,
+      };
+    }),
+  });
+});
+
+opsRoutes.post('/machine-logs', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const parsed = CreateMachineLogSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const input = parsed.data;
+  if (!(await canWriteSite(db, user, input.siteId))) {
+    return c.json({ error: 'Not assigned to this site' }, 403);
+  }
+
+  const machine = (await db.select().from(siteMachines).where(eq(siteMachines.id, input.machineId)).limit(1))[0];
+  if (!machine || machine.siteId !== input.siteId) {
+    return c.json({ error: 'Machine not found for this site' }, 404);
+  }
+  if (!machine.isActive) {
+    return c.json({ error: 'This machine is disabled' }, 400);
+  }
+
+  let openingTenths: number | null = null;
+  let closingTenths: number | null = null;
+
+  if (!input.isStopped && machine.hasMeter) {
+    if (input.openingTenths !== undefined && input.openingTenths !== null) {
+      openingTenths = input.openingTenths;
+    } else {
+      const prev = (
+        await db
+          .select({ closingTenths: machineLogs.closingTenths })
+          .from(machineLogs)
+          .where(
+            and(
+              eq(machineLogs.machineId, machine.id),
+              isNull(machineLogs.cancelledAt),
+              eq(machineLogs.isStopped, false),
+              sql`${machineLogs.closingTenths} IS NOT NULL`
+            )
+          )
+          .orderBy(desc(machineLogs.logDate), desc(machineLogs.createdAt))
+          .limit(1)
+      )[0];
+      openingTenths = prev?.closingTenths !== undefined && prev.closingTenths !== null ? Number(prev.closingTenths) : null;
+    }
+
+    closingTenths = input.closingTenths ?? null;
+    if (openingTenths === null || closingTenths === null) {
+      return c.json({ error: 'Opening and closing readings are required when machine is running' }, 400);
+    }
+    if (!input.meterOverride && closingTenths < openingTenths) {
+      return c.json(
+        { error: 'Closing reading cannot be less than opening reading (enable Meter Reset if replaced)' },
+        400
+      );
+    }
+  }
+
+  let supplierRatePaise = 0;
+  if (input.dieselMl > 0 && input.fuelSupplierId) {
+    const sup = (await db.select().from(fuelSuppliers).where(eq(fuelSuppliers.id, input.fuelSupplierId)).limit(1))[0];
+    if (!sup) return c.json({ error: 'Fuel supplier not found' }, 404);
+    supplierRatePaise = Number(sup.dieselRatePaise);
+  }
+
+  const now = Date.now();
+  const logId = `mlg_${crypto.randomUUID()}`;
+  const logRow = {
+    id: logId,
+    siteId: input.siteId,
+    machineId: input.machineId,
+    supervisorId: user.id,
+    logDate: input.logDate,
+    isStopped: input.isStopped,
+    stopReason: input.isStopped ? input.stopReason : '',
+    openingTenths,
+    closingTenths,
+    meterOverride: input.meterOverride,
+    dieselMl: input.dieselMl,
+    fuelSupplierId: input.dieselMl > 0 ? (input.fuelSupplierId ?? null) : null,
+    workNote: input.workNote,
+    remark: input.remark,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  let fuelEntryId: string | null = null;
+  await db.transaction(async (trx) => {
+    await trx.insert(machineLogs).values(logRow);
+    // Single entry: diesel logged on a machine automatically updates fuel stock (& supplier ledger if chosen)
+    if (input.dieselMl > 0) {
+      fuelEntryId = `fl_${crypto.randomUUID()}`;
+      await trx.insert(fuelLedgerEntries).values({
+        id: fuelEntryId,
+        siteId: input.siteId,
+        supplierId: input.fuelSupplierId ?? null,
+        machineLogId: logId,
+        supervisorId: user.id,
+        entryDate: input.logDate,
+        fuelType: 'diesel',
+        entryKind: 'used',
+        qtyMl: input.dieselMl,
+        ratePaise: supplierRatePaise,
+        amountPaise: calcFuelAmountPaise(input.dieselMl, supplierRatePaise),
+        mode: null,
+        vehicleNote: machine.name,
+        note: input.workNote || 'Auto from machine log',
+        createdAt: now,
+      });
+    }
+    await recordAudit(trx, {
+      entityType: 'machine_log',
+      entityId: logId,
+      actorId: user.id,
+      action: 'create',
+      after: { ...logRow, linkedFuelEntryId: fuelEntryId },
+    });
+  });
+
+  const workingTenths =
+    !input.isStopped && openingTenths !== null && closingTenths !== null && closingTenths >= openingTenths
+      ? closingTenths - openingTenths
+      : 0;
+  return c.json({ log: { ...logRow, workingTenths, linkedFuelEntryId: fuelEntryId } }, 201);
+});
+
+opsRoutes.post('/machine-logs/:id/cancel', requireOwner, async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  if (!id) return c.json({ error: 'Invalid ID' }, 400);
+  const parsed = OpsCancelSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Reason required' }, 400);
+
+  const existing = (await db.select().from(machineLogs).where(eq(machineLogs.id, id)).limit(1))[0];
+  if (!existing) return c.json({ error: 'Log not found' }, 404);
+  if (existing.cancelledAt) return c.json({ log: existing });
+
+  const now = Date.now();
+  await db.transaction(async (trx) => {
+    await trx
+      .update(machineLogs)
+      .set({ cancelledAt: now, cancelledBy: user.id, cancelReason: parsed.data.reason, updatedAt: now })
+      .where(eq(machineLogs.id, id));
+    await trx
+      .update(fuelLedgerEntries)
+      .set({ cancelledAt: now, cancelledBy: user.id, cancelReason: `Machine log cancelled: ${parsed.data.reason}` })
+      .where(and(eq(fuelLedgerEntries.machineLogId, id), isNull(fuelLedgerEntries.cancelledAt)));
+    await recordAudit(trx, {
+      entityType: 'machine_log',
+      entityId: id,
+      actorId: user.id,
+      action: 'cancel',
+      before: existing,
+      after: { cancelledAt: now, cancelReason: parsed.data.reason },
+    });
+  });
+  return c.json({ ok: true });
+});
+
+// === Fuel Suppliers & Credit Ledger ===
+opsRoutes.post('/fuel-suppliers', requireOwner, async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const parsed = CreateFuelSupplierSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const now = Date.now();
+  const id = `fsp_${crypto.randomUUID()}`;
+  const row = { id, ...parsed.data, isActive: true, createdAt: now, updatedAt: now };
+  await db.insert(fuelSuppliers).values(row);
+  await recordAudit(db, { entityType: 'fuel_supplier', entityId: id, actorId: user.id, action: 'create', after: row });
+  return c.json({ supplier: row }, 201);
+});
+
+opsRoutes.patch('/fuel-suppliers/:id', requireOwner, async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  if (!id) return c.json({ error: 'Invalid ID' }, 400);
+  const parsed = UpdateFuelSupplierSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const existing = (await db.select().from(fuelSuppliers).where(eq(fuelSuppliers.id, id)).limit(1))[0];
+  if (!existing) return c.json({ error: 'Supplier not found' }, 404);
+
+  const patch = {
+    ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+    ...(parsed.data.dieselRatePaise !== undefined ? { dieselRatePaise: parsed.data.dieselRatePaise } : {}),
+    ...(parsed.data.petrolRatePaise !== undefined ? { petrolRatePaise: parsed.data.petrolRatePaise } : {}),
+    ...(parsed.data.isActive !== undefined ? { isActive: parsed.data.isActive } : {}),
+    updatedAt: Date.now(),
+  };
+  await db.update(fuelSuppliers).set(patch).where(eq(fuelSuppliers.id, id));
+  await recordAudit(db, { entityType: 'fuel_supplier', entityId: id, actorId: user.id, action: 'update', before: existing, after: { ...existing, ...patch } });
+  return c.json({ supplier: { ...existing, ...patch } });
+});
+
+opsRoutes.get('/fuel', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const siteId = c.req.query('siteId')?.trim();
+  const supplierId = c.req.query('supplierId')?.trim();
+  if (!siteId && !supplierId) return c.json({ error: 'siteId or supplierId is required' }, 400);
+  if (siteId && !(await canReadSite(db, user, siteId))) return c.json({ error: 'Forbidden' }, 403);
+  if (!siteId && !canViewAll(user)) return c.json({ error: 'Forbidden' }, 403);
+
+  const conds = [];
+  if (siteId) conds.push(eq(fuelLedgerEntries.siteId, siteId));
+  if (supplierId) conds.push(eq(fuelLedgerEntries.supplierId, supplierId));
+
+  const entries = await db
+    .select({
+      id: fuelLedgerEntries.id,
+      siteId: fuelLedgerEntries.siteId,
+      supplierId: fuelLedgerEntries.supplierId,
+      supplierName: fuelSuppliers.name,
+      machineLogId: fuelLedgerEntries.machineLogId,
+      supervisorId: fuelLedgerEntries.supervisorId,
+      supervisorName: users.name,
+      entryDate: fuelLedgerEntries.entryDate,
+      fuelType: fuelLedgerEntries.fuelType,
+      entryKind: fuelLedgerEntries.entryKind,
+      qtyMl: fuelLedgerEntries.qtyMl,
+      ratePaise: fuelLedgerEntries.ratePaise,
+      amountPaise: fuelLedgerEntries.amountPaise,
+      mode: fuelLedgerEntries.mode,
+      vehicleNote: fuelLedgerEntries.vehicleNote,
+      note: fuelLedgerEntries.note,
+      cancelledAt: fuelLedgerEntries.cancelledAt,
+      cancelReason: fuelLedgerEntries.cancelReason,
+      createdAt: fuelLedgerEntries.createdAt,
+    })
+    .from(fuelLedgerEntries)
+    .leftJoin(fuelSuppliers, eq(fuelLedgerEntries.supplierId, fuelSuppliers.id))
+    .innerJoin(users, eq(fuelLedgerEntries.supervisorId, users.id))
+    .where(and(...conds))
+    .orderBy(desc(fuelLedgerEntries.entryDate), desc(fuelLedgerEntries.createdAt))
+    .limit(150);
+
+  let billPaise = 0;
+  let paidPaise = 0;
+  for (const e of entries) {
+    if (e.cancelledAt) continue;
+    if (e.entryKind === 'payment') paidPaise += Number(e.amountPaise);
+    else if (e.supplierId && e.entryKind === 'inward') billPaise += Number(e.amountPaise);
+    // Avoid double-counting: supplier-linked machine fills without an inward slip count only if no inward covers them
+    else if (e.supplierId && e.entryKind === 'used' && !siteId) billPaise += Number(e.amountPaise);
+  }
+
+  // Exact supplier due computed directly in SQL across ALL non-cancelled supplier rows
+  let supplierSummary: Array<{ supplierId: string; name: string; totalBillPaise: number; totalPaidPaise: number; duePaise: number; dieselMl: number; petrolMl: number }> = [];
+  if (canViewAll(user) || siteId) {
+    const supRows = await db
+      .select({
+        supplierId: fuelSuppliers.id,
+        name: fuelSuppliers.name,
+        totalBillPaise: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'inward' THEN ${fuelLedgerEntries.amountPaise} ELSE 0 END), 0)::text`,
+        totalPaidPaise: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'payment' THEN ${fuelLedgerEntries.amountPaise} ELSE 0 END), 0)::text`,
+        dieselMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'inward' AND ${fuelLedgerEntries.fuelType} = 'diesel' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
+        petrolMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'inward' AND ${fuelLedgerEntries.fuelType} = 'petrol' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
+      })
+      .from(fuelSuppliers)
+      .leftJoin(fuelLedgerEntries, eq(fuelLedgerEntries.supplierId, fuelSuppliers.id))
+      .groupBy(fuelSuppliers.id, fuelSuppliers.name)
+      .orderBy(fuelSuppliers.name);
+    supplierSummary = supRows.map((s) => {
+      const totalBill = Number(s.totalBillPaise);
+      const totalPaid = Number(s.totalPaidPaise);
+      return {
+        supplierId: s.supplierId,
+        name: s.name,
+        totalBillPaise: totalBill,
+        totalPaidPaise: totalPaid,
+        duePaise: totalBill - totalPaid,
+        dieselMl: Number(s.dieselMl),
+        petrolMl: Number(s.petrolMl),
+      };
+    });
+  }
+
+  return c.json({
+    entries: entries.map((e) => ({
+      ...e,
+      qtyMl: Number(e.qtyMl),
+      ratePaise: Number(e.ratePaise),
+      amountPaise: Number(e.amountPaise),
+    })),
+    summary: { billPaise, paidPaise, duePaise: billPaise - paidPaise },
+    supplierSummary,
+  });
+});
+
+opsRoutes.post('/fuel', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const parsed = CreateFuelEntrySchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const input = parsed.data;
+  if (!(await canWriteSite(db, user, input.siteId))) {
+    return c.json({ error: 'Not assigned to this site' }, 403);
+  }
+  if (input.entryKind === 'payment' && user.role !== 'owner') {
+    return c.json({ error: 'Only Vikram sir can record fuel supplier payments' }, 403);
+  }
+  if (input.entryKind !== 'payment' && input.qtyMl <= 0) {
+    return c.json({ error: 'Litres must be greater than 0' }, 400);
+  }
+  if (input.entryKind === 'payment' && (!input.amountPaise || input.amountPaise <= 0 || !input.supplierId)) {
+    return c.json({ error: 'Supplier and payment amount are required' }, 400);
+  }
+
+  let ratePaise = input.ratePaise ?? 0;
+  if (input.supplierId) {
+    const sup = (await db.select().from(fuelSuppliers).where(eq(fuelSuppliers.id, input.supplierId)).limit(1))[0];
+    if (!sup) return c.json({ error: 'Supplier not found' }, 404);
+    if (input.entryKind !== 'payment' && ratePaise === 0) {
+      ratePaise = input.fuelType === 'diesel' ? Number(sup.dieselRatePaise) : Number(sup.petrolRatePaise);
+    }
+  }
+
+  const amountPaise =
+    input.entryKind === 'payment'
+      ? (input.amountPaise ?? 0)
+      : input.amountPaise && input.amountPaise > 0
+        ? input.amountPaise
+        : calcFuelAmountPaise(input.qtyMl, ratePaise);
+
+  const id = `fl_${crypto.randomUUID()}`;
+  const row = {
+    id,
+    siteId: input.siteId,
+    supplierId: input.supplierId ?? null,
+    machineLogId: null,
+    supervisorId: user.id,
+    entryDate: input.entryDate,
+    fuelType: input.fuelType,
+    entryKind: input.entryKind,
+    qtyMl: input.entryKind === 'payment' ? 0 : input.qtyMl,
+    ratePaise: input.entryKind === 'payment' ? 0 : ratePaise,
+    amountPaise,
+    mode: input.entryKind === 'payment' ? (input.mode ?? 'bank') : null,
+    vehicleNote: input.vehicleNote,
+    note: input.note,
+    createdAt: Date.now(),
+  };
+  await db.insert(fuelLedgerEntries).values(row);
+  await recordAudit(db, { entityType: 'fuel_entry', entityId: id, actorId: user.id, action: 'create', after: row });
+  return c.json({ entry: row }, 201);
+});
+
+opsRoutes.post('/fuel/:id/cancel', requireOwner, async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  if (!id) return c.json({ error: 'Invalid ID' }, 400);
+  const parsed = OpsCancelSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Reason required' }, 400);
+
+  const existing = (await db.select().from(fuelLedgerEntries).where(eq(fuelLedgerEntries.id, id)).limit(1))[0];
+  if (!existing) return c.json({ error: 'Fuel entry not found' }, 404);
+  if (existing.cancelledAt) return c.json({ ok: true });
+
+  const now = Date.now();
+  await db
+    .update(fuelLedgerEntries)
+    .set({ cancelledAt: now, cancelledBy: user.id, cancelReason: parsed.data.reason })
+    .where(eq(fuelLedgerEntries.id, id));
+  await recordAudit(db, { entityType: 'fuel_entry', entityId: id, actorId: user.id, action: 'cancel', before: existing, after: { cancelledAt: now, cancelReason: parsed.data.reason } });
+  return c.json({ ok: true });
+});
+
+// === Cement & Metal Material Stock ===
+opsRoutes.get('/materials', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const siteId = c.req.query('siteId')?.trim();
+  const materialType = c.req.query('materialType')?.trim();
+  if (!siteId) return c.json({ error: 'siteId is required' }, 400);
+  if (!(await canReadSite(db, user, siteId))) return c.json({ error: 'Forbidden' }, 403);
+
+  const conds = [eq(materialEntries.siteId, siteId)];
+  if (materialType) {
+    conds.push(eq(materialEntries.materialType, materialType as 'cement' | 'metal_10mm' | 'metal_20mm' | 'metal_40mm'));
+  }
+
+  const [entries, balRows] = await Promise.all([
+    db
+      .select({
+        id: materialEntries.id,
+        siteId: materialEntries.siteId,
+        supervisorId: materialEntries.supervisorId,
+        supervisorName: users.name,
+        entryDate: materialEntries.entryDate,
+        materialType: materialEntries.materialType,
+        direction: materialEntries.direction,
+        qtyNum: materialEntries.qtyNum,
+        usageKind: materialEntries.usageKind,
+        challanNo: materialEntries.challanNo,
+        partyName: materialEntries.partyName,
+        vehicleNo: materialEntries.vehicleNo,
+        photoKey: materialEntries.photoKey,
+        remark: materialEntries.remark,
+        cancelledAt: materialEntries.cancelledAt,
+        cancelReason: materialEntries.cancelReason,
+        createdAt: materialEntries.createdAt,
+      })
+      .from(materialEntries)
+      .innerJoin(users, eq(materialEntries.supervisorId, users.id))
+      .where(and(...conds))
+      .orderBy(desc(materialEntries.entryDate), desc(materialEntries.createdAt))
+      .limit(150),
+    db
+      .select({
+        materialType: materialEntries.materialType,
+        inQty: sql<string>`COALESCE(SUM(CASE WHEN ${materialEntries.direction} = 'in' THEN ${materialEntries.qtyNum} ELSE 0 END), 0)::text`,
+        outQty: sql<string>`COALESCE(SUM(CASE WHEN ${materialEntries.direction} = 'out' THEN ${materialEntries.qtyNum} ELSE 0 END), 0)::text`,
+      })
+      .from(materialEntries)
+      .where(and(eq(materialEntries.siteId, siteId), isNull(materialEntries.cancelledAt)))
+      .groupBy(materialEntries.materialType),
+  ]);
+
+  return c.json({
+    entries: entries.map((e) => ({ ...e, qtyNum: Number(e.qtyNum) })),
+    balances: ['cement', 'metal_10mm', 'metal_20mm', 'metal_40mm'].map((mt) => {
+      const r = balRows.find((b) => b.materialType === mt);
+      const inQty = Number(r?.inQty ?? 0);
+      const outQty = Number(r?.outQty ?? 0);
+      return { materialType: mt, inQty, outQty, balanceQty: inQty - outQty };
+    }),
+  });
+});
+
+opsRoutes.post('/materials', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const parsed = CreateMaterialEntrySchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const input = parsed.data;
+  if (!(await canWriteSite(db, user, input.siteId))) {
+    return c.json({ error: 'Not assigned to this site' }, 403);
+  }
+
+  let duplicateChallan = false;
+  if (input.direction === 'in' && input.challanNo) {
+    const dup = await db
+      .select({ id: materialEntries.id })
+      .from(materialEntries)
+      .where(
+        and(
+          eq(materialEntries.siteId, input.siteId),
+          eq(materialEntries.challanNo, input.challanNo),
+          isNull(materialEntries.cancelledAt)
+        )
+      )
+      .limit(1);
+    duplicateChallan = dup.length > 0;
+  }
+
+  const id = `mat_${crypto.randomUUID()}`;
+  const row = {
+    id,
+    siteId: input.siteId,
+    supervisorId: user.id,
+    entryDate: input.entryDate,
+    materialType: input.materialType,
+    direction: input.direction,
+    qtyNum: input.qtyNum,
+    usageKind: input.direction === 'out' && input.materialType === 'cement' ? (input.usageKind ?? 'concrete') : null,
+    challanNo: input.challanNo,
+    partyName: input.partyName,
+    vehicleNo: input.vehicleNo,
+    photoKey: null,
+    remark: input.remark,
+    createdAt: Date.now(),
+  };
+  await db.insert(materialEntries).values(row);
+  await recordAudit(db, { entityType: 'material_entry', entityId: id, actorId: user.id, action: 'create', after: { ...row, duplicateChallan } });
+  return c.json({ entry: row, duplicateChallan }, 201);
+});
+
+opsRoutes.put('/materials/:id/photo', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const existing = (await db.select().from(materialEntries).where(eq(materialEntries.id, id)).limit(1))[0];
+  if (!existing) return c.json({ error: 'Material entry not found' }, 404);
+  if (!(await canWriteSite(db, user, existing.siteId))) return c.json({ error: 'Forbidden' }, 403);
+  if (user.role === 'supervisor' && existing.photoKey) {
+    return c.json({ error: 'Photo already uploaded' }, 403);
+  }
+
+  const contentType = (c.req.header('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+  const ext = ALLOWED_IMAGE_TYPES.get(contentType);
+  if (!ext) return c.json({ error: 'Only JPEG, PNG, or WebP images are allowed' }, 400);
+
+  const bytes = await c.req.arrayBuffer();
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_PHOTO_BYTES) {
+    return c.json({ error: 'Image must be under 2 MB' }, 400);
+  }
+
+  const photoKey = `ops/materials/${existing.entryDate}/${existing.id}.${ext}`;
+  await c.get('storage').put(photoKey, bytes, contentType);
+  await db.update(materialEntries).set({ photoKey }).where(eq(materialEntries.id, id));
+  await recordAudit(db, { entityType: 'material_entry', entityId: id, actorId: user.id, action: 'photo_upload', after: { photoKey } });
+  return c.json({ photoKey });
+});
+
+opsRoutes.get('/materials/:id/photo', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  const existing = (await db.select().from(materialEntries).where(eq(materialEntries.id, id)).limit(1))[0];
+  if (!existing || !existing.photoKey) return c.json({ error: 'Photo not found' }, 404);
+  if (!(await canReadSite(db, user, existing.siteId))) return c.json({ error: 'Forbidden' }, 403);
+
+  const obj = await c.get('storage').get(existing.photoKey);
+  if (!obj) return c.json({ error: 'Photo missing in storage' }, 404);
+  return new Response(obj.body, {
+    headers: { 'Content-Type': obj.contentType || 'image/jpeg', 'Cache-Control': 'private, max-age=3600' },
+  });
+});
+
+opsRoutes.post('/materials/:id/cancel', requireOwner, async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  if (!id) return c.json({ error: 'Invalid ID' }, 400);
+  const parsed = OpsCancelSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Reason required' }, 400);
+
+  const existing = (await db.select().from(materialEntries).where(eq(materialEntries.id, id)).limit(1))[0];
+  if (!existing) return c.json({ error: 'Material entry not found' }, 404);
+  if (existing.cancelledAt) return c.json({ ok: true });
+
+  const now = Date.now();
+  await db
+    .update(materialEntries)
+    .set({ cancelledAt: now, cancelledBy: user.id, cancelReason: parsed.data.reason })
+    .where(eq(materialEntries.id, id));
+  await recordAudit(db, { entityType: 'material_entry', entityId: id, actorId: user.id, action: 'cancel', before: existing, after: { cancelledAt: now, cancelReason: parsed.data.reason } });
+  return c.json({ ok: true });
+});
+
+// === Workers & Attendance ===
+opsRoutes.post('/workers', requireOwner, async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const parsed = CreateSiteWorkerSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const site = await getSiteInfo(db, parsed.data.siteId);
+  if (!site) return c.json({ error: 'Site not found' }, 404);
+
+  const id = `wrk_${crypto.randomUUID()}`;
+  const row = { id, ...parsed.data, isActive: true, createdAt: Date.now() };
+  await db.insert(siteWorkers).values(row);
+  await recordAudit(db, { entityType: 'site_worker', entityId: id, actorId: user.id, action: 'create', after: row });
+  return c.json({ worker: row }, 201);
+});
+
+opsRoutes.patch('/workers/:id', requireOwner, async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const id = c.req.param('id');
+  if (!id) return c.json({ error: 'Invalid ID' }, 400);
+  const parsed = UpdateSiteWorkerSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const existing = (await db.select().from(siteWorkers).where(eq(siteWorkers.id, id)).limit(1))[0];
+  if (!existing) return c.json({ error: 'Worker not found' }, 404);
+
+  const patch = {
+    ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+    ...(parsed.data.roleLabel !== undefined ? { roleLabel: parsed.data.roleLabel } : {}),
+    ...(parsed.data.isActive !== undefined ? { isActive: parsed.data.isActive } : {}),
+  };
+  await db.update(siteWorkers).set(patch).where(eq(siteWorkers.id, id));
+  await recordAudit(db, { entityType: 'site_worker', entityId: id, actorId: user.id, action: 'update', before: existing, after: { ...existing, ...patch } });
+  return c.json({ worker: { ...existing, ...patch } });
+});
+
+opsRoutes.get('/attendance', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const siteId = c.req.query('siteId')?.trim();
+  const date = c.req.query('date')?.trim();
+  if (!siteId || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return c.json({ error: 'siteId and valid date (YYYY-MM-DD) are required' }, 400);
+  }
+  if (!(await canReadSite(db, user, siteId))) return c.json({ error: 'Forbidden' }, 403);
+
+  const ym = date.slice(0, 7);
+  const { start, end } = monthBounds(ym);
+
+  const [workers, dayRows, monthRows, labourRow, monthLabourRow] = await Promise.all([
+    db.select().from(siteWorkers).where(eq(siteWorkers.siteId, siteId)).orderBy(siteWorkers.name),
+    db
+      .select()
+      .from(attendanceLogs)
+      .where(and(eq(attendanceLogs.siteId, siteId), eq(attendanceLogs.attDate, date))),
+    db
+      .select({
+        workerId: attendanceLogs.workerId,
+        presentDays: sql<string>`COALESCE(SUM(CASE WHEN ${attendanceLogs.status} = 'present' THEN 1 WHEN ${attendanceLogs.status} = 'half' THEN 0.5 ELSE 0 END), 0)::text`,
+      })
+      .from(attendanceLogs)
+      .where(and(eq(attendanceLogs.siteId, siteId), gte(attendanceLogs.attDate, start), lte(attendanceLogs.attDate, end)))
+      .groupBy(attendanceLogs.workerId),
+    db
+      .select()
+      .from(dailyLabourCounts)
+      .where(and(eq(dailyLabourCounts.siteId, siteId), eq(dailyLabourCounts.attDate, date)))
+      .limit(1),
+    db
+      .select({
+        totalManDays: sql<string>`COALESCE(SUM(${dailyLabourCounts.headcount}), 0)::text`,
+      })
+      .from(dailyLabourCounts)
+      .where(and(eq(dailyLabourCounts.siteId, siteId), gte(dailyLabourCounts.attDate, start), lte(dailyLabourCounts.attDate, end))),
+  ]);
+
+  const statusByWorker = new Map(dayRows.map((r) => [r.workerId, r.status]));
+  const monthByWorker = new Map(monthRows.map((r) => [r.workerId, Number(r.presentDays)]));
+
+  return c.json({
+    date,
+    month: ym,
+    workers: workers.map((w) => ({
+      ...w,
+      todayStatus: statusByWorker.get(w.id) ?? null,
+      monthDays: monthByWorker.get(w.id) ?? 0,
+    })),
+    labourCount: {
+      headcount: Number(labourRow[0]?.headcount ?? 0),
+      note: labourRow[0]?.note ?? '',
+    },
+    monthLabourManDays: Number(monthLabourRow[0]?.totalManDays ?? 0),
+  });
+});
+
+opsRoutes.put('/attendance', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const parsed = UpsertAttendanceSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const input = parsed.data;
+  if (!(await canWriteSite(db, user, input.siteId))) {
+    return c.json({ error: 'Not assigned to this site' }, 403);
+  }
+  const worker = (await db.select().from(siteWorkers).where(eq(siteWorkers.id, input.workerId)).limit(1))[0];
+  if (!worker || worker.siteId !== input.siteId) {
+    return c.json({ error: 'Worker not found for this site' }, 404);
+  }
+
+  const now = Date.now();
+  await db
+    .insert(attendanceLogs)
+    .values({
+      id: `att_${crypto.randomUUID()}`,
+      siteId: input.siteId,
+      workerId: input.workerId,
+      supervisorId: user.id,
+      attDate: input.attDate,
+      status: input.status,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [attendanceLogs.workerId, attendanceLogs.attDate],
+      set: { status: input.status, supervisorId: user.id, updatedAt: now },
+    });
+
+  await recordAudit(db, {
+    entityType: 'attendance',
+    entityId: `${input.workerId}:${input.attDate}`,
+    actorId: user.id,
+    action: 'mark',
+    after: input,
+  });
+  return c.json({ ok: true, status: input.status });
+});
+
+opsRoutes.put('/labour-count', async (c) => {
+  const user = c.get('user')!;
+  const db = c.get('db');
+  const parsed = UpsertLabourCountSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
+
+  const input = parsed.data;
+  if (!(await canWriteSite(db, user, input.siteId))) {
+    return c.json({ error: 'Not assigned to this site' }, 403);
+  }
+
+  const now = Date.now();
+  await db
+    .insert(dailyLabourCounts)
+    .values({
+      id: `lbc_${crypto.randomUUID()}`,
+      siteId: input.siteId,
+      supervisorId: user.id,
+      attDate: input.attDate,
+      headcount: input.headcount,
+      note: input.note,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [dailyLabourCounts.siteId, dailyLabourCounts.attDate],
+      set: { headcount: input.headcount, note: input.note, supervisorId: user.id, updatedAt: now },
+    });
+
+  await recordAudit(db, {
+    entityType: 'attendance',
+    entityId: `labour:${input.siteId}:${input.attDate}`,
+    actorId: user.id,
+    action: 'labour_count',
+    after: input,
+  });
+  return c.json({ ok: true, headcount: input.headcount });
+});

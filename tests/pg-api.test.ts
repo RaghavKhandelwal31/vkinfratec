@@ -84,7 +84,7 @@ describe('Postgres API integration (Vercel + Supabase)', () => {
     const rlsRes = await pg.query<{ tablename: string; rowsecurity: boolean }>(
       "SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public'"
     );
-    expect(rlsRes.rows.length).toBe(16);
+    expect(rlsRes.rows.length).toBe(24);
     expect(rlsRes.rows.every((r) => r.rowsecurity)).toBe(true);
 
     const catRes = await pg.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM categories');

@@ -17,7 +17,14 @@ export interface AuditEntry {
     | 'transaction_review'
     | 'reviewer_note'
     | 'salary_payee'
-    | 'salary_payment';
+    | 'salary_payment'
+    | 'site_machine'
+    | 'machine_log'
+    | 'fuel_supplier'
+    | 'fuel_entry'
+    | 'material_entry'
+    | 'site_worker'
+    | 'attendance';
   entityId: string;
   actorId: string;
   action: string;

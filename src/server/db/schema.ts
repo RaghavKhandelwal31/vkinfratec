@@ -356,3 +356,196 @@ export const salaryPayments = pgTable(
   },
   (table) => [index('idx_salary_pay_payee_month').on(table.payeeId, table.month, table.createdAt)]
 );
+
+// === Site Operations (Machines, Fuel & Supplier Ledger, Cement/Metal, Attendance) ===
+
+export const siteMachines = pgTable(
+  'site_machines',
+  {
+    id: text('id').primaryKey(),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+    name: text('name').notNull(),
+    machineType: text('machine_type', {
+      enum: ['ajax', 'jcb', 'excavator', 'hyva', 'tractor', 'generator', 'vibrator', 'other'],
+    }).notNull(),
+    meterUnit: text('meter_unit', { enum: ['hrs', 'km', 'none'] })
+      .notNull()
+      .default('hrs'),
+    hasMeter: boolean('has_meter').notNull().default(true),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [index('idx_site_machines_site').on(table.siteId, table.isActive)]
+);
+
+export const fuelSuppliers = pgTable('fuel_suppliers', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  dieselRatePaise: bigint('diesel_rate_paise', { mode: 'number' }).notNull().default(0),
+  petrolRatePaise: bigint('petrol_rate_paise', { mode: 'number' }).notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+});
+
+export const machineLogs = pgTable(
+  'machine_logs',
+  {
+    id: text('id').primaryKey(),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+    machineId: text('machine_id')
+      .notNull()
+      .references(() => siteMachines.id),
+    supervisorId: text('supervisor_id')
+      .notNull()
+      .references(() => users.id),
+    logDate: text('log_date').notNull(),
+    isStopped: boolean('is_stopped').notNull().default(false),
+    stopReason: text('stop_reason').notNull().default(''),
+    openingTenths: bigint('opening_tenths', { mode: 'number' }),
+    closingTenths: bigint('closing_tenths', { mode: 'number' }),
+    meterOverride: boolean('meter_override').notNull().default(false),
+    dieselMl: bigint('diesel_ml', { mode: 'number' }).notNull().default(0),
+    fuelSupplierId: text('fuel_supplier_id').references(() => fuelSuppliers.id),
+    workNote: text('work_note').notNull().default(''),
+    remark: text('remark').notNull().default(''),
+    cancelledAt: bigint('cancelled_at', { mode: 'number' }),
+    cancelledBy: text('cancelled_by').references(() => users.id),
+    cancelReason: text('cancel_reason'),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    index('idx_machine_logs_machine_date').on(table.machineId, table.logDate, table.createdAt),
+    index('idx_machine_logs_site_date').on(table.siteId, table.logDate),
+  ]
+);
+
+export const fuelLedgerEntries = pgTable(
+  'fuel_ledger_entries',
+  {
+    id: text('id').primaryKey(),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+    supplierId: text('supplier_id').references(() => fuelSuppliers.id),
+    machineLogId: text('machine_log_id').references(() => machineLogs.id),
+    supervisorId: text('supervisor_id')
+      .notNull()
+      .references(() => users.id),
+    entryDate: text('entry_date').notNull(),
+    fuelType: text('fuel_type', { enum: ['diesel', 'petrol'] }).notNull(),
+    entryKind: text('entry_kind', { enum: ['inward', 'used', 'payment'] }).notNull(),
+    qtyMl: bigint('qty_ml', { mode: 'number' }).notNull().default(0),
+    ratePaise: bigint('rate_paise', { mode: 'number' }).notNull().default(0),
+    amountPaise: bigint('amount_paise', { mode: 'number' }).notNull().default(0),
+    mode: text('mode', { enum: ['cash', 'upi', 'bank'] }),
+    vehicleNote: text('vehicle_note').notNull().default(''),
+    note: text('note').notNull().default(''),
+    cancelledAt: bigint('cancelled_at', { mode: 'number' }),
+    cancelledBy: text('cancelled_by').references(() => users.id),
+    cancelReason: text('cancel_reason'),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    index('idx_fuel_ledger_site_date').on(table.siteId, table.fuelType, table.entryDate),
+    index('idx_fuel_ledger_supplier').on(table.supplierId, table.entryDate),
+    index('idx_fuel_ledger_machine_log').on(table.machineLogId),
+  ]
+);
+
+export const materialEntries = pgTable(
+  'material_entries',
+  {
+    id: text('id').primaryKey(),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+    supervisorId: text('supervisor_id')
+      .notNull()
+      .references(() => users.id),
+    entryDate: text('entry_date').notNull(),
+    materialType: text('material_type', {
+      enum: ['cement', 'metal_10mm', 'metal_20mm', 'metal_40mm'],
+    }).notNull(),
+    direction: text('direction', { enum: ['in', 'out'] }).notNull(),
+    qtyNum: bigint('qty_num', { mode: 'number' }).notNull(),
+    usageKind: text('usage_kind', { enum: ['concrete', 'repair'] }),
+    challanNo: text('challan_no').notNull().default(''),
+    partyName: text('party_name').notNull().default(''),
+    vehicleNo: text('vehicle_no').notNull().default(''),
+    photoKey: text('photo_key'),
+    remark: text('remark').notNull().default(''),
+    cancelledAt: bigint('cancelled_at', { mode: 'number' }),
+    cancelledBy: text('cancelled_by').references(() => users.id),
+    cancelReason: text('cancel_reason'),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    index('idx_material_entries_site_type').on(table.siteId, table.materialType, table.entryDate),
+    index('idx_material_entries_challan').on(table.siteId, table.challanNo),
+  ]
+);
+
+export const siteWorkers = pgTable(
+  'site_workers',
+  {
+    id: text('id').primaryKey(),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+    name: text('name').notNull(),
+    roleLabel: text('role_label').notNull().default(''),
+    workerKind: text('worker_kind', { enum: ['staff', 'labour'] })
+      .notNull()
+      .default('staff'),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [index('idx_site_workers_site').on(table.siteId, table.isActive)]
+);
+
+export const attendanceLogs = pgTable(
+  'attendance_logs',
+  {
+    id: text('id').primaryKey(),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+    workerId: text('worker_id')
+      .notNull()
+      .references(() => siteWorkers.id),
+    supervisorId: text('supervisor_id')
+      .notNull()
+      .references(() => users.id),
+    attDate: text('att_date').notNull(),
+    status: text('status', { enum: ['present', 'half', 'absent'] }).notNull(),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [
+    uniqueIndex('idx_attendance_worker_date').on(table.workerId, table.attDate),
+    index('idx_attendance_site_date').on(table.siteId, table.attDate),
+  ]
+);
+
+export const dailyLabourCounts = pgTable(
+  'daily_labour_counts',
+  {
+    id: text('id').primaryKey(),
+    siteId: text('site_id')
+      .notNull()
+      .references(() => sites.id),
+    supervisorId: text('supervisor_id')
+      .notNull()
+      .references(() => users.id),
+    attDate: text('att_date').notNull(),
+    headcount: integer('headcount').notNull().default(0),
+    note: text('note').notNull().default(''),
+    updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [uniqueIndex('idx_labour_count_site_date').on(table.siteId, table.attDate)]
+);

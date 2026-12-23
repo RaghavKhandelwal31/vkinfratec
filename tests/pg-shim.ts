@@ -1,15 +1,21 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import * as schema from '../src/server/db/schema';
 import type { AppDatabase, ObjectStorage } from '../src/server/types';
 
-const INIT_SQL = readFileSync(resolve(process.cwd(), 'drizzle-pg', '0000_init.sql'), 'utf8');
+const MIGRATIONS_DIR = resolve(process.cwd(), 'drizzle-pg');
+const ALL_MIGRATIONS_SQL = readdirSync(MIGRATIONS_DIR)
+  .filter((f) => f.endsWith('.sql'))
+  .sort()
+  .map((f) => readFileSync(resolve(MIGRATIONS_DIR, f), 'utf8'));
 
 export async function createMemoryPg(): Promise<{ client: PGlite; db: AppDatabase }> {
   const client = new PGlite();
-  await client.exec(INIT_SQL);
+  for (const sqlText of ALL_MIGRATIONS_SQL) {
+    await client.exec(sqlText);
+  }
   const db = drizzle(client, { schema }) as unknown as AppDatabase;
   return { client, db };
 }

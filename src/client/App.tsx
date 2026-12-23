@@ -9,9 +9,10 @@ import {
   HardHat,
   Languages,
   LayoutDashboard,
-  LogOut,
+  Menu,
   PlusCircle,
   Settings,
+  Truck,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -70,11 +71,14 @@ import { CourierSalaryCard } from './components/CourierSalaryCard';
 import { PayeeSalaryPanel } from './components/PayeeSalaryPanel';
 import { SupervisorTodoCard } from './components/SupervisorTodoCard';
 import { ReviewOthersPanel } from './components/ReviewOthersPanel';
+import { NavDrawer, type NavDrawerItem } from './components/NavDrawer';
+import { SiteOpsPanel } from './components/SiteOpsPanel';
 import { getWaitingCourierJobs } from './lib/salaryView';
 import { buildSupervisorTodoItems } from './lib/uiHelpers';
 
 type ActiveTab =
   | 'summary'
+  | 'ops'
   | 'entry'
   | 'history'
   | 'handovers'
@@ -114,6 +118,7 @@ export function App() {
   const [adminLoading, setAdminLoading] = useState(false);
   const [adminError, setAdminError] = useState('');
   const [previewReceiptUrl, setPreviewReceiptUrl] = useState<string | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [reviewEntries, setReviewEntries] = useState<TransactionItem[]>([]);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [dailySummary, setDailySummary] = useState<DailySummaryResponse | null>(null);
@@ -590,24 +595,93 @@ export function App() {
         name: s.supervisorName,
       }));
 
+  const drawerItems: NavDrawerItem[] = [
+    {
+      id: 'ops',
+      label: lang === 'hi' ? 'साइट काम (मशीन / माल / हाज़िरी)' : 'Daily Work',
+      Icon: Truck,
+      section: 'work',
+    },
+    ...(isOwner
+      ? [
+          { id: 'summary', label: t.tabDailySummary, Icon: LayoutDashboard, section: 'cash' as const },
+          { id: 'review', label: t.tabDailyReview, Icon: ClipboardCheck, badge: reviewEntries.length, section: 'cash' as const },
+          { id: 'audit', label: t.tabOwnerAudit, Icon: ClipboardList, section: 'cash' as const },
+        ]
+      : []),
+    { id: 'entry', label: t.tabEntry, Icon: PlusCircle, section: 'cash' },
+    ...(!isOwner
+      ? [{ id: 'history', label: t.tabHistory, Icon: ClipboardList, badge: visibleOutbox.length, section: 'cash' as const }]
+      : []),
+    { id: 'handovers', label: t.tabHandovers, Icon: HandCoins, badge: pendingHandoverBadge, section: 'cash' },
+    { id: 'counts', label: t.tabCashCount, Icon: Calculator, badge: countBadge, section: 'cash' },
+    ...(isOwner
+      ? [{ id: 'salary', label: t.tabSalary, Icon: Banknote, badge: salaryPendingBadge, section: 'cash' as const }]
+      : []),
+    ...(!isOwner && (courierWaitingCount > 0 || activeTab === 'courier-salary')
+      ? [
+          {
+            id: 'courier-salary',
+            label: lang === 'hi' ? 'वेतन नकद' : 'Salary Cash',
+            Icon: Banknote,
+            badge: courierWaitingCount,
+            section: 'cash' as const,
+          },
+        ]
+      : []),
+    ...(!isOwner && bootstrap.user.canReviewOthers
+      ? [
+          {
+            id: 'review-others',
+            label: t.tabReviewOthers,
+            Icon: Eye,
+            accent: 'indigo' as const,
+            section: 'cash' as const,
+          },
+        ]
+      : []),
+    ...(!isOwner && mySalaryData?.payee
+      ? [{ id: 'my-salary', label: t.tabMySalary, Icon: Banknote, section: 'cash' as const }]
+      : []),
+    ...(isOwner
+      ? [{ id: 'admin', label: t.tabAdmin, Icon: Settings, section: 'settings' as const }]
+      : []),
+  ];
+  const totalMenuBadge = drawerItems.reduce((sum, it) => sum + (it.badge ?? 0), 0);
+  const activeItemLabel = drawerItems.find((it) => it.id === activeTab)?.label ?? t.appTitle;
+
   return (
     <div className="min-h-dvh bg-[#F7F5F0] text-[#111827]">
-      {/* Top Bar */}
+      {/* Slim Sticky Top Bar with Burger Menu (replaces cramped horizontal tab strip) */}
       <header className="sticky top-0 z-30 bg-[#1E293B] text-white border-b border-slate-700">
         <div className="max-w-5xl mx-auto px-3 sm:px-5 h-14 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              aria-label={lang === 'hi' ? 'मेनू खोलें' : 'Open menu'}
+              className="relative min-h-11 min-w-11 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 flex items-center justify-center cursor-pointer shrink-0"
+            >
+              <Menu className="w-5 h-5" />
+              {totalMenuBadge > 0 ? (
+                <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center">
+                  {totalMenuBadge}
+                </span>
+              ) : null}
+            </button>
+
             <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
               <HardHat className="w-4 h-4 sm:w-5 sm:h-5" strokeWidth={2.4} />
             </div>
             <div className="min-w-0">
               <div className="font-display font-bold text-sm sm:text-base leading-tight truncate">
-                {t.appTitle}
+                {activeItemLabel}
               </div>
               <div className="text-[11px] text-slate-300 truncate">{bootstrap.user.name}</div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <span
               className={`min-h-8 px-2 py-1 rounded-lg text-[11px] font-bold flex items-center gap-1 shrink-0 ${
                 online ? 'bg-emerald-900/60 text-emerald-200' : 'bg-amber-600 text-slate-950'
@@ -626,261 +700,23 @@ export function App() {
               <Languages className="w-4 h-4 text-amber-400" />
               <span>{lang === 'en' ? 'हिंदी' : 'EN'}</span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              aria-label={t.signOut}
-              className="min-h-11 min-w-11 px-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer shrink-0"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
           </div>
         </div>
-
-        {/* Navigation Tabs */}
-        <nav className="no-scrollbar max-w-5xl mx-auto px-3 sm:px-5 flex gap-2 pb-2.5 overflow-x-auto">
-          {isOwner ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                setActiveTab('summary');
-                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-              }}
-              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'summary'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <LayoutDashboard className="w-4 h-4" />
-              {t.tabDailySummary}
-            </button>
-          ) : null}
-
-          {isOwner ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                setActiveTab('review');
-                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-              }}
-              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'review'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <ClipboardCheck className="w-4 h-4" />
-              {t.tabDailyReview}
-              {reviewEntries.length > 0 ? (
-                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-orange-600 text-white text-[10px]">
-                  {reviewEntries.length}
-                </span>
-              ) : null}
-            </button>
-          ) : null}
-
-          {isOwner ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                setActiveTab('audit');
-                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-              }}
-              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'audit'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <ClipboardList className="w-4 h-4" />
-              {t.tabOwnerAudit}
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={(e) => {
-              setActiveTab('entry');
-              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-            }}
-            className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'entry'
-                ? 'bg-amber-500 text-slate-950'
-                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-            }`}
-          >
-            <PlusCircle className="w-4 h-4" />
-            {t.tabEntry}
-          </button>
-
-          {!isOwner ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                setActiveTab('history');
-                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-              }}
-              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'history'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <ClipboardList className="w-4 h-4" />
-              {t.tabHistory}
-              {visibleOutbox.length > 0 ? (
-                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">
-                  {visibleOutbox.length}
-                </span>
-              ) : null}
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            onClick={(e) => {
-              setActiveTab('handovers');
-              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-            }}
-            className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'handovers'
-                ? 'bg-amber-500 text-slate-950'
-                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-            }`}
-          >
-            <HandCoins className="w-4 h-4" />
-            {t.tabHandovers}
-            {pendingHandoverBadge > 0 ? (
-              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">
-                {pendingHandoverBadge}
-              </span>
-            ) : null}
-          </button>
-
-          <button
-            type="button"
-            onClick={(e) => {
-              setActiveTab('counts');
-              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-            }}
-            className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'counts'
-                ? 'bg-amber-500 text-slate-950'
-                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-            }`}
-          >
-            <Calculator className="w-4 h-4" />
-            {t.tabCashCount}
-            {countBadge > 0 ? (
-              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">
-                {countBadge}
-              </span>
-            ) : null}
-          </button>
-
-          {isOwner ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                setActiveTab('salary');
-                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-              }}
-              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'salary'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <Banknote className="w-4 h-4" />
-              {t.tabSalary}
-              {salaryPendingBadge > 0 ? (
-                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">
-                  {salaryPendingBadge}
-                </span>
-              ) : null}
-            </button>
-          ) : null}
-
-          {!isOwner && (courierWaitingCount > 0 || activeTab === 'courier-salary') ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                setActiveTab('courier-salary');
-                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-              }}
-              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'courier-salary'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <Banknote className="w-4 h-4" />
-              {lang === 'hi' ? 'वेतन नकद' : 'Salary Cash'}
-              {courierWaitingCount > 0 ? (
-                <span className="ml-1 px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px]">
-                  {courierWaitingCount}
-                </span>
-              ) : null}
-            </button>
-          ) : null}
-
-          {!isOwner && bootstrap.user.canReviewOthers ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                setActiveTab('review-others');
-                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-              }}
-              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'review-others'
-                  ? 'bg-indigo-500 text-white'
-                  : 'bg-indigo-900/70 border border-indigo-400/50 text-indigo-100 hover:bg-indigo-800'
-              }`}
-            >
-              <Eye className="w-4 h-4" />
-              {t.tabReviewOthers}
-            </button>
-          ) : null}
-
-          {!isOwner && mySalaryData?.payee ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                setActiveTab('my-salary');
-                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-              }}
-              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'my-salary'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <Banknote className="w-4 h-4" />
-              {t.tabMySalary}
-            </button>
-          ) : null}
-
-          {isOwner ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                setActiveTab('admin');
-                e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-              }}
-              className={`min-h-11 px-3 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                activeTab === 'admin'
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <Settings className="w-4 h-4" />
-              {t.tabAdmin}
-            </button>
-          ) : null}
-        </nav>
       </header>
+
+      <NavDrawer
+        open={drawerOpen}
+        lang={lang}
+        appTitle={t.appTitle}
+        userName={bootstrap.user.name}
+        roleLabel={isOwner ? (lang === 'hi' ? 'विक्रम सर' : 'Vikram sir') : (lang === 'hi' ? 'सुपरवाइज़र' : 'Supervisor')}
+        activeId={activeTab}
+        items={drawerItems}
+        signOutLabel={t.signOut}
+        onSelect={(id) => setActiveTab(id as ActiveTab)}
+        onClose={() => setDrawerOpen(false)}
+        onSignOut={() => void handleLogout()}
+      />
 
       {!online ? (
         <div className="bg-amber-100 border-b border-amber-300 text-amber-950 text-[11px] font-bold px-3 py-1.5 text-center leading-tight">
@@ -1137,6 +973,15 @@ export function App() {
             t={t}
             data={mySalaryData}
             onRefresh={() => void loadSupervisorSalary()}
+            onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
+          />
+        ) : null}
+
+        {activeTab === 'ops' ? (
+          <SiteOpsPanel
+            lang={lang}
+            userRole={bootstrap.user.role}
+            canReviewOthers={Boolean(bootstrap.user.canReviewOthers)}
             onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
           />
         ) : null}

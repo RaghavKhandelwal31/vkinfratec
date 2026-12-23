@@ -7,6 +7,7 @@ import { authRoutes } from './modules/auth/routes';
 import { ledgerRoutes } from './modules/ledger/routes';
 import { adminRoutes } from './modules/admin/routes';
 import { salaryRoutes } from './modules/salary/routes';
+import { opsRoutes } from './modules/ops/routes';
 
 export function createApp() {
   const app = new Hono<AppEnv>();
@@ -26,6 +27,7 @@ export function createApp() {
   app.route('/api/ledger', ledgerRoutes);
   app.route('/api/admin', adminRoutes);
   app.route('/api/salary', salaryRoutes);
+  app.route('/api/ops', opsRoutes);
 
   app.notFound((c) => {
     if (c.req.path.startsWith('/api/')) {

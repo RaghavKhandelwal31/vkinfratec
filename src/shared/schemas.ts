@@ -232,5 +232,131 @@ export const CancelSalaryPaymentSchema = z.object({
   reason: z.string().trim().min(3, 'Cancellation reason is required (min 3 chars)').max(300),
 });
 
+// === Site Operations Schemas ===
+export const MACHINE_TYPES = [
+  'ajax',
+  'jcb',
+  'excavator',
+  'hyva',
+  'tractor',
+  'generator',
+  'vibrator',
+  'other',
+] as const;
+export type MachineType = (typeof MACHINE_TYPES)[number];
+
+export const METER_UNITS = ['hrs', 'km', 'none'] as const;
+export type MeterUnit = (typeof METER_UNITS)[number];
+
+export const FUEL_TYPES = ['diesel', 'petrol'] as const;
+export type FuelType = (typeof FUEL_TYPES)[number];
+
+export const MATERIAL_TYPES = ['cement', 'metal_10mm', 'metal_20mm', 'metal_40mm'] as const;
+export type MaterialType = (typeof MATERIAL_TYPES)[number];
+
+export const ATTENDANCE_STATUSES = ['present', 'half', 'absent'] as const;
+export type AttendanceStatus = (typeof ATTENDANCE_STATUSES)[number];
+
+export const CreateMachineSchema = z.object({
+  siteId: z.string().min(1),
+  name: z.string().trim().min(2).max(80),
+  machineType: z.enum(MACHINE_TYPES),
+  meterUnit: z.enum(METER_UNITS).default('hrs'),
+  hasMeter: z.boolean().default(true),
+});
+
+export const UpdateMachineSchema = z.object({
+  isActive: z.boolean().optional(),
+  name: z.string().trim().min(2).max(80).optional(),
+  meterUnit: z.enum(METER_UNITS).optional(),
+  hasMeter: z.boolean().optional(),
+});
+
+export const CreateFuelSupplierSchema = z.object({
+  name: z.string().trim().min(2).max(80),
+  dieselRatePaise: z.number().int().min(0).max(1_000_000).default(0),
+  petrolRatePaise: z.number().int().min(0).max(1_000_000).default(0),
+});
+
+export const UpdateFuelSupplierSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  dieselRatePaise: z.number().int().min(0).max(1_000_000).optional(),
+  petrolRatePaise: z.number().int().min(0).max(1_000_000).optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const CreateMachineLogSchema = z.object({
+  siteId: z.string().min(1),
+  machineId: z.string().min(1),
+  logDate: DateYmdSchema,
+  isStopped: z.boolean().default(false),
+  stopReason: z.string().trim().max(200).default(''),
+  openingTenths: z.number().int().min(0).max(100_000_000).nullable().optional(),
+  closingTenths: z.number().int().min(0).max(100_000_000).nullable().optional(),
+  meterOverride: z.boolean().default(false),
+  dieselMl: z.number().int().min(0).max(5_000_000).default(0),
+  fuelSupplierId: z.string().min(1).nullable().optional(),
+  workNote: z.string().trim().max(250).default(''),
+  remark: z.string().trim().max(250).default(''),
+});
+
+export const CreateFuelEntrySchema = z.object({
+  siteId: z.string().min(1),
+  supplierId: z.string().min(1).nullable().optional(),
+  entryDate: DateYmdSchema,
+  fuelType: z.enum(FUEL_TYPES),
+  entryKind: z.enum(['inward', 'used', 'payment']),
+  qtyMl: z.number().int().min(0).max(50_000_000).default(0),
+  ratePaise: z.number().int().min(0).max(1_000_000).optional(),
+  amountPaise: z.number().int().min(0).max(1_000_000_000).optional(),
+  mode: z.enum(PAYMENT_MODES).nullable().optional(),
+  vehicleNote: z.string().trim().max(120).default(''),
+  note: z.string().trim().max(250).default(''),
+});
+
+export const CreateMaterialEntrySchema = z.object({
+  siteId: z.string().min(1),
+  entryDate: DateYmdSchema,
+  materialType: z.enum(MATERIAL_TYPES),
+  direction: z.enum(['in', 'out']),
+  qtyNum: z.number().int().positive('Quantity must be greater than 0').max(1_000_000),
+  usageKind: z.enum(['concrete', 'repair']).nullable().optional(),
+  challanNo: z.string().trim().max(60).default(''),
+  partyName: z.string().trim().max(100).default(''),
+  vehicleNo: z.string().trim().max(40).default(''),
+  remark: z.string().trim().max(250).default(''),
+});
+
+export const CreateSiteWorkerSchema = z.object({
+  siteId: z.string().min(1),
+  name: z.string().trim().min(2).max(80),
+  roleLabel: z.string().trim().max(60).default(''),
+  workerKind: z.enum(['staff', 'labour']).default('staff'),
+});
+
+export const UpdateSiteWorkerSchema = z.object({
+  isActive: z.boolean().optional(),
+  name: z.string().trim().min(2).max(80).optional(),
+  roleLabel: z.string().trim().max(60).optional(),
+});
+
+export const UpsertAttendanceSchema = z.object({
+  siteId: z.string().min(1),
+  workerId: z.string().min(1),
+  attDate: DateYmdSchema,
+  status: z.enum(ATTENDANCE_STATUSES),
+});
+
+export const UpsertLabourCountSchema = z.object({
+  siteId: z.string().min(1),
+  attDate: DateYmdSchema,
+  headcount: z.number().int().min(0).max(5_000),
+  note: z.string().trim().max(200).default(''),
+});
+
+export const OpsCancelSchema = z.object({
+  reason: z.string().trim().min(3, 'Reason is required (min 3 chars)').max(300),
+});
+
 export type CreateTransactionInput = z.infer<typeof CreateTransactionSchema>;
 export type UpdateTransactionInput = z.infer<typeof UpdateTransactionSchema>;
