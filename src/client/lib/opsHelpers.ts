@@ -61,6 +61,16 @@ export function formatAttCode(status: 'present' | 'half' | 'absent' | undefined,
   return '';
 }
 
+const MONTH_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_HI = ['जनवरी', 'फ़रवरी', 'मार्च', 'अप्रैल', 'मई', 'जून', 'जुलाई', 'अगस्त', 'सितंबर', 'अक्टूबर', 'नवंबर', 'दिसंबर'];
+
+export function formatMonthLabel(ym: string, hi: boolean): string {
+  const [yStr, mStr] = ym.split('-');
+  const mIdx = Number(mStr) - 1;
+  if (!yStr || !Number.isInteger(mIdx) || mIdx < 0 || mIdx > 11) return ym;
+  return `${hi ? MONTH_HI[mIdx] : MONTH_EN[mIdx]} ${yStr}`;
+}
+
 export function isRequestCurrent(reqId: number, currentId: number, aborted: boolean): boolean {
   return !aborted && reqId === currentId;
 }

@@ -36,6 +36,9 @@ export interface SessionUser {
   role: UserRole;
   canReviewOthers?: boolean;
   canReviewSalary?: boolean;
+  workRole?: string | null;
+  hasOpsAccess?: boolean;
+  hasCashAccess?: boolean;
 }
 
 export interface AppVariables {

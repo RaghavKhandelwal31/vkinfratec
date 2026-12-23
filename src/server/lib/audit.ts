@@ -24,7 +24,8 @@ export interface AuditEntry {
     | 'fuel_entry'
     | 'material_entry'
     | 'site_worker'
-    | 'attendance';
+    | 'attendance'
+    | 'work_role';
   entityId: string;
   actorId: string;
   action: string;

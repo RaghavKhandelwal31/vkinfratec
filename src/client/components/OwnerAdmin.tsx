@@ -45,11 +45,15 @@ export function OwnerAdmin({
     message: string;
   } | null>(null);
 
-  // New Supervisor form
+  // New Supervisor / Staff form
   const [supName, setSupName] = useState('');
   const [supPhone, setSupPhone] = useState('');
   const [supPin, setSupPin] = useState('');
   const [supSites, setSupSites] = useState<string[]>([]);
+  const [supWorkRole, setSupWorkRole] = useState('Supervisor');
+  const [supOpsAccess, setSupOpsAccess] = useState(true);
+  const [supCashAccess, setSupCashAccess] = useState(true);
+  const [newRoleName, setNewRoleName] = useState('');
 
   // Inline site assignment editor for existing supervisors
   const [editingSitesUserId, setEditingSitesUserId] = useState<string | null>(null);
@@ -115,6 +119,44 @@ export function OwnerAdmin({
     }
   };
 
+  const handleCreateWorkRole = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = newRoleName.trim();
+    if (trimmed.length < 2) return;
+    setActionError('');
+    try {
+      await apiJson('/api/admin/work-roles', {
+        method: 'POST',
+        body: JSON.stringify({ name: trimmed }),
+      });
+      setNewRoleName('');
+      setSupWorkRole(trimmed);
+      flash(lang === 'hi' ? `रोल "${trimmed}" जुड़ गया` : `Added role "${trimmed}"`);
+      await onReload();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Failed to add role');
+    }
+  };
+
+  const handleUpdateUserAccess = async (
+    userId: string,
+    patch: { workRole?: string | null; hasOpsAccess?: boolean; hasCashAccess?: boolean },
+    msg: string
+  ) => {
+    setActionError('');
+    try {
+      await apiJson(`/api/admin/users/${userId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      flash(msg);
+      await onReload();
+      onMasterDataChanged();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Update failed');
+    }
+  };
+
   const handleCreateUser = async (e: FormEvent) => {
     e.preventDefault();
     setActionError('');
@@ -126,17 +168,20 @@ export function OwnerAdmin({
           phone: supPhone,
           pin: supPin,
           role: 'supervisor',
+          workRole: supWorkRole || null,
+          hasOpsAccess: supOpsAccess,
+          hasCashAccess: supCashAccess,
           siteIds: supSites,
         }),
       });
       setSupName('');
       setSupPhone('');
       setSupPin('');
-      flash('Supervisor added');
+      flash(lang === 'hi' ? 'यूज़र जुड़ गया' : 'User added');
       await onReload();
       onMasterDataChanged();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Failed to add supervisor');
+      setActionError(err instanceof Error ? err.message : 'Failed to add user');
     }
   };
 
@@ -495,18 +540,52 @@ export function OwnerAdmin({
         </form>
       </section>
 
-      {/* Supervisors */}
+      {/* Supervisors & Daily Work Staff */}
       <section className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-4">
-        <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
-          <Users className="w-5 h-5 text-amber-600" />
-          {t.supervisorsTitle}
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
+            <Users className="w-5 h-5 text-amber-600" />
+            {lang === 'hi' ? 'स्टाफ और सुपरवाइज़र (रोल और एक्सेस)' : 'Team, Work Roles & Access'}
+          </h2>
+        </div>
+
+        {/* Custom Work Role Categories */}
+        <form onSubmit={handleCreateWorkRole} className="bg-[#F7F5F0] p-3 rounded-xl border border-[#E2DFD7] space-y-2">
+          <div className="text-xs font-bold text-slate-700">
+            {lang === 'hi' ? 'काम की श्रेणियाँ (Work Roles):' : 'Work Role Categories:'}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {(overview?.workRoles ?? []).map((wr) => (
+              <span
+                key={wr.id}
+                className="px-2.5 py-1 rounded-full bg-white border border-slate-300 text-xs font-bold text-slate-800"
+              >
+                {wr.name}
+              </span>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={newRoleName}
+              onChange={(e) => setNewRoleName(e.target.value)}
+              placeholder={lang === 'hi' ? 'नई श्रेणी (जैसे: मुंशी / स्टोरकीपर)' : 'New role (e.g. Munshi / Site Engineer)'}
+              className="flex-1 min-h-10 px-3 rounded-xl border border-[#E2DFD7] bg-white text-xs"
+            />
+            <button
+              type="submit"
+              className="min-h-10 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer shrink-0"
+            >
+              {lang === 'hi' ? '+ जोड़ें' : '+ Add Role'}
+            </button>
+          </div>
+        </form>
 
         <form onSubmit={handleCreateUser} className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 bg-[#F7F5F0] p-3 rounded-xl border border-[#E2DFD7]">
           <input
             type="text"
             required
-            placeholder="Supervisor Name"
+            placeholder={lang === 'hi' ? 'नाम' : 'Full Name'}
             value={supName}
             onChange={(e) => setSupName(e.target.value)}
             className="min-h-11 px-3 rounded-xl border border-[#E2DFD7] bg-white text-sm"
@@ -515,7 +594,7 @@ export function OwnerAdmin({
             type="tel"
             required
             maxLength={10}
-            placeholder="10-digit Mobile"
+            placeholder={lang === 'hi' ? '10 अंकों का मोबाइल' : '10-digit Mobile'}
             value={supPhone}
             onChange={(e) => setSupPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
             className="min-h-11 px-3 rounded-xl border border-[#E2DFD7] bg-white text-sm font-mono-num"
@@ -524,18 +603,52 @@ export function OwnerAdmin({
             type="password"
             required
             maxLength={4}
-            placeholder="4-digit PIN"
+            placeholder={lang === 'hi' ? '4 अंकों का पिन' : '4-digit PIN'}
             value={supPin}
             onChange={(e) => setSupPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
             className="min-h-11 px-3 rounded-xl border border-[#E2DFD7] bg-white text-sm font-mono-num"
           />
-          <button
-            type="submit"
-            className="min-h-11 px-4 rounded-xl bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+          <select
+            value={supWorkRole}
+            onChange={(e) => {
+              const nextRole = e.target.value;
+              setSupWorkRole(nextRole);
+              // Smart default: non-Supervisor roles default to Daily Work only (Owner can still tick Cash!)
+              if (nextRole.toLowerCase() === 'supervisor') {
+                setSupOpsAccess(true);
+                setSupCashAccess(true);
+              } else {
+                setSupOpsAccess(true);
+                setSupCashAccess(false);
+              }
+            }}
+            className="min-h-11 px-3 rounded-xl border border-[#E2DFD7] bg-white text-sm font-semibold"
           >
-            <Plus className="w-4 h-4" />
-            {t.addSupervisor}
-          </button>
+            {(overview?.workRoles ?? [{ id: 'default', name: 'Supervisor', isActive: true }]).map((wr) => (
+              <option key={wr.id} value={wr.name}>{wr.name}</option>
+            ))}
+          </select>
+
+          <div className="sm:col-span-4 flex flex-wrap items-center gap-3 pt-0.5">
+            <label className="min-h-10 px-3 rounded-xl bg-white border border-slate-300 text-xs font-bold flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={supOpsAccess}
+                onChange={(e) => setSupOpsAccess(e.target.checked)}
+                className="w-4 h-4"
+              />
+              {lang === 'hi' ? 'डेली वर्क एक्सेस (मशीन/माल/हाज़िरी)' : 'Daily Work Access'}
+            </label>
+            <label className="min-h-10 px-3 rounded-xl bg-white border border-slate-300 text-xs font-bold flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={supCashAccess}
+                onChange={(e) => setSupCashAccess(e.target.checked)}
+                className="w-4 h-4"
+              />
+              {lang === 'hi' ? 'कैश बही एक्सेस' : 'Cash Ledger Access'}
+            </label>
+          </div>
 
           {overview && overview.sites.length > 0 ? (
             <div className="sm:col-span-4 flex flex-wrap gap-2 pt-1">
@@ -576,6 +689,16 @@ export function OwnerAdmin({
               })}
             </div>
           ) : null}
+
+          <div className="sm:col-span-4 pt-1">
+            <button
+              type="submit"
+              className="w-full sm:w-auto min-h-11 px-5 rounded-xl bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              {lang === 'hi' ? 'व्यक्ति जोड़ें' : 'Add Member'}
+            </button>
+          </div>
         </form>
 
         {loading && !overview ? (
@@ -596,8 +719,18 @@ export function OwnerAdmin({
                             ? lang === 'hi'
                               ? 'विक्रम सर'
                               : 'Vikram sir'
-                            : u.role.toUpperCase()}
+                            : (u.workRole || 'Supervisor')}
                         </span>
+                        {u.role === 'supervisor' && u.hasOpsAccess !== false ? (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-bold">
+                            {lang === 'hi' ? 'डेली वर्क' : 'Daily Work'}
+                          </span>
+                        ) : null}
+                        {u.role === 'supervisor' && u.hasCashAccess === false ? (
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 font-bold">
+                            {lang === 'hi' ? 'बिना कैश' : 'No Cash'}
+                          </span>
+                        ) : null}
                         {u.role === 'supervisor' && u.canReviewOthers ? (
                           <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900 font-bold">
                             {t.reviewerBadge}
@@ -654,6 +787,68 @@ export function OwnerAdmin({
 
                     <div className="flex flex-wrap gap-2">
                       {u.role === 'supervisor' ? (
+                        <>
+                          <select
+                            aria-label={`Work role for ${u.name}`}
+                            value={u.workRole ?? 'Supervisor'}
+                            onChange={(e) =>
+                              void handleUpdateUserAccess(
+                                u.id,
+                                { workRole: e.target.value },
+                                lang === 'hi' ? `${u.name} का रोल बदला गया` : `Updated role for ${u.name}`
+                              )
+                            }
+                            className="min-h-11 px-2.5 rounded-xl bg-white border border-slate-300 text-xs font-bold"
+                          >
+                            {(overview?.workRoles ?? [{ id: 'default', name: 'Supervisor', isActive: true }]).map((wr) => (
+                              <option key={wr.id} value={wr.name}>{wr.name}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleUpdateUserAccess(
+                                u.id,
+                                { hasOpsAccess: u.hasOpsAccess === false },
+                                u.hasOpsAccess === false
+                                  ? `${u.name}: Daily Work ON`
+                                  : `${u.name}: Daily Work OFF`
+                              )
+                            }
+                            className={`min-h-11 px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                              u.hasOpsAccess !== false
+                                ? 'bg-amber-100 border-amber-300 text-amber-950'
+                                : 'bg-white border-slate-300 text-slate-500'
+                            }`}
+                          >
+                            {u.hasOpsAccess !== false
+                              ? (lang === 'hi' ? 'डेली वर्क: चालू' : 'Daily Work: ON')
+                              : (lang === 'hi' ? 'डेली वर्क: बंद' : 'Daily Work: OFF')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleUpdateUserAccess(
+                                u.id,
+                                { hasCashAccess: u.hasCashAccess === false },
+                                u.hasCashAccess === false
+                                  ? `${u.name}: Cash Ledger ON`
+                                  : `${u.name}: Cash Ledger OFF`
+                              )
+                            }
+                            className={`min-h-11 px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                              u.hasCashAccess !== false
+                                ? 'bg-emerald-100 border-emerald-300 text-emerald-950'
+                                : 'bg-white border-slate-300 text-slate-500'
+                            }`}
+                          >
+                            {u.hasCashAccess !== false
+                              ? (lang === 'hi' ? 'कैश: चालू' : 'Cash: ON')
+                              : (lang === 'hi' ? 'कैश: बंद' : 'Cash: OFF')}
+                          </button>
+                        </>
+                      ) : null}
+                      {u.role === 'supervisor' && u.hasCashAccess !== false ? (
                         <button
                           type="button"
                           onClick={() =>

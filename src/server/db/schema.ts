@@ -23,6 +23,16 @@ export const users = pgTable('users', {
   sessionVersion: integer('session_version').notNull().default(0),
   canReviewOthers: boolean('can_review_others').notNull().default(false),
   canReviewSalary: boolean('can_review_salary').notNull().default(false),
+  workRole: text('work_role'),
+  hasOpsAccess: boolean('has_ops_access').notNull().default(true),
+  hasCashAccess: boolean('has_cash_access').notNull().default(true),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+});
+
+export const workRoles = pgTable('work_roles', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull().unique(),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
 });

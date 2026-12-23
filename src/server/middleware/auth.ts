@@ -52,6 +52,9 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             sessionVersion: users.sessionVersion,
             canReviewOthers: users.canReviewOthers,
             canReviewSalary: users.canReviewSalary,
+            workRole: users.workRole,
+            hasOpsAccess: users.hasOpsAccess,
+            hasCashAccess: users.hasCashAccess,
             isActive: users.isActive,
           })
           .from(users)
@@ -69,6 +72,9 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             role: found.role,
             canReviewOthers,
             canReviewSalary,
+            workRole: found.workRole ?? null,
+            hasOpsAccess: found.role === 'owner' ? true : Boolean(found.hasOpsAccess),
+            hasCashAccess: found.role === 'owner' ? true : Boolean(found.hasCashAccess),
           });
           if (c.req.path !== '/api/auth/logout' && c.req.path !== '/api/auth/login') {
             const renewedToken = await signSessionToken(
@@ -144,6 +150,17 @@ export async function requireOwner(c: Context<AppEnv>, next: Next): Promise<Resp
   }
   if (user.role !== 'owner') {
     return c.json({ error: 'Vikram sir access required' }, 403);
+  }
+  await next();
+}
+
+export async function requireOpsAccess(c: Context<AppEnv>, next: Next): Promise<Response | void> {
+  const user = c.get('user');
+  if (!user) {
+    return c.json({ error: 'Authentication required' }, 401);
+  }
+  if (user.role !== 'owner' && user.hasOpsAccess === false) {
+    return c.json({ error: 'Daily Work access is not enabled for this account' }, 403);
   }
   await next();
 }

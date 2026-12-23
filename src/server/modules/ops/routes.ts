@@ -28,7 +28,7 @@ import {
   UpsertAttendanceSchema,
   UpsertLabourCountSchema,
 } from '../../../shared/schemas';
-import { canViewAll, requireAuth, requireOwner } from '../../middleware/auth';
+import { canViewAll, requireOpsAccess, requireOwner } from '../../middleware/auth';
 import { recordAudit } from '../../lib/audit';
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
@@ -85,7 +85,7 @@ function calcFuelAmountPaise(qtyMl: number, ratePaise: number): number {
 
 export const opsRoutes = new Hono<AppEnv>();
 
-opsRoutes.use('*', requireAuth);
+opsRoutes.use('*', requireOpsAccess);
 
 // === Bootstrap / overview for a site (single fast call) ===
 opsRoutes.get('/bootstrap', async (c) => {
@@ -595,6 +595,8 @@ opsRoutes.get('/fuel', async (c) => {
     db
       .select({
         totalCount: sql<string>`COUNT(*)::text`,
+        totalInMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'inward' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
+        totalUsedMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'used' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
         billPaise: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.supplierId} IS NOT NULL AND ${isBillable} THEN ${fuelLedgerEntries.amountPaise} ELSE 0 END), 0)::text`,
         paidPaise: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'payment' THEN ${fuelLedgerEntries.amountPaise} ELSE 0 END), 0)::text`,
       })
@@ -603,6 +605,8 @@ opsRoutes.get('/fuel', async (c) => {
   ]);
 
   const totalCount = Number(aggRows[0]?.totalCount ?? entries.length);
+  const totalInMl = Number(aggRows[0]?.totalInMl ?? 0);
+  const totalUsedMl = Number(aggRows[0]?.totalUsedMl ?? 0);
   const billPaise = allowFinancials ? Number(aggRows[0]?.billPaise ?? 0) : 0;
   const paidPaise = allowFinancials ? Number(aggRows[0]?.paidPaise ?? 0) : 0;
 
@@ -646,7 +650,7 @@ opsRoutes.get('/fuel', async (c) => {
     })),
     totalCount,
     isTruncated: totalCount > entries.length,
-    summary: { billPaise, paidPaise, duePaise: billPaise - paidPaise },
+    summary: { billPaise, paidPaise, duePaise: billPaise - paidPaise, totalInMl, totalUsedMl },
     supplierSummary,
   });
 });

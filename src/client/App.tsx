@@ -374,9 +374,13 @@ export function App() {
           saveBootstrapCache(outcome.bootstrap);
           if (outcome.bootstrap.user.role === 'owner') {
             setActiveTab((prev) => (prev === 'entry' ? 'summary' : prev));
+          } else if (outcome.bootstrap.user.hasCashAccess === false && outcome.bootstrap.user.hasOpsAccess !== false) {
+            setActiveTab('ops');
           }
           // App start (and fresh login) syncs pending entries for this user
-          void runSync(outcome.bootstrap.user.id);
+          if (outcome.bootstrap.user.role === 'owner' || outcome.bootstrap.user.hasCashAccess !== false) {
+            void runSync(outcome.bootstrap.user.id);
+          }
           return outcome.bootstrap;
         }
 
@@ -385,6 +389,8 @@ export function App() {
           setBootstrap(outcome.bootstrap);
           if (outcome.bootstrap.user.role === 'owner') {
             setActiveTab((prev) => (prev === 'entry' ? 'summary' : prev));
+          } else if (outcome.bootstrap.user.hasCashAccess === false && outcome.bootstrap.user.hasOpsAccess !== false) {
+            setActiveTab('ops');
           }
           return outcome.bootstrap;
         }
@@ -409,6 +415,7 @@ export function App() {
   // Load transactions from server on filter change (debouncing text search q)
   useEffect(() => {
     if (!bootstrap?.user) return;
+    if (bootstrap.user.role !== 'owner' && bootstrap.user.hasCashAccess === false) return;
     const nonSearchKey = JSON.stringify([
       bootstrap.user.id,
       filters.siteId,
@@ -496,8 +503,16 @@ export function App() {
     setPendingLogout(false);
     const data = await loadBootstrap(true);
     if (data) {
-      setActiveTab(data.user.role === 'owner' ? 'summary' : 'entry');
-      await runSync(data.user.id);
+      const nextTab: ActiveTab =
+        data.user.role === 'owner'
+          ? 'summary'
+          : data.user.hasCashAccess === false && data.user.hasOpsAccess !== false
+            ? 'ops'
+            : 'entry';
+      setActiveTab(nextTab);
+      if (data.user.role === 'owner' || data.user.hasCashAccess !== false) {
+        await runSync(data.user.id);
+      }
     }
   };
 
@@ -615,13 +630,20 @@ export function App() {
         name: s.supervisorName,
       }));
 
+  const canUseOps = isOwner || bootstrap.user.hasOpsAccess !== false;
+  const canUseCash = isOwner || bootstrap.user.hasCashAccess !== false;
+
   const drawerItems: NavDrawerItem[] = [
-    {
-      id: 'ops',
-      label: lang === 'hi' ? 'साइट काम (मशीन / माल / हाज़िरी)' : 'Daily Work',
-      Icon: Truck,
-      section: 'work',
-    },
+    ...(canUseOps
+      ? [
+          {
+            id: 'ops',
+            label: lang === 'hi' ? 'साइट काम (मशीन / माल / हाज़िरी)' : 'Daily Work',
+            Icon: Truck,
+            section: 'work' as const,
+          },
+        ]
+      : []),
     ...(isOwner
       ? [
           { id: 'summary', label: t.tabDailySummary, Icon: LayoutDashboard, section: 'cash' as const },
@@ -629,12 +651,18 @@ export function App() {
           { id: 'audit', label: t.tabOwnerAudit, Icon: ClipboardList, section: 'cash' as const },
         ]
       : []),
-    { id: 'entry', label: t.tabEntry, Icon: PlusCircle, section: 'cash' },
-    ...(!isOwner
+    ...(canUseCash
+      ? [{ id: 'entry', label: t.tabEntry, Icon: PlusCircle, section: 'cash' as const }]
+      : []),
+    ...(!isOwner && canUseCash
       ? [{ id: 'history', label: t.tabHistory, Icon: ClipboardList, badge: visibleOutbox.length, section: 'cash' as const }]
       : []),
-    { id: 'handovers', label: t.tabHandovers, Icon: HandCoins, badge: pendingHandoverBadge, section: 'cash' },
-    { id: 'counts', label: t.tabCashCount, Icon: Calculator, badge: countBadge, section: 'cash' },
+    ...(canUseCash
+      ? [
+          { id: 'handovers', label: t.tabHandovers, Icon: HandCoins, badge: pendingHandoverBadge, section: 'cash' as const },
+          { id: 'counts', label: t.tabCashCount, Icon: Calculator, badge: countBadge, section: 'cash' as const },
+        ]
+      : []),
     ...(isOwner
       ? [{ id: 'salary', label: t.tabSalary, Icon: Banknote, badge: salaryPendingBadge, section: 'cash' as const }]
       : []),
@@ -755,7 +783,7 @@ export function App() {
       ) : null}
 
       <main className={`mx-auto px-3 sm:px-5 pt-2.5 ${(isOwner && activeTab !== 'entry') || activeTab === 'review-others' ? 'max-w-5xl' : 'max-w-xl'}`}>
-        {!isOwner && activeTab !== 'review-others' ? (
+        {!isOwner && canUseCash && activeTab !== 'review-others' ? (
           <SupervisorTodoCard
             lang={lang}
             items={supervisorTodoItems}
@@ -807,6 +835,7 @@ export function App() {
           </div>
         ) : null}
 
+        {canUseCash ? (
         <div className={activeTab === 'entry' ? '' : 'hidden'}>
           <SupervisorEntry
             lang={lang}
@@ -829,8 +858,9 @@ export function App() {
             }}
           />
         </div>
+        ) : null}
 
-        {!isOwner ? (
+        {!isOwner && canUseCash ? (
           <div className={activeTab === 'history' ? '' : 'hidden'}>
             <SupervisorHistory
               lang={lang}

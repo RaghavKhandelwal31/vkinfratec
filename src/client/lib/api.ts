@@ -17,6 +17,9 @@ export interface ApiUser {
   role: UserRole;
   canReviewOthers?: boolean;
   canReviewSalary?: boolean;
+  workRole?: string | null;
+  hasOpsAccess?: boolean;
+  hasCashAccess?: boolean;
 }
 
 export interface ReviewDirectoryResponse {
@@ -431,11 +434,15 @@ export interface AdminOverview {
     role: 'owner' | 'supervisor';
     canReviewOthers?: boolean;
     canReviewSalary?: boolean;
+    workRole?: string | null;
+    hasOpsAccess?: boolean;
+    hasCashAccess?: boolean;
     failedAttempts: number;
     lockedUntil: number | null;
     isActive: boolean;
     siteIds: string[];
   }>;
+  workRoles?: Array<{ id: string; name: string; isActive: boolean }>;
   sites: SiteItem[];
   categories: CategoryItem[];
   heads: HeadItem[];

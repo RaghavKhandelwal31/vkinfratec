@@ -564,4 +564,85 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
     expect(supBoot.suppliers[0]?.dieselRatePaise).toBe(0);
     expect(supBoot.suppliers[0]?.petrolRatePaise).toBe(0);
   });
+
+  it('supports custom work roles and enforces Daily Work vs Cash Ledger access flags on the same session', async () => {
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+
+    // Owner creates a custom work role category
+    const roleRes = await app.request(
+      '/api/admin/work-roles',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Munshi' }),
+      },
+      env
+    );
+    expect(roleRes.status).toBe(201);
+
+    // Owner adds a Daily-Work-only member tagged 'Munshi'
+    const userRes = await app.request(
+      '/api/admin/users',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          name: 'Suresh Munshi',
+          phone: '9111122222',
+          pin: '2468',
+          role: 'supervisor',
+          workRole: 'Munshi',
+          hasOpsAccess: true,
+          hasCashAccess: false,
+          siteIds: [TEST_SITE.id],
+        }),
+      },
+      env
+    );
+    expect(userRes.status).toBe(201);
+    const munshiId = ((await userRes.json()) as { id: string }).id;
+
+    const munshiCookie = await loginCookie('9111122222', '2468');
+
+    // Allowed: Daily Work bootstrap & materials write
+    const bootRes = await app.request(`/api/ops/bootstrap?siteId=${TEST_SITE.id}`, { headers: { Cookie: munshiCookie } }, env);
+    expect(bootRes.status).toBe(200);
+    const matRes = await app.request(
+      '/api/ops/materials',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: munshiCookie },
+        body: JSON.stringify({
+          siteId: TEST_SITE.id,
+          entryDate: '2026-12-23',
+          materialType: 'cement',
+          direction: 'in',
+          qtyNum: 100,
+        }),
+      },
+      env
+    );
+    expect(matRes.status).toBe(201);
+
+    // Blocked: Cash ledger endpoints return 403 while bootstrap still works for login UI
+    expect((await app.request('/api/ledger/bootstrap', { headers: { Cookie: munshiCookie } }, env)).status).toBe(200);
+    expect((await app.request('/api/ledger/transactions', { headers: { Cookie: munshiCookie } }, env)).status).toBe(403);
+    expect((await app.request('/api/ledger/handovers', { headers: { Cookie: munshiCookie } }, env)).status).toBe(403);
+
+    // Instant revocation: Owner turns Daily Work OFF -> same session immediately gets 403
+    expect(
+      (
+        await app.request(
+          `/api/admin/users/${munshiId}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+            body: JSON.stringify({ hasOpsAccess: false }),
+          },
+          env
+        )
+      ).status
+    ).toBe(200);
+    expect((await app.request(`/api/ops/bootstrap?siteId=${TEST_SITE.id}`, { headers: { Cookie: munshiCookie } }, env)).status).toBe(403);
+  });
 });

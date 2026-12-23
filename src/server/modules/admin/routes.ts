@@ -16,6 +16,7 @@ import {
   transactionReviews,
   transactions,
   users,
+  workRoles,
 } from '../../db/schema';
 import { todayIST } from '../../../shared/money';
 import { computeExpectedCashBalance, getSupervisorCashCountMeta } from '../ledger/cashCount';
@@ -32,6 +33,7 @@ import {
   CreateHeadSchema,
   CreateSiteSchema,
   CreateUserSchema,
+  CreateWorkRoleSchema,
   OwnerReviewActionSchema,
   RequestSurpriseCountSchema,
   ResetPinSchema,
@@ -72,7 +74,7 @@ adminRoutes.use('*', async (c, next) => {
 adminRoutes.get('/overview', async (c) => {
   const db = c.get('db');
 
-  const [userRows, assignmentRows, siteRows, catRows, headRows, logs, largeExpenseLimitPaise] =
+  const [userRows, assignmentRows, siteRows, catRows, headRows, logs, largeExpenseLimitPaise, workRoleRows] =
     await Promise.all([
       db
         .select({
@@ -82,6 +84,9 @@ adminRoutes.get('/overview', async (c) => {
           role: users.role,
           canReviewOthers: users.canReviewOthers,
           canReviewSalary: users.canReviewSalary,
+          workRole: users.workRole,
+          hasOpsAccess: users.hasOpsAccess,
+          hasCashAccess: users.hasCashAccess,
           failedAttempts: users.failedAttempts,
           lockedUntil: users.lockedUntil,
           isActive: users.isActive,
@@ -95,6 +100,7 @@ adminRoutes.get('/overview', async (c) => {
       db.select().from(heads).orderBy(asc(heads.sortOrder)),
       db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(100),
       getLargeExpenseLimitPaise(db),
+      db.select().from(workRoles).orderBy(asc(workRoles.name)),
     ]);
 
   const userNameMap = new Map(userRows.map((u) => [u.id, u.name]));
@@ -113,6 +119,7 @@ adminRoutes.get('/overview', async (c) => {
     sites: siteRows,
     categories: catRows,
     heads: headRows,
+    workRoles: workRoleRows,
     largeExpenseLimitPaise,
     auditLogs: logs.map((l) => ({
       ...l,
@@ -163,6 +170,34 @@ adminRoutes.patch('/settings', async (c) => {
   return c.json({ ok: true, largeExpenseLimitPaise: next });
 });
 
+adminRoutes.post('/work-roles', async (c) => {
+  const actor = c.get('user')!;
+  const db = c.get('db');
+  const parsed = CreateWorkRoleSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid role name' }, 400);
+  }
+  const dup = await db
+    .select({ id: workRoles.id })
+    .from(workRoles)
+    .where(sql`LOWER(${workRoles.name}) = LOWER(${parsed.data.name})`)
+    .limit(1);
+  if (dup[0]) {
+    return c.json({ error: 'This role category already exists' }, 409);
+  }
+  const id = `wrl_${crypto.randomUUID()}`;
+  const row = { id, name: parsed.data.name, isActive: true, createdAt: Date.now() };
+  await db.insert(workRoles).values(row);
+  await recordAudit(db, {
+    entityType: 'work_role',
+    entityId: id,
+    actorId: actor.id,
+    action: 'create',
+    after: row,
+  });
+  return c.json({ workRole: row }, 201);
+});
+
 adminRoutes.post('/users', async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
@@ -189,6 +224,9 @@ adminRoutes.post('/users', async (c) => {
     pinHash: hash,
     pinSalt: salt,
     role: input.role,
+    workRole: input.workRole?.trim() || (input.role === 'supervisor' ? 'Supervisor' : null),
+    hasOpsAccess: input.role === 'owner' ? true : input.hasOpsAccess,
+    hasCashAccess: input.role === 'owner' ? true : input.hasCashAccess,
     failedAttempts: 0,
     isActive: true,
     createdAt: now,
@@ -205,7 +243,16 @@ adminRoutes.post('/users', async (c) => {
     entityId: id,
     actorId: actor.id,
     action: 'create',
-    after: { id, name: input.name, phone: input.phone, role: input.role, siteIds: input.siteIds },
+    after: {
+      id,
+      name: input.name,
+      phone: input.phone,
+      role: input.role,
+      workRole: input.workRole ?? null,
+      hasOpsAccess: input.hasOpsAccess,
+      hasCashAccess: input.hasCashAccess,
+      siteIds: input.siteIds,
+    },
   });
 
   return c.json({ id }, 201);
@@ -245,6 +292,9 @@ adminRoutes.patch('/users/:id', async (c) => {
     ...(input.isActive === false ? { sessionVersion: sql`${users.sessionVersion} + 1` } : {}),
     ...(input.canReviewOthers !== undefined ? { canReviewOthers: input.canReviewOthers } : {}),
     ...salaryUpdate,
+    ...(input.workRole !== undefined ? { workRole: input.workRole?.trim() || null } : {}),
+    ...(input.hasOpsAccess !== undefined && existing[0].role !== 'owner' ? { hasOpsAccess: input.hasOpsAccess } : {}),
+    ...(input.hasCashAccess !== undefined && existing[0].role !== 'owner' ? { hasCashAccess: input.hasCashAccess } : {}),
     ...(input.unlock ? { failedAttempts: 0, lockedUntil: null, lockoutCount: 0 } : {}),
   };
   if (Object.keys(userUpdates).length > 0) {
@@ -270,6 +320,9 @@ adminRoutes.patch('/users/:id', async (c) => {
       isActive: existing[0].isActive,
       canReviewOthers: Boolean(existing[0].canReviewOthers),
       canReviewSalary: Boolean(existing[0].canReviewSalary),
+      workRole: existing[0].workRole ?? null,
+      hasOpsAccess: Boolean(existing[0].hasOpsAccess),
+      hasCashAccess: Boolean(existing[0].hasCashAccess),
     },
     after: input,
   });

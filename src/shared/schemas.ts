@@ -127,12 +127,19 @@ export const RequestSurpriseCountSchema = z.object({
   note: z.string().trim().max(200).default(''),
 });
 
+export const CreateWorkRoleSchema = z.object({
+  name: z.string().trim().min(2, 'Role name min 2 characters').max(40, 'Role name max 40 characters'),
+});
+
 export const CreateUserSchema = z.object({
   name: z.string().trim().min(2).max(80),
   phone: PhoneSchema,
   pin: PinSchema,
   role: z.enum(USER_ROLES).default('supervisor'),
   siteIds: z.array(z.string().min(1)).default([]),
+  workRole: z.string().trim().max(40).nullable().optional(),
+  hasOpsAccess: z.boolean().default(true),
+  hasCashAccess: z.boolean().default(true),
 });
 
 export const UpdateUserSchema = z.object({
@@ -142,6 +149,9 @@ export const UpdateUserSchema = z.object({
   unlock: z.boolean().optional(),
   canReviewOthers: z.boolean().optional(),
   canReviewSalary: z.boolean().optional(),
+  workRole: z.string().trim().max(40).nullable().optional(),
+  hasOpsAccess: z.boolean().optional(),
+  hasCashAccess: z.boolean().optional(),
 });
 
 export const ResetPinSchema = z.object({

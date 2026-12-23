@@ -61,6 +61,18 @@ const ALLOWED_IMAGE_TYPES = new Map<string, string>([
 
 export const ledgerRoutes = new Hono<AppEnv>();
 ledgerRoutes.use('*', requireAuth);
+ledgerRoutes.use('*', async (c, next) => {
+  const user = c.get('user');
+  if (
+    user &&
+    user.role !== 'owner' &&
+    user.hasCashAccess === false &&
+    c.req.path !== '/api/ledger/bootstrap'
+  ) {
+    return c.json({ error: 'Cash ledger access is not enabled for this account' }, 403);
+  }
+  await next();
+});
 
 async function getAllowedSiteIds(db: AppDatabase, userId: string, role: 'owner' | 'supervisor') {
   if (role === 'owner') return null; // null means all active sites

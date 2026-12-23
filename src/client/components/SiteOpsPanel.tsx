@@ -32,6 +32,7 @@ import {
   fmtLitres,
   fmtTenths,
   formatAttCode,
+  formatMonthLabel,
   isRequestCurrent,
   parseScaled,
   resolveBootViewState,
@@ -135,7 +136,7 @@ interface FuelResponse {
   entries: FuelEntryRow[];
   totalCount: number;
   isTruncated: boolean;
-  summary: { billPaise: number; paidPaise: number; duePaise: number };
+  summary: { billPaise: number; paidPaise: number; duePaise: number; totalInMl: number; totalUsedMl: number };
   supplierSummary: FuelSupplierSummary[];
 }
 
@@ -270,7 +271,14 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
 
   // Fuel supplier ledger state
   const [fuelEntries, setFuelEntries] = useState<FuelEntryRow[]>([]);
-  const [fuelMeta, setFuelMeta] = useState<{ totalCount: number; isTruncated: boolean }>({ totalCount: 0, isTruncated: false });
+  const [fuelMeta, setFuelMeta] = useState<{
+    totalCount: number;
+    isTruncated: boolean;
+    totalInMl: number;
+    totalUsedMl: number;
+    billPaise: number;
+    paidPaise: number;
+  }>({ totalCount: 0, isTruncated: false, totalInMl: 0, totalUsedMl: 0, billPaise: 0, paidPaise: 0 });
   const [supSummaries, setSupSummaries] = useState<FuelSupplierSummary[]>([]);
   const [fuelFormSupplierId, setFuelFormSupplierId] = useState('');
   const [fuelKind, setFuelKind] = useState<'inward' | 'payment'>('inward');
@@ -403,7 +411,14 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
           const res = await apiJson<FuelResponse>(`/api/ops/fuel?${p.toString()}`, { signal: ac.signal });
           if (!isRequestCurrent(reqId, subReqRef.current, ac.signal.aborted)) return;
           setFuelEntries(res.entries);
-          setFuelMeta({ totalCount: res.totalCount, isTruncated: res.isTruncated });
+          setFuelMeta({
+            totalCount: res.totalCount,
+            isTruncated: res.isTruncated,
+            totalInMl: res.summary.totalInMl ?? 0,
+            totalUsedMl: res.summary.totalUsedMl ?? 0,
+            billPaise: res.summary.billPaise ?? 0,
+            paidPaise: res.summary.paidPaise ?? 0,
+          });
           setSupSummaries(res.supplierSummary);
         }
       } catch (err) {
@@ -441,7 +456,7 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
     setMatMeta({ totalCount: 0, isTruncated: false, inQty: 0, outQty: 0 });
     setAttData(null);
     setFuelEntries([]);
-    setFuelMeta({ totalCount: 0, isTruncated: false });
+    setFuelMeta({ totalCount: 0, isTruncated: false, totalInMl: 0, totalUsedMl: 0, billPaise: 0, paidPaise: 0 });
     setSupSummaries([]);
     setSelectedMachineId('');
     setMachineFilter('all');
@@ -772,24 +787,15 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
         </div>
       ) : null}
 
-      {/* Site selector + back button + Owner Setup */}
-      <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3 flex flex-wrap items-center gap-2 justify-between">
+      {/* Header bar: [Site: JONK-Kasdol ▾] + [⚙ Setup] (Owner only, always visible) */}
+      <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-2.5 flex items-center gap-2 justify-between">
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          {view !== 'home' ? (
-            <button
-              type="button"
-              onClick={() => setView('home')}
-              className="min-h-11 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              {hi ? 'वापस' : 'Back'}
-            </button>
-          ) : null}
           <span className="text-xs font-bold text-slate-600 shrink-0">{hi ? 'साइट:' : 'Site:'}</span>
           <select
             value={siteId}
             onChange={(e) => handleSiteChange(e.target.value)}
-            className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm font-bold text-slate-900 max-w-[210px] min-w-0 flex-1 sm:flex-none"
+            aria-label={hi ? 'साइट चुनें' : 'Select site'}
+            className="min-h-11 px-2.5 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm font-bold text-slate-900 min-w-0 flex-1 max-w-[230px]"
           >
             {boot.sites.map((s) => (
               <option key={s.id} value={s.id}>
@@ -799,58 +805,103 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
           </select>
         </div>
 
-        <div className="flex items-center gap-2 w-full sm:w-auto justify-end flex-wrap">
+        {isOwner ? (
+          <button
+            type="button"
+            onClick={() => setView(view === 'setup' ? 'home' : 'setup')}
+            className={`min-h-11 px-3 rounded-xl border-2 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
+              view === 'setup'
+                ? 'bg-[#1E293B] border-[#1E293B] text-white'
+                : 'bg-amber-100 hover:bg-amber-200 border-amber-300 text-amber-950'
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+            <span>{hi ? 'सेटअप' : 'Setup'}</span>
+          </button>
+        ) : null}
+      </div>
+
+      {/* Excel-style section tab bar whenever inside a sheet — all 4 tabs fit at 390px */}
+      {view !== 'home' && view !== 'setup' ? (
+        <div className="grid grid-cols-4 gap-1">
+          {([
+            { id: 'machines' as const, label: hi ? 'मशीन' : 'Machines', Icon: Truck },
+            { id: 'materials' as const, label: hi ? 'माल' : 'Cement', Icon: Package },
+            { id: 'attendance' as const, label: hi ? 'हाज़िरी' : 'Attend.', Icon: Users },
+            { id: 'fuel' as const, label: hi ? 'डीज़ल' : 'Fuel', Icon: Fuel },
+          ]).map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setPanelMode('sheet');
+                setView(id);
+              }}
+              className={`min-h-11 px-1 py-1.5 rounded-xl border-2 text-[11px] font-bold flex flex-col items-center justify-center gap-0.5 cursor-pointer leading-tight ${
+                view === id
+                  ? 'bg-[#1E293B] border-[#1E293B] text-white'
+                  : 'bg-white border-[#E2DFD7] text-slate-700 hover:border-slate-400'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate max-w-full">{label}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Pinned action bar on each sheet: ONE obvious primary button + Month selector */}
+      {view !== 'home' && view !== 'setup' && view !== 'attendance' ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {panelMode === 'add' ? (
+            <button
+              type="button"
+              onClick={() => setPanelMode('sheet')}
+              className="min-h-11 px-3.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              {hi ? 'वापस शीट पर' : 'Back to Sheet'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setPanelMode('add')}
+              className="min-h-11 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-sm font-extrabold inline-flex items-center gap-1.5 shadow-sm cursor-pointer"
+            >
+              <Plus className="w-4 h-4 stroke-[2.6]" />
+              {view === 'machines'
+                ? (hi ? 'मशीन दर्ज करें' : 'Log Machine')
+                : view === 'materials'
+                  ? (hi ? 'आया / लगा' : 'Received / Used')
+                  : isOwner
+                    ? (hi ? 'डीज़ल / पेमेंट' : 'Fuel / Payment')
+                    : (hi ? 'ईंधन दर्ज करें' : 'Add Fuel')}
+            </button>
+          )}
           {showMonthPicker ? (
             <select
               value={monthFilter}
               onChange={(e) => setMonthFilter(e.target.value)}
               aria-label={hi ? 'महीना चुनें' : 'Filter month'}
-              className="min-h-11 px-2.5 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-xs font-bold text-slate-800"
+              className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-white text-xs font-bold text-slate-900"
             >
               <option value="">{hi ? 'सभी महीने' : 'All months'}</option>
               {monthOptions.map((ym) => (
-                <option key={ym} value={ym}>{ym}</option>
+                <option key={ym} value={ym}>{formatMonthLabel(ym, hi)}</option>
               ))}
             </select>
           ) : null}
-
-          {view !== 'home' && view !== 'attendance' && view !== 'setup' ? (
-            <div className="grid grid-cols-2 gap-1 bg-[#F7F5F0] p-1 rounded-xl border border-[#E2DFD7]">
-              <button
-                type="button"
-                onClick={() => setPanelMode('sheet')}
-                className={`min-h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                  panelMode === 'sheet' ? 'bg-[#1E293B] text-white shadow-sm' : 'text-slate-700'
-                }`}
-              >
-                <Table2 className="w-4 h-4" />
-                {hi ? 'शीट' : 'Sheet'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setPanelMode('add')}
-                className={`min-h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                  panelMode === 'add' ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-700'
-                }`}
-              >
-                <Plus className="w-4 h-4" />
-                {hi ? 'जोड़ें' : 'Add'}
-              </button>
-            </div>
-          ) : null}
-
-          {isOwner && view === 'home' ? (
-            <button
-              type="button"
-              onClick={() => setView('setup')}
-              className="min-h-11 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 border-2 border-amber-300 text-amber-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
-            >
-              <Settings className="w-4 h-4" />
-              {hi ? 'सेटअप' : 'Setup'}
-            </button>
-          ) : null}
         </div>
-      </div>
+      ) : view === 'setup' ? (
+        <button
+          type="button"
+          onClick={() => setView('home')}
+          className="min-h-11 px-3.5 rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-900 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          {hi ? 'वापस डेली वर्क पर' : 'Back to Daily Work'}
+        </button>
+      ) : null}
 
       {msg ? (
         <div
@@ -1268,6 +1319,22 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
                         </tr>
                       ) : null}
                     </tbody>
+                    <tfoot className="bg-[#F7F5F0] border-t-2 border-slate-300 font-bold text-slate-900">
+                      <tr>
+                        <td colSpan={4} className="px-2.5 py-2 border-r border-[#E2DFD7]">
+                          {hi ? `कुल (${machineMeta.totalCount} एंट्री)` : `Total (${machineMeta.totalCount} rows)`}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono-num border-r border-[#E2DFD7] whitespace-nowrap">
+                          {machineFilter !== 'all' ? fmtTenths(machineMeta.totalWorkingTenths) : '—'}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono-num text-amber-900 border-r border-[#E2DFD7] whitespace-nowrap">
+                          {fmtLitres(machineMeta.totalDieselMl)}
+                        </td>
+                        <td colSpan={isOwner ? 2 : 1} className="px-2.5 py-2 text-[11px] text-slate-500">
+                          {monthFilter ? formatMonthLabel(monthFilter, hi) : (hi ? 'सभी महीने' : 'All months')}
+                        </td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               </div>
@@ -1567,6 +1634,24 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
                         </tr>
                       ) : null}
                     </tbody>
+                    <tfoot className="bg-[#F7F5F0] border-t-2 border-slate-300 font-bold text-slate-900">
+                      <tr>
+                        <td colSpan={2} className="px-2.5 py-2 border-r border-[#E2DFD7]">
+                          {hi ? `कुल (${matMeta.totalCount})` : `Total (${matMeta.totalCount})`}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono-num text-emerald-800 border-r border-[#E2DFD7] whitespace-nowrap">
+                          {matFilter !== 'all' ? `+${matMeta.inQty}` : '—'}
+                        </td>
+                        <td className="px-2.5 py-2 text-right font-mono-num text-red-800 border-r border-[#E2DFD7] whitespace-nowrap">
+                          {matFilter !== 'all' ? `-${matMeta.outQty}` : '—'}
+                        </td>
+                        <td colSpan={4} className="px-2.5 py-2 text-[11px] text-slate-500">
+                          {matFilter !== 'all'
+                            ? `${monthFilter ? formatMonthLabel(monthFilter, hi) : (hi ? 'सभी महीने' : 'All months')} · ${hi ? MATERIAL_LABELS[matFilter].unitHi : MATERIAL_LABELS[matFilter].unitEn}`
+                            : (hi ? 'कुल देखने के लिए एक सामान चुनें' : 'Pick a material for In/Out sum')}
+                        </td>
+                      </tr>
+                    </tfoot>
                   </table>
                 </div>
               </div>
@@ -1578,22 +1663,22 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
       {/* === 3. ATTENDANCE (Day + Month Grid) === */}
       {view === 'attendance' ? (
         <div className="space-y-3">
-          <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="grid grid-cols-2 gap-1 bg-[#F7F5F0] p-1 rounded-xl border border-[#E2DFD7]">
+          <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-2.5 flex items-center justify-between gap-2">
+            <div className="grid grid-cols-2 gap-1 bg-[#F7F5F0] p-1 rounded-xl border border-[#E2DFD7] shrink-0">
               <button
                 type="button"
                 onClick={() => setAttMode('grid')}
-                className={`min-h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer ${
+                className={`min-h-9 px-2.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                   attMode === 'grid' ? 'bg-[#1E293B] text-white' : 'text-slate-700'
                 }`}
               >
                 <Table2 className="w-3.5 h-3.5" />
-                {hi ? 'मासिक शीट' : 'Month Grid'}
+                {hi ? 'मासिक' : 'Month Grid'}
               </button>
               <button
                 type="button"
                 onClick={() => setAttMode('day')}
-                className={`min-h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer ${
+                className={`min-h-9 px-2.5 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
                   attMode === 'day' ? 'bg-amber-500 text-slate-950' : 'text-slate-700'
                 }`}
               >
@@ -1601,12 +1686,25 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
                 {hi ? 'तारीख' : 'Day'}
               </button>
             </div>
-            <input
-              type="date"
-              value={attDate}
-              onChange={(e) => setAttDate(e.target.value)}
-              className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm font-bold"
-            />
+            {attMode === 'grid' ? (
+              <select
+                value={attDate.slice(0, 7)}
+                onChange={(e) => setAttDate(`${e.target.value}-01`)}
+                aria-label={hi ? 'महीना चुनें' : 'Attendance month'}
+                className="min-h-10 px-2.5 rounded-xl border-2 border-[#E2DFD7] bg-white text-xs font-bold text-slate-900 min-w-0 max-w-[140px]"
+              >
+                {monthOptions.map((ym) => (
+                  <option key={ym} value={ym}>{formatMonthLabel(ym, hi)}</option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="date"
+                value={attDate}
+                onChange={(e) => setAttDate(e.target.value)}
+                className="min-h-10 px-2 rounded-xl border-2 border-[#E2DFD7] text-xs font-bold min-w-0 max-w-[145px]"
+              />
+            )}
           </div>
 
           {attMode === 'day' && attData ? (
@@ -2061,6 +2159,29 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
                       </tr>
                     ) : null}
                   </tbody>
+                  <tfoot className="bg-[#F7F5F0] border-t-2 border-slate-300 font-bold text-slate-900">
+                    <tr>
+                      <td colSpan={2} className="px-2.5 py-2 border-r border-[#E2DFD7]">
+                        {hi ? `कुल (${fuelMeta.totalCount})` : `Total (${fuelMeta.totalCount})`}
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono-num border-r border-[#E2DFD7] whitespace-nowrap">
+                        <span className="text-emerald-800">+{fmtLitres(fuelMeta.totalInMl).replace(' L', '')}</span>
+                        {' / '}
+                        <span className="text-red-800">-{fmtLitres(fuelMeta.totalUsedMl).replace(' L', '')}</span>
+                      </td>
+                      {showFinancials ? (
+                        <>
+                          <td className="px-2.5 py-2 border-r border-[#E2DFD7] text-right text-slate-500">—</td>
+                          <td className="px-2.5 py-2 text-right font-mono-num border-r border-[#E2DFD7] whitespace-nowrap">
+                            {formatINR(fuelMeta.billPaise - fuelMeta.paidPaise)}
+                          </td>
+                        </>
+                      ) : null}
+                      <td colSpan={isOwner ? 3 : 2} className="px-2.5 py-2 text-[11px] text-slate-500">
+                        {monthFilter ? formatMonthLabel(monthFilter, hi) : (hi ? 'सभी महीने' : 'All months')}
+                      </td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             </div>

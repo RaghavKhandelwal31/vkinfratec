@@ -5,6 +5,7 @@ import {
   fmtLitres,
   fmtTenths,
   formatAttCode,
+  formatMonthLabel,
   isRequestCurrent,
   parseScaled,
   resolveBootViewState,
@@ -46,5 +47,7 @@ describe('opsHelpers', () => {
     expect(formatAttCode('present', true)).toBe('आ');
     expect(formatAttCode('half', false)).toBe('½');
     expect(formatAttCode('absent', true)).toBe('न');
+    expect(formatMonthLabel('2026-12', false)).toBe('Dec 2026');
+    expect(formatMonthLabel('2026-12', true)).toBe('दिसंबर 2026');
   });
 });
