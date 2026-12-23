@@ -50,6 +50,10 @@ function monthBounds(ym: string): { start: string; end: string } {
   };
 }
 
+function isValidMonth(ym?: string | null): ym is string {
+  return Boolean(ym && /^\d{4}-(0[1-9]|1[0-2])$/.test(ym));
+}
+
 async function isSiteAssigned(db: AppDatabase, userId: string, siteId: string): Promise<boolean> {
   const rows = await db
     .select({ siteId: supervisorSites.siteId })
@@ -125,9 +129,12 @@ opsRoutes.get('/bootstrap', async (c) => {
     return c.json({ error: 'Forbidden' }, 403);
   }
 
-  const [machines, workers, fuelBalRows, matBalRows, lastReadings] = await Promise.all([
+  // Keep max 2 concurrent DB queries to stay friendly with Supavisor pool (max: 2)
+  const [machines, workers] = await Promise.all([
     db.select().from(siteMachines).where(eq(siteMachines.siteId, activeSiteId)).orderBy(siteMachines.name),
     db.select().from(siteWorkers).where(eq(siteWorkers.siteId, activeSiteId)).orderBy(siteWorkers.name),
+  ]);
+  const [fuelBalRows, matBalRows] = await Promise.all([
     db
       .select({
         fuelType: fuelLedgerEntries.fuelType,
@@ -146,24 +153,24 @@ opsRoutes.get('/bootstrap', async (c) => {
       .from(materialEntries)
       .where(and(eq(materialEntries.siteId, activeSiteId), isNull(materialEntries.cancelledAt)))
       .groupBy(materialEntries.materialType),
-    db
-      .select({
-        machineId: machineLogs.machineId,
-        closingTenths: machineLogs.closingTenths,
-        logDate: machineLogs.logDate,
-        createdAt: machineLogs.createdAt,
-      })
-      .from(machineLogs)
-      .where(
-        and(
-          eq(machineLogs.siteId, activeSiteId),
-          isNull(machineLogs.cancelledAt),
-          eq(machineLogs.isStopped, false),
-          sql`${machineLogs.closingTenths} IS NOT NULL`
-        )
-      )
-      .orderBy(desc(machineLogs.logDate), desc(machineLogs.createdAt)),
   ]);
+  const lastReadings = await db
+    .select({
+      machineId: machineLogs.machineId,
+      closingTenths: machineLogs.closingTenths,
+      logDate: machineLogs.logDate,
+      createdAt: machineLogs.createdAt,
+    })
+    .from(machineLogs)
+    .where(
+      and(
+        eq(machineLogs.siteId, activeSiteId),
+        isNull(machineLogs.cancelledAt),
+        eq(machineLogs.isStopped, false),
+        sql`${machineLogs.closingTenths} IS NOT NULL`
+      )
+    )
+    .orderBy(desc(machineLogs.logDate), desc(machineLogs.createdAt));
 
   const latestByMachine = new Map<string, number>();
   for (const r of lastReadings) {
@@ -172,10 +179,14 @@ opsRoutes.get('/bootstrap', async (c) => {
     }
   }
 
+  const visibleSuppliers = canViewAll(user)
+    ? allSuppliers
+    : allSuppliers.map((s) => ({ ...s, dieselRatePaise: 0, petrolRatePaise: 0 }));
+
   return c.json({
     sites: allSites,
     activeSiteId,
-    suppliers: allSuppliers,
+    suppliers: visibleSuppliers,
     machines: machines.map((m) => ({
       ...m,
       lastClosingTenths: latestByMachine.get(m.id) ?? null,
@@ -213,6 +224,7 @@ opsRoutes.post('/machines', requireOwner, async (c) => {
     name: parsed.data.name,
     machineType: parsed.data.machineType,
     meterUnit: parsed.data.hasMeter ? parsed.data.meterUnit : 'none',
+    ownership: parsed.data.ownership,
     hasMeter: parsed.data.hasMeter,
     isActive: true,
     createdAt: Date.now(),
@@ -238,6 +250,7 @@ opsRoutes.patch('/machines/:id', requireOwner, async (c) => {
     ...(parsed.data.isActive !== undefined ? { isActive: parsed.data.isActive } : {}),
     ...(parsed.data.hasMeter !== undefined ? { hasMeter: parsed.data.hasMeter } : {}),
     ...(parsed.data.meterUnit !== undefined ? { meterUnit: parsed.data.meterUnit } : {}),
+    ...(parsed.data.ownership !== undefined ? { ownership: parsed.data.ownership } : {}),
   };
   await db.update(siteMachines).set(patch).where(eq(siteMachines.id, id));
   await recordAudit(db, { entityType: 'site_machine', entityId: id, actorId: user.id, action: 'update', before: existing, after: { ...existing, ...patch } });
@@ -250,43 +263,60 @@ opsRoutes.get('/machine-logs', async (c) => {
   const db = c.get('db');
   const siteId = c.req.query('siteId')?.trim();
   const machineId = c.req.query('machineId')?.trim();
+  const month = c.req.query('month')?.trim();
   if (!siteId) return c.json({ error: 'siteId is required' }, 400);
   if (!(await canReadSite(db, user, siteId))) return c.json({ error: 'Forbidden' }, 403);
 
   const conds = [eq(machineLogs.siteId, siteId)];
   if (machineId) conds.push(eq(machineLogs.machineId, machineId));
+  if (isValidMonth(month)) {
+    const { start, end } = monthBounds(month);
+    conds.push(gte(machineLogs.logDate, start), lte(machineLogs.logDate, end));
+  }
 
-  const rows = await db
-    .select({
-      id: machineLogs.id,
-      siteId: machineLogs.siteId,
-      machineId: machineLogs.machineId,
-      machineName: siteMachines.name,
-      meterUnit: siteMachines.meterUnit,
-      hasMeter: siteMachines.hasMeter,
-      supervisorId: machineLogs.supervisorId,
-      supervisorName: users.name,
-      logDate: machineLogs.logDate,
-      isStopped: machineLogs.isStopped,
-      stopReason: machineLogs.stopReason,
-      openingTenths: machineLogs.openingTenths,
-      closingTenths: machineLogs.closingTenths,
-      meterOverride: machineLogs.meterOverride,
-      dieselMl: machineLogs.dieselMl,
-      fuelSupplierId: machineLogs.fuelSupplierId,
-      workNote: machineLogs.workNote,
-      remark: machineLogs.remark,
-      cancelledAt: machineLogs.cancelledAt,
-      cancelReason: machineLogs.cancelReason,
-      createdAt: machineLogs.createdAt,
-    })
-    .from(machineLogs)
-    .innerJoin(siteMachines, eq(machineLogs.machineId, siteMachines.id))
-    .innerJoin(users, eq(machineLogs.supervisorId, users.id))
-    .where(and(...conds))
-    .orderBy(desc(machineLogs.logDate), desc(machineLogs.createdAt))
-    .limit(500);
+  const [rows, aggRows] = await Promise.all([
+    db
+      .select({
+        id: machineLogs.id,
+        siteId: machineLogs.siteId,
+        machineId: machineLogs.machineId,
+        machineName: siteMachines.name,
+        meterUnit: siteMachines.meterUnit,
+        hasMeter: siteMachines.hasMeter,
+        supervisorId: machineLogs.supervisorId,
+        supervisorName: users.name,
+        logDate: machineLogs.logDate,
+        isStopped: machineLogs.isStopped,
+        stopReason: machineLogs.stopReason,
+        openingTenths: machineLogs.openingTenths,
+        closingTenths: machineLogs.closingTenths,
+        meterOverride: machineLogs.meterOverride,
+        dieselMl: machineLogs.dieselMl,
+        fuelSupplierId: machineLogs.fuelSupplierId,
+        workNote: machineLogs.workNote,
+        remark: machineLogs.remark,
+        cancelledAt: machineLogs.cancelledAt,
+        cancelReason: machineLogs.cancelReason,
+        createdAt: machineLogs.createdAt,
+      })
+      .from(machineLogs)
+      .innerJoin(siteMachines, eq(machineLogs.machineId, siteMachines.id))
+      .innerJoin(users, eq(machineLogs.supervisorId, users.id))
+      .where(and(...conds))
+      .orderBy(desc(machineLogs.logDate), desc(machineLogs.createdAt))
+      .limit(500),
+    db
+      .select({
+        totalCount: sql<string>`COUNT(*)::text`,
+        totalDieselMl: sql<string>`COALESCE(SUM(CASE WHEN ${machineLogs.cancelledAt} IS NULL THEN ${machineLogs.dieselMl} ELSE 0 END), 0)::text`,
+        totalWorkingTenths: sql<string>`COALESCE(SUM(CASE WHEN ${machineLogs.cancelledAt} IS NULL AND ${machineLogs.isStopped} = false AND ${siteMachines.hasMeter} = true AND ${machineLogs.openingTenths} IS NOT NULL AND ${machineLogs.closingTenths} IS NOT NULL AND ${machineLogs.closingTenths} >= ${machineLogs.openingTenths} THEN (${machineLogs.closingTenths} - ${machineLogs.openingTenths}) ELSE 0 END), 0)::text`,
+      })
+      .from(machineLogs)
+      .innerJoin(siteMachines, eq(machineLogs.machineId, siteMachines.id))
+      .where(and(...conds)),
+  ]);
 
+  const totalCount = Number(aggRows[0]?.totalCount ?? rows.length);
   return c.json({
     logs: rows.map((r) => {
       const opening = r.openingTenths !== null ? Number(r.openingTenths) : null;
@@ -303,6 +333,12 @@ opsRoutes.get('/machine-logs', async (c) => {
         workingTenths,
       };
     }),
+    totalCount,
+    isTruncated: totalCount > rows.length,
+    summary: {
+      totalDieselMl: Number(aggRows[0]?.totalDieselMl ?? 0),
+      totalWorkingTenths: Number(aggRows[0]?.totalWorkingTenths ?? 0),
+    },
   });
 });
 
@@ -507,64 +543,80 @@ opsRoutes.get('/fuel', async (c) => {
   const db = c.get('db');
   const siteId = c.req.query('siteId')?.trim();
   const supplierId = c.req.query('supplierId')?.trim();
+  const month = c.req.query('month')?.trim();
   if (!siteId && !supplierId) return c.json({ error: 'siteId or supplierId is required' }, 400);
   if (siteId && !(await canReadSite(db, user, siteId))) return c.json({ error: 'Forbidden' }, 403);
   if (!siteId && !canViewAll(user)) return c.json({ error: 'Forbidden' }, 403);
 
+  const allowFinancials = canViewAll(user);
   const conds = [];
   if (siteId) conds.push(eq(fuelLedgerEntries.siteId, siteId));
   if (supplierId) conds.push(eq(fuelLedgerEntries.supplierId, supplierId));
-
-  const entries = await db
-    .select({
-      id: fuelLedgerEntries.id,
-      siteId: fuelLedgerEntries.siteId,
-      supplierId: fuelLedgerEntries.supplierId,
-      supplierName: fuelSuppliers.name,
-      machineLogId: fuelLedgerEntries.machineLogId,
-      supervisorId: fuelLedgerEntries.supervisorId,
-      supervisorName: users.name,
-      entryDate: fuelLedgerEntries.entryDate,
-      fuelType: fuelLedgerEntries.fuelType,
-      entryKind: fuelLedgerEntries.entryKind,
-      qtyMl: fuelLedgerEntries.qtyMl,
-      ratePaise: fuelLedgerEntries.ratePaise,
-      amountPaise: fuelLedgerEntries.amountPaise,
-      mode: fuelLedgerEntries.mode,
-      vehicleNote: fuelLedgerEntries.vehicleNote,
-      note: fuelLedgerEntries.note,
-      cancelledAt: fuelLedgerEntries.cancelledAt,
-      cancelReason: fuelLedgerEntries.cancelReason,
-      createdAt: fuelLedgerEntries.createdAt,
-    })
-    .from(fuelLedgerEntries)
-    .leftJoin(fuelSuppliers, eq(fuelLedgerEntries.supplierId, fuelSuppliers.id))
-    .innerJoin(users, eq(fuelLedgerEntries.supervisorId, users.id))
-    .where(and(...conds))
-    .orderBy(desc(fuelLedgerEntries.entryDate), desc(fuelLedgerEntries.createdAt))
-    .limit(500);
-
-  let billPaise = 0;
-  let paidPaise = 0;
-  for (const e of entries) {
-    if (e.cancelledAt) continue;
-    if (e.entryKind === 'payment') paidPaise += Number(e.amountPaise);
-    else if (e.supplierId && e.entryKind === 'inward') billPaise += Number(e.amountPaise);
-    // Avoid double-counting: supplier-linked machine fills without an inward slip count only if no inward covers them
-    else if (e.supplierId && e.entryKind === 'used' && !siteId) billPaise += Number(e.amountPaise);
+  if (!allowFinancials) {
+    conds.push(sql`${fuelLedgerEntries.entryKind} <> 'payment'`);
+  }
+  if (isValidMonth(month)) {
+    const { start, end } = monthBounds(month);
+    conds.push(gte(fuelLedgerEntries.entryDate, start), lte(fuelLedgerEntries.entryDate, end));
   }
 
-  // Exact supplier due computed directly in SQL across ALL non-cancelled supplier rows
+  // Count billable fuel entries once: inward receipts OR direct pump fills tied to a machine log
+  const isBillable = sql`(${fuelLedgerEntries.entryKind} = 'inward' OR (${fuelLedgerEntries.entryKind} = 'used' AND ${fuelLedgerEntries.machineLogId} IS NOT NULL AND ${fuelLedgerEntries.supplierId} IS NOT NULL))`;
+
+  const [entries, aggRows] = await Promise.all([
+    db
+      .select({
+        id: fuelLedgerEntries.id,
+        siteId: fuelLedgerEntries.siteId,
+        supplierId: fuelLedgerEntries.supplierId,
+        supplierName: fuelSuppliers.name,
+        machineLogId: fuelLedgerEntries.machineLogId,
+        supervisorId: fuelLedgerEntries.supervisorId,
+        supervisorName: users.name,
+        entryDate: fuelLedgerEntries.entryDate,
+        fuelType: fuelLedgerEntries.fuelType,
+        entryKind: fuelLedgerEntries.entryKind,
+        qtyMl: fuelLedgerEntries.qtyMl,
+        ratePaise: fuelLedgerEntries.ratePaise,
+        amountPaise: fuelLedgerEntries.amountPaise,
+        mode: fuelLedgerEntries.mode,
+        vehicleNote: fuelLedgerEntries.vehicleNote,
+        note: fuelLedgerEntries.note,
+        cancelledAt: fuelLedgerEntries.cancelledAt,
+        cancelReason: fuelLedgerEntries.cancelReason,
+        createdAt: fuelLedgerEntries.createdAt,
+      })
+      .from(fuelLedgerEntries)
+      .leftJoin(fuelSuppliers, eq(fuelLedgerEntries.supplierId, fuelSuppliers.id))
+      .innerJoin(users, eq(fuelLedgerEntries.supervisorId, users.id))
+      .where(and(...conds))
+      .orderBy(desc(fuelLedgerEntries.entryDate), desc(fuelLedgerEntries.createdAt))
+      .limit(500),
+    db
+      .select({
+        totalCount: sql<string>`COUNT(*)::text`,
+        billPaise: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.supplierId} IS NOT NULL AND ${isBillable} THEN ${fuelLedgerEntries.amountPaise} ELSE 0 END), 0)::text`,
+        paidPaise: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'payment' THEN ${fuelLedgerEntries.amountPaise} ELSE 0 END), 0)::text`,
+      })
+      .from(fuelLedgerEntries)
+      .where(and(...conds)),
+  ]);
+
+  const totalCount = Number(aggRows[0]?.totalCount ?? entries.length);
+  const billPaise = allowFinancials ? Number(aggRows[0]?.billPaise ?? 0) : 0;
+  const paidPaise = allowFinancials ? Number(aggRows[0]?.paidPaise ?? 0) : 0;
+
+  // Company-wide supplier due is visible only to Owner / Reviewer (canViewAll)
   let supplierSummary: Array<{ supplierId: string; name: string; totalBillPaise: number; totalPaidPaise: number; duePaise: number; dieselMl: number; petrolMl: number }> = [];
-  if (canViewAll(user) || siteId) {
+  if (allowFinancials) {
     const supRows = await db
       .select({
         supplierId: fuelSuppliers.id,
         name: fuelSuppliers.name,
-        totalBillPaise: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'inward' THEN ${fuelLedgerEntries.amountPaise} ELSE 0 END), 0)::text`,
+        totalBillPaise: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${isBillable} THEN ${fuelLedgerEntries.amountPaise} ELSE 0 END), 0)::text`,
         totalPaidPaise: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'payment' THEN ${fuelLedgerEntries.amountPaise} ELSE 0 END), 0)::text`,
-        dieselMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'inward' AND ${fuelLedgerEntries.fuelType} = 'diesel' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
-        petrolMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${fuelLedgerEntries.entryKind} = 'inward' AND ${fuelLedgerEntries.fuelType} = 'petrol' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
+        dieselMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${isBillable} AND ${fuelLedgerEntries.fuelType} = 'diesel' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
+        petrolMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.cancelledAt} IS NULL AND ${isBillable} AND ${fuelLedgerEntries.fuelType} = 'petrol' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
       })
       .from(fuelSuppliers)
       .leftJoin(fuelLedgerEntries, eq(fuelLedgerEntries.supplierId, fuelSuppliers.id))
@@ -589,9 +641,11 @@ opsRoutes.get('/fuel', async (c) => {
     entries: entries.map((e) => ({
       ...e,
       qtyMl: Number(e.qtyMl),
-      ratePaise: Number(e.ratePaise),
-      amountPaise: Number(e.amountPaise),
+      ratePaise: allowFinancials ? Number(e.ratePaise) : 0,
+      amountPaise: allowFinancials ? Number(e.amountPaise) : 0,
     })),
+    totalCount,
+    isTruncated: totalCount > entries.length,
     summary: { billPaise, paidPaise, duePaise: billPaise - paidPaise },
     supplierSummary,
   });
@@ -617,13 +671,11 @@ opsRoutes.post('/fuel', async (c) => {
     return c.json({ error: 'Supplier and payment amount are required' }, 400);
   }
 
-  let ratePaise = input.ratePaise ?? 0;
+  // Never silently invent a rate/amount when the user leaves Rate blank
+  const ratePaise = input.ratePaise ?? 0;
   if (input.supplierId) {
     const sup = (await db.select().from(fuelSuppliers).where(eq(fuelSuppliers.id, input.supplierId)).limit(1))[0];
     if (!sup) return c.json({ error: 'Supplier not found' }, 404);
-    if (input.entryKind !== 'payment' && ratePaise === 0) {
-      ratePaise = input.fuelType === 'diesel' ? Number(sup.dieselRatePaise) : Number(sup.petrolRatePaise);
-    }
   }
 
   const amountPaise =
@@ -631,7 +683,9 @@ opsRoutes.post('/fuel', async (c) => {
       ? (input.amountPaise ?? 0)
       : input.amountPaise && input.amountPaise > 0
         ? input.amountPaise
-        : calcFuelAmountPaise(input.qtyMl, ratePaise);
+        : ratePaise > 0
+          ? calcFuelAmountPaise(input.qtyMl, ratePaise)
+          : 0;
 
   const id = `fl_${crypto.randomUUID()}`;
   const row = {
@@ -683,6 +737,7 @@ opsRoutes.get('/materials', async (c) => {
   const db = c.get('db');
   const siteId = c.req.query('siteId')?.trim();
   const materialType = c.req.query('materialType')?.trim();
+  const month = c.req.query('month')?.trim();
   if (!siteId) return c.json({ error: 'siteId is required' }, 400);
   if (!(await canReadSite(db, user, siteId))) return c.json({ error: 'Forbidden' }, 403);
 
@@ -690,8 +745,12 @@ opsRoutes.get('/materials', async (c) => {
   if (materialType) {
     conds.push(eq(materialEntries.materialType, materialType as 'cement' | 'metal_10mm' | 'metal_20mm' | 'metal_40mm'));
   }
+  if (isValidMonth(month)) {
+    const { start, end } = monthBounds(month);
+    conds.push(gte(materialEntries.entryDate, start), lte(materialEntries.entryDate, end));
+  }
 
-  const [entries, balRows] = await Promise.all([
+  const [entries, aggRows] = await Promise.all([
     db
       .select({
         id: materialEntries.id,
@@ -719,17 +778,33 @@ opsRoutes.get('/materials', async (c) => {
       .limit(500),
     db
       .select({
-        materialType: materialEntries.materialType,
-        inQty: sql<string>`COALESCE(SUM(CASE WHEN ${materialEntries.direction} = 'in' THEN ${materialEntries.qtyNum} ELSE 0 END), 0)::text`,
-        outQty: sql<string>`COALESCE(SUM(CASE WHEN ${materialEntries.direction} = 'out' THEN ${materialEntries.qtyNum} ELSE 0 END), 0)::text`,
+        totalCount: sql<string>`COUNT(*)::text`,
+        inQty: sql<string>`COALESCE(SUM(CASE WHEN ${materialEntries.cancelledAt} IS NULL AND ${materialEntries.direction} = 'in' THEN ${materialEntries.qtyNum} ELSE 0 END), 0)::text`,
+        outQty: sql<string>`COALESCE(SUM(CASE WHEN ${materialEntries.cancelledAt} IS NULL AND ${materialEntries.direction} = 'out' THEN ${materialEntries.qtyNum} ELSE 0 END), 0)::text`,
       })
       .from(materialEntries)
-      .where(and(eq(materialEntries.siteId, siteId), isNull(materialEntries.cancelledAt)))
-      .groupBy(materialEntries.materialType),
+      .where(and(...conds)),
   ]);
 
+  const balRows = await db
+    .select({
+      materialType: materialEntries.materialType,
+      inQty: sql<string>`COALESCE(SUM(CASE WHEN ${materialEntries.direction} = 'in' THEN ${materialEntries.qtyNum} ELSE 0 END), 0)::text`,
+      outQty: sql<string>`COALESCE(SUM(CASE WHEN ${materialEntries.direction} = 'out' THEN ${materialEntries.qtyNum} ELSE 0 END), 0)::text`,
+    })
+    .from(materialEntries)
+    .where(and(eq(materialEntries.siteId, siteId), isNull(materialEntries.cancelledAt)))
+    .groupBy(materialEntries.materialType);
+
+  const totalCount = Number(aggRows[0]?.totalCount ?? entries.length);
   return c.json({
     entries: entries.map((e) => ({ ...e, qtyNum: Number(e.qtyNum) })),
+    totalCount,
+    isTruncated: totalCount > entries.length,
+    summary: {
+      inQty: materialType ? Number(aggRows[0]?.inQty ?? 0) : 0,
+      outQty: materialType ? Number(aggRows[0]?.outQty ?? 0) : 0,
+    },
     balances: ['cement', 'metal_10mm', 'metal_20mm', 'metal_40mm'].map((mt) => {
       const r = balRows.find((b) => b.materialType === mt);
       const inQty = Number(r?.inQty ?? 0);
@@ -792,6 +867,7 @@ opsRoutes.put('/materials/:id/photo', async (c) => {
   const user = c.get('user')!;
   const db = c.get('db');
   const id = c.req.param('id');
+  if (!id) return c.json({ error: 'Invalid ID' }, 400);
   const existing = (await db.select().from(materialEntries).where(eq(materialEntries.id, id)).limit(1))[0];
   if (!existing) return c.json({ error: 'Material entry not found' }, 404);
   if (!(await canWriteSite(db, user, existing.siteId))) return c.json({ error: 'Forbidden' }, 403);
@@ -819,6 +895,7 @@ opsRoutes.get('/materials/:id/photo', async (c) => {
   const user = c.get('user')!;
   const db = c.get('db');
   const id = c.req.param('id');
+  if (!id) return c.json({ error: 'Invalid ID' }, 400);
   const existing = (await db.select().from(materialEntries).where(eq(materialEntries.id, id)).limit(1))[0];
   if (!existing || !existing.photoKey) return c.json({ error: 'Photo not found' }, 404);
   if (!(await canReadSite(db, user, existing.siteId))) return c.json({ error: 'Forbidden' }, 403);
@@ -894,43 +971,71 @@ opsRoutes.get('/attendance', async (c) => {
   const db = c.get('db');
   const siteId = c.req.query('siteId')?.trim();
   const date = c.req.query('date')?.trim();
+  const monthParam = c.req.query('month')?.trim();
   if (!siteId || !date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
     return c.json({ error: 'siteId and valid date (YYYY-MM-DD) are required' }, 400);
   }
   if (!(await canReadSite(db, user, siteId))) return c.json({ error: 'Forbidden' }, 403);
 
-  const ym = date.slice(0, 7);
+  const ym = isValidMonth(monthParam) ? monthParam : date.slice(0, 7);
   const { start, end } = monthBounds(ym);
 
-  const [workers, dayRows, monthRows, labourRow, monthLabourRow] = await Promise.all([
+  // Max 2 concurrent DB queries per wave for Supavisor pool (max: 2)
+  const [workers, dayRows] = await Promise.all([
     db.select().from(siteWorkers).where(eq(siteWorkers.siteId, siteId)).orderBy(siteWorkers.name),
     db
       .select()
       .from(attendanceLogs)
       .where(and(eq(attendanceLogs.siteId, siteId), eq(attendanceLogs.attDate, date))),
+  ]);
+  const [monthAttRows, monthLabourRows] = await Promise.all([
     db
       .select({
         workerId: attendanceLogs.workerId,
-        presentDays: sql<string>`COALESCE(SUM(CASE WHEN ${attendanceLogs.status} = 'present' THEN 1 WHEN ${attendanceLogs.status} = 'half' THEN 0.5 ELSE 0 END), 0)::text`,
+        attDate: attendanceLogs.attDate,
+        status: attendanceLogs.status,
       })
       .from(attendanceLogs)
-      .where(and(eq(attendanceLogs.siteId, siteId), gte(attendanceLogs.attDate, start), lte(attendanceLogs.attDate, end)))
-      .groupBy(attendanceLogs.workerId),
-    db
-      .select()
-      .from(dailyLabourCounts)
-      .where(and(eq(dailyLabourCounts.siteId, siteId), eq(dailyLabourCounts.attDate, date)))
-      .limit(1),
+      .where(and(eq(attendanceLogs.siteId, siteId), gte(attendanceLogs.attDate, start), lte(attendanceLogs.attDate, end))),
     db
       .select({
-        totalManDays: sql<string>`COALESCE(SUM(${dailyLabourCounts.headcount}), 0)::text`,
+        attDate: dailyLabourCounts.attDate,
+        headcount: dailyLabourCounts.headcount,
+        note: dailyLabourCounts.note,
       })
       .from(dailyLabourCounts)
       .where(and(eq(dailyLabourCounts.siteId, siteId), gte(dailyLabourCounts.attDate, start), lte(dailyLabourCounts.attDate, end))),
   ]);
 
   const statusByWorker = new Map(dayRows.map((r) => [r.workerId, r.status]));
-  const monthByWorker = new Map(monthRows.map((r) => [r.workerId, Number(r.presentDays)]));
+  const gridByWorker = new Map<string, { days: Record<number, 'present' | 'half' | 'absent'>; monthDays: number }>();
+  for (const r of monthAttRows) {
+    let slot = gridByWorker.get(r.workerId);
+    if (!slot) {
+      slot = { days: {}, monthDays: 0 };
+      gridByWorker.set(r.workerId, slot);
+    }
+    const dayNum = Number(r.attDate.slice(8, 10));
+    if (Number.isInteger(dayNum) && dayNum >= 1 && dayNum <= 31) {
+      slot.days[dayNum] = r.status;
+    }
+    slot.monthDays += r.status === 'present' ? 1 : r.status === 'half' ? 0.5 : 0;
+  }
+
+  let dayLabour = { headcount: 0, note: '' };
+  let monthLabourManDays = 0;
+  const labourByDay: Record<number, number> = {};
+  for (const l of monthLabourRows) {
+    const hc = Number(l.headcount ?? 0);
+    monthLabourManDays += hc;
+    const dayNum = Number(l.attDate.slice(8, 10));
+    if (Number.isInteger(dayNum) && dayNum >= 1 && dayNum <= 31) {
+      labourByDay[dayNum] = hc;
+    }
+    if (l.attDate === date) {
+      dayLabour = { headcount: hc, note: l.note ?? '' };
+    }
+  }
 
   return c.json({
     date,
@@ -938,13 +1043,16 @@ opsRoutes.get('/attendance', async (c) => {
     workers: workers.map((w) => ({
       ...w,
       todayStatus: statusByWorker.get(w.id) ?? null,
-      monthDays: monthByWorker.get(w.id) ?? 0,
+      monthDays: gridByWorker.get(w.id)?.monthDays ?? 0,
     })),
-    labourCount: {
-      headcount: Number(labourRow[0]?.headcount ?? 0),
-      note: labourRow[0]?.note ?? '',
-    },
-    monthLabourManDays: Number(monthLabourRow[0]?.totalManDays ?? 0),
+    monthGrid: workers.map((w) => ({
+      workerId: w.id,
+      days: gridByWorker.get(w.id)?.days ?? {},
+      monthDays: gridByWorker.get(w.id)?.monthDays ?? 0,
+    })),
+    labourByDay,
+    labourCount: dayLabour,
+    monthLabourManDays,
   });
 });
 

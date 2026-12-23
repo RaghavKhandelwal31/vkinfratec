@@ -22,3 +22,4 @@ Thumbs.db
 graphify-out/.graphify_*
 
 graphify-out/
+.vercel

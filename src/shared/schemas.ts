@@ -248,6 +248,9 @@ export type MachineType = (typeof MACHINE_TYPES)[number];
 export const METER_UNITS = ['hrs', 'km', 'none'] as const;
 export type MeterUnit = (typeof METER_UNITS)[number];
 
+export const MACHINE_OWNERSHIPS = ['own', 'rented'] as const;
+export type MachineOwnership = (typeof MACHINE_OWNERSHIPS)[number];
+
 export const FUEL_TYPES = ['diesel', 'petrol'] as const;
 export type FuelType = (typeof FUEL_TYPES)[number];
 
@@ -262,6 +265,7 @@ export const CreateMachineSchema = z.object({
   name: z.string().trim().min(2).max(80),
   machineType: z.enum(MACHINE_TYPES),
   meterUnit: z.enum(METER_UNITS).default('hrs'),
+  ownership: z.enum(MACHINE_OWNERSHIPS).default('own'),
   hasMeter: z.boolean().default(true),
 });
 
@@ -269,6 +273,7 @@ export const UpdateMachineSchema = z.object({
   isActive: z.boolean().optional(),
   name: z.string().trim().min(2).max(80).optional(),
   meterUnit: z.enum(METER_UNITS).optional(),
+  ownership: z.enum(MACHINE_OWNERSHIPS).optional(),
   hasMeter: z.boolean().optional(),
 });
 

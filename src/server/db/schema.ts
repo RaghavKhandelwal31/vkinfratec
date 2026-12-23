@@ -373,6 +373,9 @@ export const siteMachines = pgTable(
     meterUnit: text('meter_unit', { enum: ['hrs', 'km', 'none'] })
       .notNull()
       .default('hrs'),
+    ownership: text('ownership', { enum: ['own', 'rented'] })
+      .notNull()
+      .default('own'),
     hasMeter: boolean('has_meter').notNull().default(true),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: bigint('created_at', { mode: 'number' }).notNull(),

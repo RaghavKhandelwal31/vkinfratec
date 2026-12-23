@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowLeft,
   ArrowUpRight,
+  Calendar,
   Camera,
   Check,
   FileImage,
@@ -13,17 +14,31 @@ import {
   PauseCircle,
   PlayCircle,
   Plus,
+  RefreshCw,
+  Settings,
   Table2,
   Truck,
   Users,
+  WifiOff,
 } from 'lucide-react';
 import type { Lang } from '@shared/i18n';
 import { formatINR, rupeesToPaise, todayIST } from '@shared/money';
-import type { AttendanceStatus, MachineType, MaterialType, MeterUnit } from '@shared/schemas';
+import type { AttendanceStatus, MachineOwnership, MachineType, MaterialType, MeterUnit } from '@shared/schemas';
 import { compressReceiptImage } from '../lib/imageCompress';
 import { ApiError, apiJson } from '../lib/api';
+import {
+  buildMonthOptions,
+  daysInMonth,
+  fmtLitres,
+  fmtTenths,
+  formatAttCode,
+  isRequestCurrent,
+  parseScaled,
+  resolveBootViewState,
+} from '../lib/opsHelpers';
+import { OwnerOpsSetup } from './OwnerOpsSetup';
 
-type OpsView = 'home' | 'machines' | 'materials' | 'attendance' | 'fuel';
+type OpsView = 'home' | 'machines' | 'materials' | 'attendance' | 'fuel' | 'setup';
 
 interface OpsSite {
   id: string;
@@ -46,6 +61,7 @@ interface OpsMachine {
   name: string;
   machineType: MachineType;
   meterUnit: MeterUnit;
+  ownership: MachineOwnership;
   hasMeter: boolean;
   isActive: boolean;
   lastClosingTenths: number | null;
@@ -80,6 +96,13 @@ interface MachineLogRow {
   cancelReason: string | null;
 }
 
+interface MachineLogsResponse {
+  logs: MachineLogRow[];
+  totalCount: number;
+  isTruncated: boolean;
+  summary: { totalDieselMl: number; totalWorkingTenths: number };
+}
+
 interface FuelEntryRow {
   id: string;
   supplierName: string | null;
@@ -108,6 +131,14 @@ interface FuelSupplierSummary {
   petrolMl: number;
 }
 
+interface FuelResponse {
+  entries: FuelEntryRow[];
+  totalCount: number;
+  isTruncated: boolean;
+  summary: { billPaise: number; paidPaise: number; duePaise: number };
+  supplierSummary: FuelSupplierSummary[];
+}
+
 interface MaterialEntryRow {
   id: string;
   supervisorName: string;
@@ -125,6 +156,13 @@ interface MaterialEntryRow {
   cancelReason: string | null;
 }
 
+interface MaterialsResponse {
+  entries: MaterialEntryRow[];
+  totalCount: number;
+  isTruncated: boolean;
+  summary: { inQty: number; outQty: number };
+}
+
 interface AttendanceResponse {
   date: string;
   month: string;
@@ -137,6 +175,12 @@ interface AttendanceResponse {
     todayStatus: AttendanceStatus | null;
     monthDays: number;
   }>;
+  monthGrid: Array<{
+    workerId: string;
+    days: Record<number, AttendanceStatus>;
+    monthDays: number;
+  }>;
+  labourByDay: Record<number, number>;
   labourCount: { headcount: number; note: string };
   monthLabourManDays: number;
 }
@@ -148,25 +192,6 @@ interface SiteOpsPanelProps {
   onPreviewUrl: (url: string) => void;
 }
 
-const fmtLitres = (ml: number) => {
-  const l = ml / 1000;
-  return `${Number.isInteger(l) ? l : l.toFixed(2).replace(/\.?0+$/, '')} L`;
-};
-
-const fmtTenths = (tenths: number | null) => {
-  if (tenths === null) return '-';
-  const v = tenths / 10;
-  return Number.isInteger(v) ? String(v) : v.toFixed(1);
-};
-
-const parseScaled = (raw: string, scale: number): number | null => {
-  const clean = raw.replace(/,/g, '').trim();
-  if (!clean) return null;
-  const n = Number(clean);
-  if (!Number.isFinite(n) || n < 0) return null;
-  return Math.round(n * scale);
-};
-
 const MATERIAL_LABELS: Record<MaterialType, { en: string; hi: string; unitEn: string; unitHi: string }> = {
   cement: { en: 'Cement', hi: 'सीमेंट', unitEn: 'bags', unitHi: 'बोरी' },
   metal_10mm: { en: '10 mm Metal', hi: '10 mm गिट्टी', unitEn: 'CFT', unitHi: 'CFT' },
@@ -174,32 +199,39 @@ const MATERIAL_LABELS: Record<MaterialType, { en: string; hi: string; unitEn: st
   metal_40mm: { en: '40 mm Metal', hi: '40 mm गिट्टी', unitEn: 'CFT', unitHi: 'CFT' },
 };
 
-const MACHINE_TYPE_OPTIONS: Array<{ value: MachineType; en: string; hi: string }> = [
-  { value: 'ajax', en: 'Ajax Mixer', hi: 'एजैक्स मिक्सर' },
-  { value: 'jcb', en: 'JCB', hi: 'जेसीबी (JCB)' },
-  { value: 'excavator', en: 'Excavator', hi: 'पोकलेन / मशीन' },
-  { value: 'hyva', en: 'Hyva / Truck', hi: 'हाइवा / ट्रक' },
-  { value: 'tractor', en: 'Tractor', hi: 'ट्रैक्टर' },
-  { value: 'generator', en: 'Generator', hi: 'जनरेटर' },
-  { value: 'vibrator', en: 'Vibrator', hi: 'वाइब्रेटर' },
-  { value: 'other', en: 'Other', hi: 'अन्य' },
-];
-
-export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps) {
+export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPreviewUrl }: SiteOpsPanelProps) {
   const isOwner = userRole === 'owner';
+  const showFinancials = isOwner || canReviewOthers;
   const hi = lang === 'hi';
+  const [online, setOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [view, setView] = useState<OpsView>('home');
   const [panelMode, setPanelMode] = useState<'sheet' | 'add'>('sheet');
+  const [monthFilter, setMonthFilter] = useState('');
   const [machineFilter, setMachineFilter] = useState('all');
   const [matFilter, setMatFilter] = useState<'all' | MaterialType>('all');
+  const [attMode, setAttMode] = useState<'grid' | 'day'>(() => (isOwner ? 'grid' : 'day'));
   const [siteId, setSiteId] = useState('');
   const [boot, setBoot] = useState<OpsBootstrap | null>(null);
+  const [bootError, setBootError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [subLoading, setSubLoading] = useState(false);
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
+  // Request sequencing + abort guards to prevent race conditions (#7)
+  const bootReqRef = useRef(0);
+  const bootAbortRef = useRef<AbortController | null>(null);
+  const subReqRef = useRef(0);
+  const subAbortRef = useRef<AbortController | null>(null);
+
   // Machine log state
   const [machineLogs, setMachineLogs] = useState<MachineLogRow[]>([]);
+  const [machineMeta, setMachineMeta] = useState<{ totalCount: number; isTruncated: boolean; totalDieselMl: number; totalWorkingTenths: number }>({
+    totalCount: 0,
+    isTruncated: false,
+    totalDieselMl: 0,
+    totalWorkingTenths: 0,
+  });
   const [selectedMachineId, setSelectedMachineId] = useState('');
   const [logDate, setLogDate] = useState(() => todayIST());
   const [isStopped, setIsStopped] = useState(false);
@@ -208,15 +240,18 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
   const [closingInput, setClosingInput] = useState('');
   const [meterOverride, setMeterOverride] = useState(false);
   const [dieselInput, setDieselInput] = useState('');
-  const [fuelSupplierId, setFuelSupplierId] = useState('');
+  // Separate supplier state: machine log defaults to "" ("From stock") (#2)
+  const [machineFuelSupplierId, setMachineFuelSupplierId] = useState('');
   const [workNote, setWorkNote] = useState('');
-  // Owner add machine
-  const [newMachineName, setNewMachineName] = useState('');
-  const [newMachineType, setNewMachineType] = useState<MachineType>('ajax');
-  const [newMachineUnit, setNewMachineUnit] = useState<MeterUnit>('hrs');
 
   // Materials state
   const [matEntries, setMatEntries] = useState<MaterialEntryRow[]>([]);
+  const [matMeta, setMatMeta] = useState<{ totalCount: number; isTruncated: boolean; inQty: number; outQty: number }>({
+    totalCount: 0,
+    isTruncated: false,
+    inQty: 0,
+    outQty: 0,
+  });
   const [matDirection, setMatDirection] = useState<'in' | 'out'>('in');
   const [matType, setMatType] = useState<MaterialType>('cement');
   const [matQty, setMatQty] = useState('');
@@ -227,16 +262,17 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
   const [matVehicle, setMatVehicle] = useState('');
   const [matRemark, setMatRemark] = useState('');
   const [matPhoto, setMatPhoto] = useState<File | null>(null);
+  const [uploadingPhotoId, setUploadingPhotoId] = useState<string | null>(null);
 
   // Attendance state
   const [attDate, setAttDate] = useState(() => todayIST());
   const [attData, setAttData] = useState<AttendanceResponse | null>(null);
-  const [newWorkerName, setNewWorkerName] = useState('');
-  const [newWorkerRole, setNewWorkerRole] = useState('');
 
   // Fuel supplier ledger state
   const [fuelEntries, setFuelEntries] = useState<FuelEntryRow[]>([]);
+  const [fuelMeta, setFuelMeta] = useState<{ totalCount: number; isTruncated: boolean }>({ totalCount: 0, isTruncated: false });
   const [supSummaries, setSupSummaries] = useState<FuelSupplierSummary[]>([]);
+  const [fuelFormSupplierId, setFuelFormSupplierId] = useState('');
   const [fuelKind, setFuelKind] = useState<'inward' | 'payment'>('inward');
   const [fuelType, setFuelType] = useState<'diesel' | 'petrol'>('diesel');
   const [fuelDate, setFuelDate] = useState(() => todayIST());
@@ -245,78 +281,173 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
   const [fuelAmountRs, setFuelAmountRs] = useState('');
   const [fuelMode, setFuelMode] = useState<'cash' | 'upi' | 'bank'>('bank');
   const [fuelNote, setFuelNote] = useState('');
-  const [newSupName, setNewSupName] = useState('');
-  const [newSupDiesel, setNewSupDiesel] = useState('102.22');
-  const [newSupPetrol, setNewSupPetrol] = useState('108.97');
 
   // Cancel reason dialog (Owner only)
   const [cancelTarget, setCancelTarget] = useState<{ kind: 'machine-log' | 'fuel' | 'material'; id: string } | null>(null);
   const [cancelReason, setCancelReason] = useState('');
 
-  const flash = (kind: 'ok' | 'err', text: string) => {
+  const monthOptions = useMemo(() => buildMonthOptions(todayIST()), []);
+
+  useEffect(() => {
+    const onOnline = () => setOnline(true);
+    const onOffline = () => setOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      bootAbortRef.current?.abort();
+      subAbortRef.current?.abort();
+    };
+  }, []);
+
+  const flash = useCallback((kind: 'ok' | 'err', text: string) => {
     setMsg({ kind, text });
-    if (kind === 'ok') setTimeout(() => setMsg((m) => (m?.text === text ? null : m)), 4000);
-  };
+    if (kind === 'ok') {
+      window.setTimeout(() => setMsg((m) => (m?.text === text ? null : m)), 4000);
+    }
+  }, []);
 
   const loadBoot = useCallback(async (targetSite?: string) => {
+    bootAbortRef.current?.abort();
+    const ac = new AbortController();
+    bootAbortRef.current = ac;
+    const reqId = ++bootReqRef.current;
+
     setLoading(true);
+    setBootError('');
     try {
       const q = targetSite ? `?siteId=${encodeURIComponent(targetSite)}` : '';
-      const data = await apiJson<OpsBootstrap>(`/api/ops/bootstrap${q}`);
+      const data = await apiJson<OpsBootstrap>(`/api/ops/bootstrap${q}`, { signal: ac.signal });
+      if (!isRequestCurrent(reqId, bootReqRef.current, ac.signal.aborted)) return;
       setBoot(data);
       const nextSite = data.activeSiteId ?? data.sites[0]?.id ?? '';
       setSiteId(nextSite);
-      if (data.suppliers[0]) {
-        setFuelSupplierId((prev) => prev || data.suppliers[0]!.id);
+      // Fuel tab supplier defaults to first active pump; machine log supplier stays "" (From stock)
+      const firstActiveSup = data.suppliers.find((s) => s.isActive);
+      if (firstActiveSup) {
+        setFuelFormSupplierId((prev) => prev || firstActiveSup.id);
       }
-      if (data.machines.length > 0) {
-        setSelectedMachineId((prev) => (data.machines.some((m) => m.id === prev) ? prev : data.machines[0]!.id));
+      const activeMachines = data.machines.filter((m) => m.isActive);
+      if (activeMachines.length > 0) {
+        setSelectedMachineId((prev) => (activeMachines.some((m) => m.id === prev) ? prev : activeMachines[0]!.id));
       } else {
         setSelectedMachineId('');
       }
     } catch (err) {
-      flash('err', err instanceof ApiError ? err.message : hi ? 'डेटा लोड नहीं हुआ' : 'Could not load site work');
+      if ((err as { name?: string })?.name === 'AbortError' || ac.signal.aborted) return;
+      if (!isRequestCurrent(reqId, bootReqRef.current, ac.signal.aborted)) return;
+      const errText = err instanceof ApiError ? err.message : (hi ? 'डेटा लोड नहीं हुआ' : 'Could not load site work');
+      setBootError(errText);
+      flash('err', errText);
     } finally {
-      setLoading(false);
-    }
-  }, [hi]);
-
-  const loadSubView = useCallback(async (activeView: OpsView, activeSite: string, dateForAtt: string) => {
-    if (!activeSite || activeView === 'home') return;
-    try {
-      if (activeView === 'machines') {
-        const res = await apiJson<{ logs: MachineLogRow[] }>(`/api/ops/machine-logs?siteId=${encodeURIComponent(activeSite)}`);
-        setMachineLogs(res.logs);
-      } else if (activeView === 'materials') {
-        const res = await apiJson<{ entries: MaterialEntryRow[] }>(`/api/ops/materials?siteId=${encodeURIComponent(activeSite)}`);
-        setMatEntries(res.entries);
-      } else if (activeView === 'attendance') {
-        const res = await apiJson<AttendanceResponse>(
-          `/api/ops/attendance?siteId=${encodeURIComponent(activeSite)}&date=${encodeURIComponent(dateForAtt)}`
-        );
-        setAttData(res);
-      } else if (activeView === 'fuel') {
-        const res = await apiJson<{ entries: FuelEntryRow[]; supplierSummary: FuelSupplierSummary[] }>(
-          `/api/ops/fuel?siteId=${encodeURIComponent(activeSite)}`
-        );
-        setFuelEntries(res.entries);
-        setSupSummaries(res.supplierSummary);
+      if (isRequestCurrent(reqId, bootReqRef.current, ac.signal.aborted)) {
+        setLoading(false);
       }
-    } catch (err) {
-      flash('err', err instanceof ApiError ? err.message : hi ? 'डेटा लोड नहीं हुआ' : 'Failed to load');
     }
-  }, [hi]);
+  }, [hi, flash]);
+
+  const loadSubView = useCallback(
+    async (
+      activeView: OpsView,
+      activeSite: string,
+      dateForAtt: string,
+      activeMonth: string,
+      activeMachine: string,
+      activeMat: 'all' | MaterialType
+    ) => {
+      if (!activeSite || activeView === 'home' || activeView === 'setup') return;
+      subAbortRef.current?.abort();
+      const ac = new AbortController();
+      subAbortRef.current = ac;
+      const reqId = ++subReqRef.current;
+
+      setSubLoading(true);
+      try {
+        if (activeView === 'machines') {
+          const p = new URLSearchParams({ siteId: activeSite });
+          if (activeMonth) p.set('month', activeMonth);
+          if (activeMachine && activeMachine !== 'all') p.set('machineId', activeMachine);
+          const res = await apiJson<MachineLogsResponse>(`/api/ops/machine-logs?${p.toString()}`, { signal: ac.signal });
+          if (!isRequestCurrent(reqId, subReqRef.current, ac.signal.aborted)) return;
+          setMachineLogs(res.logs);
+          setMachineMeta({
+            totalCount: res.totalCount,
+            isTruncated: res.isTruncated,
+            totalDieselMl: res.summary.totalDieselMl,
+            totalWorkingTenths: res.summary.totalWorkingTenths,
+          });
+        } else if (activeView === 'materials') {
+          const p = new URLSearchParams({ siteId: activeSite });
+          if (activeMonth) p.set('month', activeMonth);
+          if (activeMat !== 'all') p.set('materialType', activeMat);
+          const res = await apiJson<MaterialsResponse>(`/api/ops/materials?${p.toString()}`, { signal: ac.signal });
+          if (!isRequestCurrent(reqId, subReqRef.current, ac.signal.aborted)) return;
+          setMatEntries(res.entries);
+          setMatMeta({
+            totalCount: res.totalCount,
+            isTruncated: res.isTruncated,
+            inQty: res.summary.inQty,
+            outQty: res.summary.outQty,
+          });
+        } else if (activeView === 'attendance') {
+          const res = await apiJson<AttendanceResponse>(
+            `/api/ops/attendance?siteId=${encodeURIComponent(activeSite)}&date=${encodeURIComponent(dateForAtt)}`,
+            { signal: ac.signal }
+          );
+          if (!isRequestCurrent(reqId, subReqRef.current, ac.signal.aborted)) return;
+          setAttData(res);
+        } else if (activeView === 'fuel') {
+          const p = new URLSearchParams({ siteId: activeSite });
+          if (activeMonth) p.set('month', activeMonth);
+          const res = await apiJson<FuelResponse>(`/api/ops/fuel?${p.toString()}`, { signal: ac.signal });
+          if (!isRequestCurrent(reqId, subReqRef.current, ac.signal.aborted)) return;
+          setFuelEntries(res.entries);
+          setFuelMeta({ totalCount: res.totalCount, isTruncated: res.isTruncated });
+          setSupSummaries(res.supplierSummary);
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError' || ac.signal.aborted) return;
+        if (!isRequestCurrent(reqId, subReqRef.current, ac.signal.aborted)) return;
+        flash('err', err instanceof ApiError ? err.message : (hi ? 'डेटा लोड नहीं हुआ' : 'Failed to load'));
+      } finally {
+        if (isRequestCurrent(reqId, subReqRef.current, ac.signal.aborted)) {
+          setSubLoading(false);
+        }
+      }
+    },
+    [hi, flash]
+  );
 
   useEffect(() => {
-    void loadBoot(siteId || undefined);
+    void loadBoot();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (siteId && view !== 'home') {
-      void loadSubView(view, siteId, attDate);
+    if (siteId && view !== 'home' && view !== 'setup') {
+      void loadSubView(view, siteId, attDate, monthFilter, machineFilter, matFilter);
     }
-  }, [siteId, view, attDate, loadSubView]);
+  }, [siteId, view, attDate, monthFilter, machineFilter, matFilter, loadSubView]);
+
+  const handleSiteChange = (next: string) => {
+    if (next === siteId) return;
+    // Clear stale data from the previous site immediately (#6)
+    subAbortRef.current?.abort();
+    setSiteId(next);
+    setMachineLogs([]);
+    setMachineMeta({ totalCount: 0, isTruncated: false, totalDieselMl: 0, totalWorkingTenths: 0 });
+    setMatEntries([]);
+    setMatMeta({ totalCount: 0, isTruncated: false, inQty: 0, outQty: 0 });
+    setAttData(null);
+    setFuelEntries([]);
+    setFuelMeta({ totalCount: 0, isTruncated: false });
+    setSupSummaries([]);
+    setSelectedMachineId('');
+    setMachineFilter('all');
+    setMatFilter('all');
+    void loadBoot(next);
+  };
 
   const selectedMachine = boot?.machines.find((m) => m.id === selectedMachineId) ?? null;
 
@@ -331,6 +462,10 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
   const handleSaveMachineLog = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!siteId || !selectedMachine) return;
+    if (!online) {
+      flash('err', hi ? 'इंटरनेट बंद है — चालू होने पर सेव करें' : 'You are offline — reconnect to save');
+      return;
+    }
     setSaving(true);
     setMsg(null);
     try {
@@ -349,7 +484,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
           closingTenths,
           meterOverride,
           dieselMl,
-          fuelSupplierId: dieselMl > 0 && fuelSupplierId ? fuelSupplierId : null,
+          fuelSupplierId: dieselMl > 0 && machineFuelSupplierId ? machineFuelSupplierId : null,
           workNote: workNote.trim(),
         }),
       });
@@ -358,44 +493,50 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
       setWorkNote('');
       setStopReason('');
       setMeterOverride(false);
+      setMachineFuelSupplierId('');
       flash('ok', hi ? 'मशीन एंट्री सेव हो गई!' : 'Machine log saved!');
-      await Promise.all([loadBoot(siteId), loadSubView('machines', siteId, attDate)]);
+      await Promise.all([loadBoot(siteId), loadSubView('machines', siteId, attDate, monthFilter, machineFilter, matFilter)]);
     } catch (err) {
-      flash('err', err instanceof ApiError ? err.message : hi ? 'सेव नहीं हुआ' : 'Save failed');
+      flash('err', err instanceof ApiError ? err.message : (hi ? 'सेव नहीं हुआ' : 'Save failed'));
     } finally {
       setSaving(false);
     }
   };
 
-  const handleAddMachine = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!siteId || !newMachineName.trim()) return;
-    setSaving(true);
+  const handleAttachMaterialPhoto = async (entryId: string, file: File) => {
+    if (!online) {
+      flash('err', hi ? 'इंटरनेट बंद है — फोटो अभी अपलोड नहीं हो सकी' : 'You are offline — photo upload needs internet');
+      return;
+    }
+    setUploadingPhotoId(entryId);
     try {
-      const hasMeter = !['tractor', 'generator', 'vibrator'].includes(newMachineType) && newMachineUnit !== 'none';
-      await apiJson('/api/ops/machines', {
-        method: 'POST',
-        body: JSON.stringify({
-          siteId,
-          name: newMachineName.trim(),
-          machineType: newMachineType,
-          meterUnit: hasMeter ? newMachineUnit : 'none',
-          hasMeter,
-        }),
+      const compressed = await compressReceiptImage(file);
+      const up = await fetch(`/api/ops/materials/${entryId}/photo`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': compressed.contentType || 'image/jpeg' },
+        body: compressed.blob,
       });
-      setNewMachineName('');
-      flash('ok', hi ? 'मशीन जुड़ गई' : 'Machine added');
-      await loadBoot(siteId);
+      if (!up.ok) {
+        const body = (await up.json().catch(() => null)) as { error?: string } | null;
+        throw new Error(body?.error ?? 'Upload failed');
+      }
+      flash('ok', hi ? 'पर्ची फोटो जुड़ गई!' : 'Slip photo attached!');
+      await loadSubView('materials', siteId, attDate, monthFilter, machineFilter, matFilter);
     } catch (err) {
-      flash('err', err instanceof ApiError ? err.message : 'Failed');
+      flash('err', err instanceof Error ? err.message : (hi ? 'फोटो अपलोड नहीं हुई' : 'Photo upload failed'));
     } finally {
-      setSaving(false);
+      setUploadingPhotoId(null);
     }
   };
 
   const handleSaveMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!siteId) return;
+    if (!online) {
+      flash('err', hi ? 'इंटरनेट बंद है — चालू होने पर सेव करें' : 'You are offline — reconnect to save');
+      return;
+    }
     const qtyNum = Number.parseInt(matQty.trim(), 10);
     if (!Number.isInteger(qtyNum) || qtyNum <= 0) {
       flash('err', hi ? 'सही संख्या लिखें' : 'Enter a valid quantity');
@@ -419,6 +560,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
           remark: matRemark.trim(),
         }),
       });
+      let photoFailed = false;
       if (matPhoto) {
         const compressed = await compressReceiptImage(matPhoto);
         const up = await fetch(`/api/ops/materials/${res.entry.id}/photo`, {
@@ -428,7 +570,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
           body: compressed.blob,
         });
         if (!up.ok) {
-          flash('err', hi ? 'एंट्री सेव हुई, पर फोटो नहीं लगी' : 'Entry saved, but photo upload failed');
+          photoFailed = true;
         }
       }
       setMatQty('');
@@ -436,12 +578,14 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
       setMatVehicle('');
       setMatRemark('');
       setMatPhoto(null);
-      if (res.duplicateChallan) {
+      if (photoFailed) {
+        flash('err', hi ? 'एंट्री सेव हुई — शीट से "+ फोटो" दबाकर दोबारा लगाएं' : 'Entry saved — use "+ Photo" on the sheet to attach slip');
+      } else if (res.duplicateChallan) {
         flash('err', hi ? 'चेतावनी: यह पर्ची नंबर पहले से दर्ज है!' : 'Warning: This challan number was already entered!');
       } else {
         flash('ok', hi ? 'स्टॉक अपडेट हो गया!' : 'Stock updated!');
       }
-      await Promise.all([loadBoot(siteId), loadSubView('materials', siteId, attDate)]);
+      await Promise.all([loadBoot(siteId), loadSubView('materials', siteId, attDate, monthFilter, machineFilter, matFilter)]);
     } catch (err) {
       flash('err', err instanceof ApiError ? err.message : 'Save failed');
     } finally {
@@ -451,12 +595,16 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
 
   const handleMarkAttendance = async (workerId: string, status: AttendanceStatus) => {
     if (!siteId) return;
+    if (!online) {
+      flash('err', hi ? 'इंटरनेट बंद है' : 'You are offline');
+      return;
+    }
     try {
       await apiJson('/api/ops/attendance', {
         method: 'PUT',
         body: JSON.stringify({ siteId, workerId, attDate, status }),
       });
-      await loadSubView('attendance', siteId, attDate);
+      await loadSubView('attendance', siteId, attDate, monthFilter, machineFilter, matFilter);
     } catch (err) {
       flash('err', err instanceof ApiError ? err.message : 'Failed');
     }
@@ -464,47 +612,35 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
 
   const handleLabourDelta = async (delta: number) => {
     if (!siteId || !attData) return;
+    if (!online) {
+      flash('err', hi ? 'इंटरनेट बंद है' : 'You are offline');
+      return;
+    }
     const next = Math.max(0, attData.labourCount.headcount + delta);
     try {
       await apiJson('/api/ops/labour-count', {
         method: 'PUT',
         body: JSON.stringify({ siteId, attDate, headcount: next, note: attData.labourCount.note }),
       });
-      await loadSubView('attendance', siteId, attDate);
+      await loadSubView('attendance', siteId, attDate, monthFilter, machineFilter, matFilter);
     } catch (err) {
       flash('err', err instanceof ApiError ? err.message : 'Failed');
-    }
-  };
-
-  const handleAddWorker = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!siteId || !newWorkerName.trim()) return;
-    setSaving(true);
-    try {
-      await apiJson('/api/ops/workers', {
-        method: 'POST',
-        body: JSON.stringify({ siteId, name: newWorkerName.trim(), roleLabel: newWorkerRole.trim(), workerKind: 'staff' }),
-      });
-      setNewWorkerName('');
-      setNewWorkerRole('');
-      flash('ok', hi ? 'स्टाफ जुड़ गया' : 'Worker added');
-      await loadSubView('attendance', siteId, attDate);
-    } catch (err) {
-      flash('err', err instanceof ApiError ? err.message : 'Failed');
-    } finally {
-      setSaving(false);
     }
   };
 
   const handleSaveFuel = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!siteId) return;
+    if (!online) {
+      flash('err', hi ? 'इंटरनेट बंद है — चालू होने पर सेव करें' : 'You are offline — reconnect to save');
+      return;
+    }
     setSaving(true);
     setMsg(null);
     try {
       if (fuelKind === 'payment') {
         const amountPaise = rupeesToPaise(fuelAmountRs);
-        if (!amountPaise || !fuelSupplierId) {
+        if (!amountPaise || !fuelFormSupplierId) {
           flash('err', hi ? 'पंप और सही रकम चुनें' : 'Select supplier and valid amount');
           setSaving(false);
           return;
@@ -513,7 +649,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
           method: 'POST',
           body: JSON.stringify({
             siteId,
-            supplierId: fuelSupplierId,
+            supplierId: fuelFormSupplierId,
             entryDate: fuelDate,
             fuelType,
             entryKind: 'payment',
@@ -535,7 +671,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
           method: 'POST',
           body: JSON.stringify({
             siteId,
-            supplierId: fuelSupplierId || null,
+            supplierId: fuelFormSupplierId || null,
             entryDate: fuelDate,
             fuelType,
             entryKind: 'inward',
@@ -549,30 +685,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
       }
       setFuelNote('');
       flash('ok', hi ? 'ईंधन एंट्री सेव हुई!' : 'Fuel entry saved!');
-      await Promise.all([loadBoot(siteId), loadSubView('fuel', siteId, attDate)]);
-    } catch (err) {
-      flash('err', err instanceof ApiError ? err.message : 'Failed');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleAddSupplier = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newSupName.trim()) return;
-    setSaving(true);
-    try {
-      await apiJson('/api/ops/fuel-suppliers', {
-        method: 'POST',
-        body: JSON.stringify({
-          name: newSupName.trim(),
-          dieselRatePaise: rupeesToPaise(newSupDiesel) ?? 0,
-          petrolRatePaise: rupeesToPaise(newSupPetrol) ?? 0,
-        }),
-      });
-      setNewSupName('');
-      flash('ok', hi ? 'पंप जुड़ गया' : 'Fuel supplier added');
-      await loadBoot(siteId);
+      await Promise.all([loadBoot(siteId), loadSubView('fuel', siteId, attDate, monthFilter, machineFilter, matFilter)]);
     } catch (err) {
       flash('err', err instanceof ApiError ? err.message : 'Failed');
     } finally {
@@ -594,7 +707,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
       setCancelTarget(null);
       setCancelReason('');
       flash('ok', hi ? 'एंट्री रद्द हो गई' : 'Entry cancelled');
-      await Promise.all([loadBoot(siteId), loadSubView(view, siteId, attDate)]);
+      await Promise.all([loadBoot(siteId), loadSubView(view, siteId, attDate, monthFilter, machineFilter, matFilter)]);
     } catch (err) {
       flash('err', err instanceof ApiError ? err.message : 'Cancel failed');
     } finally {
@@ -602,7 +715,14 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
     }
   };
 
-  if (loading && !boot) {
+  const bootState = resolveBootViewState({
+    loading,
+    hasBoot: Boolean(boot),
+    bootError,
+    sitesCount: boot?.sites.length ?? 0,
+  });
+
+  if (bootState === 'loading') {
     return (
       <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-6 text-center text-sm font-semibold text-slate-600">
         {hi ? 'लोड हो रहा है…' : 'Loading site work…'}
@@ -610,7 +730,26 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
     );
   }
 
-  if (!boot || boot.sites.length === 0) {
+  if (bootState === 'error') {
+    return (
+      <div className="bg-red-50 border-2 border-red-300 rounded-2xl p-6 text-center space-y-3">
+        <div className="flex items-center justify-center gap-2 text-red-900 font-bold text-sm">
+          <AlertTriangle className="w-5 h-5 shrink-0" />
+          <span>{bootError || (hi ? 'डेटा लोड नहीं हुआ' : 'Could not load site work')}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadBoot(siteId || undefined)}
+          className="min-h-11 px-4 rounded-xl bg-[#1E293B] hover:bg-slate-800 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+        >
+          <RefreshCw className="w-4 h-4" />
+          {hi ? 'दोबारा कोशिश करें' : 'Retry'}
+        </button>
+      </div>
+    );
+  }
+
+  if (bootState === 'no-sites' || !boot) {
     return (
       <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-6 text-center text-sm font-semibold text-slate-600">
         {hi ? 'कोई साइट असाइन नहीं है।' : 'No sites assigned yet.'}
@@ -618,15 +757,24 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
     );
   }
 
+  const activeSiteName = boot.sites.find((s) => s.id === siteId)?.name ?? '';
   const dieselBal = boot.fuelBalances.find((b) => b.fuelType === 'diesel')?.balanceMl ?? 0;
   const petrolBal = boot.fuelBalances.find((b) => b.fuelType === 'petrol')?.balanceMl ?? 0;
   const cementBal = boot.materialBalances.find((b) => b.materialType === 'cement')?.balanceQty ?? 0;
+  const showMonthPicker = (view === 'machines' || view === 'materials' || view === 'fuel') && panelMode === 'sheet';
 
   return (
     <div className="space-y-3 pb-10">
-      {/* Site selector + back button */}
+      {!online ? (
+        <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl px-3 py-2 text-xs font-bold text-amber-950 flex items-center gap-2">
+          <WifiOff className="w-4 h-4 shrink-0" />
+          <span>{hi ? 'ऑफ़लाइन — नई एंट्री सेव करने के लिए इंटरनेट चाहिए।' : 'Offline — reconnect to save Daily Work entries.'}</span>
+        </div>
+      ) : null}
+
+      {/* Site selector + back button + Owner Setup */}
       <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3 flex flex-wrap items-center gap-2 justify-between">
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           {view !== 'home' ? (
             <button
               type="button"
@@ -640,13 +788,8 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
           <span className="text-xs font-bold text-slate-600 shrink-0">{hi ? 'साइट:' : 'Site:'}</span>
           <select
             value={siteId}
-            onChange={(e) => {
-              const next = e.target.value;
-              setSiteId(next);
-              setMachineFilter('all');
-              void loadBoot(next);
-            }}
-            className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm font-bold text-slate-900 max-w-[220px]"
+            onChange={(e) => handleSiteChange(e.target.value)}
+            className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-sm font-bold text-slate-900 max-w-[210px] min-w-0 flex-1 sm:flex-none"
           >
             {boot.sites.map((s) => (
               <option key={s.id} value={s.id}>
@@ -655,41 +798,79 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
             ))}
           </select>
         </div>
-        {view !== 'home' && view !== 'attendance' ? (
-          <div className="grid grid-cols-2 gap-1 bg-[#F7F5F0] p-1 rounded-xl border border-[#E2DFD7] w-full sm:w-auto">
+
+        <div className="flex items-center gap-2 w-full sm:w-auto justify-end flex-wrap">
+          {showMonthPicker ? (
+            <select
+              value={monthFilter}
+              onChange={(e) => setMonthFilter(e.target.value)}
+              aria-label={hi ? 'महीना चुनें' : 'Filter month'}
+              className="min-h-11 px-2.5 rounded-xl border-2 border-[#E2DFD7] bg-[#F7F5F0] text-xs font-bold text-slate-800"
+            >
+              <option value="">{hi ? 'सभी महीने' : 'All months'}</option>
+              {monthOptions.map((ym) => (
+                <option key={ym} value={ym}>{ym}</option>
+              ))}
+            </select>
+          ) : null}
+
+          {view !== 'home' && view !== 'attendance' && view !== 'setup' ? (
+            <div className="grid grid-cols-2 gap-1 bg-[#F7F5F0] p-1 rounded-xl border border-[#E2DFD7]">
+              <button
+                type="button"
+                onClick={() => setPanelMode('sheet')}
+                className={`min-h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                  panelMode === 'sheet' ? 'bg-[#1E293B] text-white shadow-sm' : 'text-slate-700'
+                }`}
+              >
+                <Table2 className="w-4 h-4" />
+                {hi ? 'शीट' : 'Sheet'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPanelMode('add')}
+                className={`min-h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                  panelMode === 'add' ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-700'
+                }`}
+              >
+                <Plus className="w-4 h-4" />
+                {hi ? 'जोड़ें' : 'Add'}
+              </button>
+            </div>
+          ) : null}
+
+          {isOwner && view === 'home' ? (
             <button
               type="button"
-              onClick={() => setPanelMode('sheet')}
-              className={`min-h-11 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                panelMode === 'sheet' ? 'bg-[#1E293B] text-white shadow-sm' : 'text-slate-700'
-              }`}
+              onClick={() => setView('setup')}
+              className="min-h-11 px-3 rounded-xl bg-amber-100 hover:bg-amber-200 border-2 border-amber-300 text-amber-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
-              <Table2 className="w-4 h-4" />
-              {hi ? 'तालिका (Sheet)' : 'Sheet'}
+              <Settings className="w-4 h-4" />
+              {hi ? 'सेटअप' : 'Setup'}
             </button>
-            <button
-              type="button"
-              onClick={() => setPanelMode('add')}
-              className={`min-h-11 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                panelMode === 'add' ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-700'
-              }`}
-            >
-              <Plus className="w-4 h-4" />
-              {hi ? 'नई एंट्री' : 'Add Entry'}
-            </button>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
       </div>
 
       {msg ? (
         <div
-          className={`rounded-2xl border-2 px-4 py-3 text-sm font-bold ${
+          className={`rounded-2xl border-2 px-4 py-3 text-sm font-bold flex items-center justify-between gap-2 ${
             msg.kind === 'ok'
               ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
               : 'bg-red-50 border-red-300 text-red-900'
           }`}
         >
-          {msg.text}
+          <span>{msg.text}</span>
+          {msg.kind === 'err' && view !== 'home' && view !== 'setup' ? (
+            <button
+              type="button"
+              onClick={() => void loadSubView(view, siteId, attDate, monthFilter, machineFilter, matFilter)}
+              className="min-h-9 px-2.5 rounded-lg bg-white border border-red-300 text-red-900 text-xs font-bold inline-flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              {hi ? 'दोबारा' : 'Retry'}
+            </button>
+          ) : null}
         </div>
       ) : null}
 
@@ -734,7 +915,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
 
           <button
             type="button"
-            onClick={() => { setPanelMode('sheet'); setView('attendance'); }}
+            onClick={() => setView('attendance')}
             className="min-h-36 p-4 rounded-2xl bg-white border-2 border-[#E2DFD7] hover:border-indigo-500 text-left flex flex-col justify-between cursor-pointer active:scale-[0.99]"
           >
             <div className="w-12 h-12 rounded-2xl bg-indigo-100 text-indigo-800 flex items-center justify-center">
@@ -770,222 +951,210 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
         </div>
       ) : null}
 
+      {/* === 0. OWNER SETUP (Machines Own/Rented, Pumps, Staff) === */}
+      {isOwner && view === 'setup' ? (
+        <OwnerOpsSetup
+          lang={lang}
+          siteId={siteId}
+          siteName={activeSiteName}
+          machines={boot.machines}
+          suppliers={boot.suppliers}
+          workers={boot.workers}
+          online={online}
+          onChanged={() => loadBoot(siteId)}
+          onFlash={flash}
+        />
+      ) : null}
+
       {/* === 1. MACHINES & FUEL === */}
       {view === 'machines' ? (
         <div className="space-y-3">
           {panelMode === 'add' ? (
-            <>
-          {boot.machines.filter((m) => m.isActive).length > 0 ? (
-            <form onSubmit={handleSaveMachineLog} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
-              <h3 className="font-display font-bold text-base text-slate-900">
-                {hi ? 'आज का मशीन काम' : 'Daily Machine Log'}
-              </h3>
+            boot.machines.filter((m) => m.isActive).length > 0 ? (
+              <form onSubmit={handleSaveMachineLog} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
+                <h3 className="font-display font-bold text-base text-slate-900">
+                  {hi ? 'आज का मशीन काम' : 'Daily Machine Log'}
+                </h3>
 
-              <div className="flex flex-wrap gap-2">
-                {boot.machines
-                  .filter((m) => m.isActive)
-                  .map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setSelectedMachineId(m.id)}
-                      className={`min-h-12 px-3.5 rounded-xl text-sm font-bold border-2 cursor-pointer ${
-                        selectedMachineId === m.id
-                          ? 'bg-amber-500 border-amber-600 text-slate-950'
-                          : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-800'
-                      }`}
-                    >
-                      {m.name}
-                    </button>
-                  ))}
-              </div>
+                <div className="flex flex-wrap gap-2">
+                  {boot.machines
+                    .filter((m) => m.isActive)
+                    .map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setSelectedMachineId(m.id)}
+                        className={`min-h-12 px-3.5 rounded-xl text-sm font-bold border-2 cursor-pointer inline-flex items-center gap-1.5 ${
+                          selectedMachineId === m.id
+                            ? 'bg-amber-500 border-amber-600 text-slate-950'
+                            : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-800'
+                        }`}
+                      >
+                        <span>{m.name}</span>
+                        {m.ownership === 'rented' ? (
+                          <span className="text-[10px] px-1 rounded bg-white/70 text-amber-900">
+                            {hi ? 'किराए' : 'R'}
+                          </span>
+                        ) : null}
+                      </button>
+                    ))}
+                </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsStopped(false)}
-                  className={`min-h-12 rounded-xl border-2 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer ${
-                    !isStopped
-                      ? 'bg-emerald-700 border-emerald-800 text-white'
-                      : 'bg-white border-[#E2DFD7] text-slate-700'
-                  }`}
-                >
-                  <PlayCircle className="w-5 h-5" />
-                  {hi ? 'चालू रहा' : 'Running'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsStopped(true)}
-                  className={`min-h-12 rounded-xl border-2 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer ${
-                    isStopped
-                      ? 'bg-red-700 border-red-800 text-white'
-                      : 'bg-white border-[#E2DFD7] text-slate-700'
-                  }`}
-                >
-                  <PauseCircle className="w-5 h-5" />
-                  {hi ? 'बंद / खराब' : 'Stopped'}
-                </button>
-              </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsStopped(false)}
+                    className={`min-h-12 rounded-xl border-2 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                      !isStopped
+                        ? 'bg-emerald-700 border-emerald-800 text-white'
+                        : 'bg-white border-[#E2DFD7] text-slate-700'
+                    }`}
+                  >
+                    <PlayCircle className="w-5 h-5" />
+                    {hi ? 'चालू रहा' : 'Running'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsStopped(true)}
+                    className={`min-h-12 rounded-xl border-2 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                      isStopped
+                        ? 'bg-red-700 border-red-800 text-white'
+                        : 'bg-white border-[#E2DFD7] text-slate-700'
+                    }`}
+                  >
+                    <PauseCircle className="w-5 h-5" />
+                    {hi ? 'बंद / खराब' : 'Stopped'}
+                  </button>
+                </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'तारीख' : 'Date'}</label>
-                <input
-                  type="date"
-                  value={logDate}
-                  onChange={(e) => setLogDate(e.target.value)}
-                  className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm font-semibold"
-                />
-              </div>
-
-              {isStopped ? (
                 <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'बंद रहने का कारण' : 'Reason stopped'}</label>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'तारीख' : 'Date'}</label>
+                  <input
+                    type="date"
+                    value={logDate}
+                    onChange={(e) => setLogDate(e.target.value)}
+                    className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm font-semibold"
+                  />
+                </div>
+
+                {isStopped ? (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'बंद रहने का कारण' : 'Reason stopped'}</label>
+                    <input
+                      type="text"
+                      value={stopReason}
+                      onChange={(e) => setStopReason(e.target.value)}
+                      placeholder={hi ? 'बारिश / खराबी / ऑपरेटर नहीं' : 'Breakdown / Rain / No operator'}
+                      className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+                    />
+                  </div>
+                ) : selectedMachine?.hasMeter ? (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1">
+                          {hi ? `शुरू रीडिंग (${selectedMachine.meterUnit})` : `Opening (${selectedMachine.meterUnit})`}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          inputMode="decimal"
+                          value={openingInput}
+                          onChange={(e) => setOpeningInput(e.target.value)}
+                          className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-base font-bold font-mono-num"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 mb-1">
+                          {hi ? `बंद रीडिंग (${selectedMachine.meterUnit})` : `Closing (${selectedMachine.meterUnit})`}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          inputMode="decimal"
+                          value={closingInput}
+                          onChange={(e) => setClosingInput(e.target.value)}
+                          className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-base font-bold font-mono-num"
+                          required
+                        />
+                      </div>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 min-h-9">
+                      <input
+                        type="checkbox"
+                        checked={meterOverride}
+                        onChange={(e) => setMeterOverride(e.target.checked)}
+                        className="w-4 h-4"
+                      />
+                      {hi ? 'मीटर बदला / रीसेट हुआ' : 'Meter replaced / reset'}
+                    </label>
+                  </div>
+                ) : null}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'डीज़ल डाला (लीटर)' : 'Diesel filled (L)'}</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={dieselInput}
+                      onChange={(e) => setDieselInput(e.target.value)}
+                      placeholder="0"
+                      className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-base font-bold font-mono-num"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'कहाँ से भरा?' : 'Fuel source'}</label>
+                    <select
+                      value={machineFuelSupplierId}
+                      onChange={(e) => setMachineFuelSupplierId(e.target.value)}
+                      className="w-full min-h-12 px-2 rounded-xl border-2 border-[#E2DFD7] text-xs font-bold bg-[#F7F5F0]"
+                    >
+                      <option value="">{hi ? 'स्टॉक / बैरल से' : 'From stock (barrel)'}</option>
+                      {boot.suppliers.filter((s) => s.isActive).map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {hi ? `सीधे पंप: ${s.name}` : `Direct: ${s.name}`}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'क्या काम हुआ?' : 'Work done'}</label>
                   <input
                     type="text"
-                    value={stopReason}
-                    onChange={(e) => setStopReason(e.target.value)}
-                    placeholder={hi ? 'बारिश / खराबी / ऑपरेटर नहीं' : 'Breakdown / Rain / No operator'}
+                    value={workNote}
+                    onChange={(e) => setWorkNote(e.target.value)}
+                    placeholder={hi ? 'जैसे: 6 लोड, 10 ट्रिप मुरुम' : 'e.g. 6 loads, 10 trip murum'}
                     className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
                   />
                 </div>
-              ) : selectedMachine?.hasMeter ? (
-                <div className="space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1">
-                        {hi ? `शुरू रीडिंग (${selectedMachine.meterUnit})` : `Opening (${selectedMachine.meterUnit})`}
-                      </label>
-                      <input
-                        type="number"
-                        step="0.1"
-                        inputMode="decimal"
-                        value={openingInput}
-                        onChange={(e) => setOpeningInput(e.target.value)}
-                        className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-base font-bold font-mono-num"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 mb-1">
-                        {hi ? `बंद रीडिंग (${selectedMachine.meterUnit})` : `Closing (${selectedMachine.meterUnit})`}
-                      </label>
-                      <input
-                        type="number"
-                        step="0.1"
-                        inputMode="decimal"
-                        value={closingInput}
-                        onChange={(e) => setClosingInput(e.target.value)}
-                        className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-base font-bold font-mono-num"
-                        required
-                      />
-                    </div>
-                  </div>
-                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 min-h-9">
-                    <input
-                      type="checkbox"
-                      checked={meterOverride}
-                      onChange={(e) => setMeterOverride(e.target.checked)}
-                      className="w-4 h-4"
-                    />
-                    {hi ? 'मीटर बदला / रीसेट हुआ' : 'Meter replaced / reset'}
-                  </label>
-                </div>
-              ) : null}
 
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'डीज़ल डाला (लीटर)' : 'Diesel filled (L)'}</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    inputMode="decimal"
-                    value={dieselInput}
-                    onChange={(e) => setDieselInput(e.target.value)}
-                    placeholder="0"
-                    className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-base font-bold font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'पंप (वैकल्पिक)' : 'Supplier (opt.)'}</label>
-                  <select
-                    value={fuelSupplierId}
-                    onChange={(e) => setFuelSupplierId(e.target.value)}
-                    className="w-full min-h-12 px-2 rounded-xl border-2 border-[#E2DFD7] text-xs font-bold bg-[#F7F5F0]"
+                <button
+                  type="submit"
+                  disabled={saving || !online}
+                  className="w-full min-h-13 rounded-2xl bg-[#1E293B] hover:bg-slate-800 disabled:opacity-60 text-white text-base font-bold cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Check className="w-5 h-5" />
+                  {saving ? (hi ? 'सेव हो रहा है…' : 'Saving…') : (hi ? 'सेव करें' : 'Save Log')}
+                </button>
+              </form>
+            ) : (
+              <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 text-sm text-slate-600 space-y-2">
+                <div>{hi ? 'इस साइट पर अभी कोई मशीन नहीं जुड़ी है।' : 'No machines added for this site yet.'}</div>
+                {isOwner ? (
+                  <button
+                    type="button"
+                    onClick={() => setView('setup')}
+                    className="min-h-11 px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold cursor-pointer"
                   >
-                    <option value="">{hi ? 'स्टॉक से' : 'From stock'}</option>
-                    {boot.suppliers.filter((s) => s.isActive).map((s) => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
-                    ))}
-                  </select>
-                </div>
+                    {hi ? 'सेटअप में मशीन जोड़ें' : 'Go to Setup to add a machine'}
+                  </button>
+                ) : null}
               </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'क्या काम हुआ?' : 'Work done'}</label>
-                <input
-                  type="text"
-                  value={workNote}
-                  onChange={(e) => setWorkNote(e.target.value)}
-                  placeholder={hi ? 'जैसे: 6 लोड, 10 ट्रिप मुरुम' : 'e.g. 6 loads, 10 trip murum'}
-                  className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={saving}
-                className="w-full min-h-13 rounded-2xl bg-[#1E293B] hover:bg-slate-800 disabled:opacity-60 text-white text-base font-bold cursor-pointer flex items-center justify-center gap-2"
-              >
-                <Check className="w-5 h-5" />
-                {saving ? (hi ? 'सेव हो रहा है…' : 'Saving…') : (hi ? 'सेव करें' : 'Save Log')}
-              </button>
-            </form>
-          ) : (
-            <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 text-sm text-slate-600">
-              {hi ? 'इस साइट पर अभी कोई मशीन नहीं जुड़ी है।' : 'No machines added for this site yet.'}
-            </div>
-          )}
-
-          {isOwner ? (
-            <form onSubmit={handleAddMachine} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
-              <div className="text-xs font-bold text-slate-700">{hi ? '+ नई मशीन जोड़ें (विक्रम सर)' : '+ Add Machine (Vikram sir)'}</div>
-              <input
-                type="text"
-                value={newMachineName}
-                onChange={(e) => setNewMachineName(e.target.value)}
-                placeholder={hi ? 'नाम (जैसे: Anil Ajax 4500)' : 'Name (e.g. Anil Ajax 4500)'}
-                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                required
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <select
-                  value={newMachineType}
-                  onChange={(e) => setNewMachineType(e.target.value as MachineType)}
-                  className="min-h-11 px-2 rounded-xl border-2 border-[#E2DFD7] text-sm bg-[#F7F5F0]"
-                >
-                  {MACHINE_TYPE_OPTIONS.map((o) => (
-                    <option key={o.value} value={o.value}>{hi ? o.hi : o.en}</option>
-                  ))}
-                </select>
-                <select
-                  value={newMachineUnit}
-                  onChange={(e) => setNewMachineUnit(e.target.value as MeterUnit)}
-                  className="min-h-11 px-2 rounded-xl border-2 border-[#E2DFD7] text-sm bg-[#F7F5F0]"
-                >
-                  <option value="hrs">{hi ? 'घंटे (hrs)' : 'Hours (hrs)'}</option>
-                  <option value="km">{hi ? 'किमी (km)' : 'KM'}</option>
-                  <option value="none">{hi ? 'मीटर नहीं' : 'No meter'}</option>
-                </select>
-              </div>
-              <button
-                type="submit"
-                disabled={saving}
-                className="min-h-11 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
-              >
-                {hi ? '+ मशीन जोड़ें' : '+ Add Machine'}
-              </button>
-            </form>
-          ) : null}
-            </>
+            )
           ) : (
             <div className="space-y-2.5">
               <div className="flex gap-1.5 overflow-x-auto pb-1">
@@ -998,7 +1167,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
                       : 'bg-white border-[#E2DFD7] text-slate-700'
                   }`}
                 >
-                  {hi ? 'सभी मशीन' : 'All'} ({machineLogs.length})
+                  {hi ? 'सभी मशीन' : 'All'}
                 </button>
                 {boot.machines.filter((m) => m.isActive).map((m) => (
                   <button
@@ -1015,85 +1184,93 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
                   </button>
                 ))}
               </div>
-              {(() => {
-                const rows = machineLogs.filter((l) => machineFilter === 'all' || l.machineId === machineFilter);
-                const activeRows = rows.filter((l) => !l.cancelledAt);
-                const totalDieselMl = activeRows.reduce((s, r) => s + r.dieselMl, 0);
-                return (
-                  <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
-                    <div className="px-3 py-2 bg-[#F7F5F0] border-b border-[#E2DFD7] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
-                      <span>{rows.length} {hi ? 'एंट्री' : 'rows'}</span>
-                      <span className="font-mono-num text-amber-800">⛽ {hi ? 'कुल डीज़ल:' : 'Total Diesel:'} {fmtLitres(totalDieselMl)}</span>
-                    </div>
-                    <div className="overflow-x-auto max-h-[62vh]">
-                      <table className="w-full border-collapse text-xs">
-                        <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
-                          <tr>
-                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'तारीख' : 'Date'}</th>
-                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'मशीन' : 'Machine'}</th>
-                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'शुरू' : 'Open'}</th>
-                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'बंद' : 'Close'}</th>
-                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'चला' : 'Work'}</th>
-                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'डीज़ल (L)' : 'Diesel (L)'}</th>
-                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'काम / कारण' : 'Work / Status'}</th>
-                            {isOwner ? <th className="px-2 py-2.5 text-center font-bold whitespace-nowrap">{hi ? 'क्रिया' : 'Act'}</th> : null}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rows.map((l, idx) => (
-                            <tr
-                              key={l.id}
-                              className={`border-b border-[#E2DFD7] ${
-                                l.cancelledAt ? 'bg-red-50/70 opacity-60 line-through' : idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'
-                              }`}
-                            >
-                              <td className="px-2.5 py-2 whitespace-nowrap font-mono-num text-slate-700 border-r border-[#E2DFD7]">{l.logDate}</td>
-                              <td className="px-2.5 py-2 whitespace-nowrap font-bold text-slate-900 border-r border-[#E2DFD7]">{l.machineName}</td>
-                              <td className="px-2.5 py-2 text-right font-mono-num text-slate-700 border-r border-[#E2DFD7] whitespace-nowrap">{l.isStopped || !l.hasMeter ? '—' : fmtTenths(l.openingTenths)}</td>
-                              <td className="px-2.5 py-2 text-right font-mono-num text-slate-700 border-r border-[#E2DFD7] whitespace-nowrap">{l.isStopped || !l.hasMeter ? '—' : fmtTenths(l.closingTenths)}</td>
-                              <td className="px-2.5 py-2 text-right font-mono-num font-bold text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap">
-                                {l.isStopped ? <span className="text-red-700">0</span> : l.hasMeter ? `${fmtTenths(l.workingTenths)} ${l.meterUnit}` : '—'}
-                              </td>
-                              <td className="px-2.5 py-2 text-right font-mono-num font-bold text-amber-800 border-r border-[#E2DFD7] whitespace-nowrap">
-                                {l.dieselMl > 0 ? (l.dieselMl / 1000).toFixed(2).replace(/\.?0+$/, '') : '—'}
-                              </td>
-                              <td className="px-2.5 py-2 text-slate-700 border-r border-[#E2DFD7] min-w-[180px] max-w-[260px]">
-                                {l.cancelledAt ? (
-                                  <span className="text-red-700 font-bold">{hi ? 'रद्द:' : 'Cancelled:'} {l.cancelReason}</span>
-                                ) : l.isStopped ? (
-                                  <span className="text-red-700 font-semibold">{hi ? 'बंद:' : 'Stopped:'} {l.stopReason || '—'}</span>
-                                ) : (
-                                  l.workNote || '—'
-                                )}
-                              </td>
-                              {isOwner ? (
-                                <td className="px-2 py-1.5 text-center whitespace-nowrap">
-                                  {!l.cancelledAt ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => setCancelTarget({ kind: 'machine-log', id: l.id })}
-                                      className="px-2 py-1 rounded-md bg-red-50 text-red-700 text-[11px] font-bold cursor-pointer"
-                                    >
-                                      {hi ? 'रद्द' : 'Cancel'}
-                                    </button>
-                                  ) : '—'}
-                                </td>
-                              ) : null}
-                            </tr>
-                          ))}
-                          {rows.length === 0 ? (
-                            <tr>
-                              <td colSpan={isOwner ? 8 : 7} className="px-4 py-6 text-center text-slate-500">
-                                {hi ? 'कोई एंट्री नहीं है।' : 'No logs yet.'}
-                              </td>
-                            </tr>
-                          ) : null}
-                        </tbody>
-                      </table>
-                    </div>
+
+              <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
+                <div className="px-3 py-2 bg-[#F7F5F0] border-b border-[#E2DFD7] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
+                  <span>
+                    {subLoading ? (hi ? 'लोड हो रहा है…' : 'Loading…') : `${machineMeta.totalCount} ${hi ? 'एंट्री' : 'rows'}`}
+                  </span>
+                  <span className="font-mono-num flex gap-3 flex-wrap">
+                    {machineFilter !== 'all' && machineMeta.totalWorkingTenths > 0 ? (
+                      <span className="text-slate-900">{hi ? 'कुल:' : 'Total:'} {fmtTenths(machineMeta.totalWorkingTenths)}</span>
+                    ) : null}
+                    <span className="text-amber-800">⛽ {hi ? 'कुल डीज़ल:' : 'Total Diesel:'} {fmtLitres(machineMeta.totalDieselMl)}</span>
+                  </span>
+                </div>
+                {machineMeta.isTruncated ? (
+                  <div className="px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] font-bold text-amber-900">
+                    {hi
+                      ? `ताज़ा 500 दिख रहे हैं (कुल ${machineMeta.totalCount}) — ऊपर से महीना चुनें।`
+                      : `Showing latest 500 of ${machineMeta.totalCount} rows — pick a month above.`}
                   </div>
-                );
-              })()}
+                ) : null}
+                <div className="overflow-x-auto max-h-[62vh]">
+                  <table className="w-full border-collapse text-xs">
+                    <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
+                      <tr>
+                        <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'तारीख' : 'Date'}</th>
+                        <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'मशीन' : 'Machine'}</th>
+                        <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'शुरू' : 'Open'}</th>
+                        <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'बंद' : 'Close'}</th>
+                        <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'चला' : 'Work'}</th>
+                        <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'डीज़ल (L)' : 'Diesel (L)'}</th>
+                        <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'काम / कारण' : 'Work / Status'}</th>
+                        {isOwner ? <th className="px-2 py-2.5 text-center font-bold whitespace-nowrap">{hi ? 'क्रिया' : 'Act'}</th> : null}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {machineLogs.map((l, idx) => (
+                        <tr
+                          key={l.id}
+                          className={`border-b border-[#E2DFD7] ${
+                            l.cancelledAt ? 'bg-red-50/70 opacity-60 line-through' : idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'
+                          }`}
+                        >
+                          <td className="px-2.5 py-2 whitespace-nowrap font-mono-num text-slate-700 border-r border-[#E2DFD7]">{l.logDate}</td>
+                          <td className="px-2.5 py-2 whitespace-nowrap font-bold text-slate-900 border-r border-[#E2DFD7]">{l.machineName}</td>
+                          <td className="px-2.5 py-2 text-right font-mono-num text-slate-700 border-r border-[#E2DFD7] whitespace-nowrap">{l.isStopped || !l.hasMeter ? '—' : fmtTenths(l.openingTenths)}</td>
+                          <td className="px-2.5 py-2 text-right font-mono-num text-slate-700 border-r border-[#E2DFD7] whitespace-nowrap">{l.isStopped || !l.hasMeter ? '—' : fmtTenths(l.closingTenths)}</td>
+                          <td className="px-2.5 py-2 text-right font-mono-num font-bold text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap">
+                            {l.isStopped ? <span className="text-red-700">0</span> : l.hasMeter ? `${fmtTenths(l.workingTenths)} ${l.meterUnit}` : '—'}
+                          </td>
+                          <td className="px-2.5 py-2 text-right font-mono-num font-bold text-amber-800 border-r border-[#E2DFD7] whitespace-nowrap">
+                            {l.dieselMl > 0 ? (l.dieselMl / 1000).toFixed(2).replace(/\.?0+$/, '') : '—'}
+                          </td>
+                          <td className="px-2.5 py-2 text-slate-700 border-r border-[#E2DFD7] min-w-[180px] max-w-[260px]">
+                            {l.cancelledAt ? (
+                              <span className="text-red-700 font-bold">{hi ? 'रद्द:' : 'Cancelled:'} {l.cancelReason}</span>
+                            ) : l.isStopped ? (
+                              <span className="text-red-700 font-semibold">{hi ? 'बंद:' : 'Stopped:'} {l.stopReason || '—'}</span>
+                            ) : (
+                              l.workNote || '—'
+                            )}
+                          </td>
+                          {isOwner ? (
+                            <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                              {!l.cancelledAt ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setCancelTarget({ kind: 'machine-log', id: l.id })}
+                                  className="px-2 py-1 rounded-md bg-red-50 text-red-700 text-[11px] font-bold cursor-pointer"
+                                >
+                                  {hi ? 'रद्द' : 'Cancel'}
+                                </button>
+                              ) : '—'}
+                            </td>
+                          ) : null}
+                        </tr>
+                      ))}
+                      {!subLoading && machineLogs.length === 0 ? (
+                        <tr>
+                          <td colSpan={isOwner ? 8 : 7} className="px-4 py-6 text-center text-slate-500">
+                            {hi ? 'कोई एंट्री नहीं है।' : 'No logs yet.'}
+                          </td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           )}
         </div>
@@ -1117,154 +1294,154 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
           </div>
 
           {panelMode === 'add' ? (
-          <form onSubmit={handleSaveMaterial} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setMatDirection('in')}
-                className={`min-h-13 rounded-xl border-2 text-base font-bold flex items-center justify-center gap-2 cursor-pointer ${
-                  matDirection === 'in'
-                    ? 'bg-emerald-700 border-emerald-800 text-white'
-                    : 'bg-white border-[#E2DFD7] text-slate-700'
-                }`}
-              >
-                <ArrowDownLeft className="w-5 h-5" />
-                {hi ? 'आया (In)' : 'Received'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setMatDirection('out')}
-                className={`min-h-13 rounded-xl border-2 text-base font-bold flex items-center justify-center gap-2 cursor-pointer ${
-                  matDirection === 'out'
-                    ? 'bg-red-700 border-red-800 text-white'
-                    : 'bg-white border-[#E2DFD7] text-slate-700'
-                }`}
-              >
-                <ArrowUpRight className="w-5 h-5" />
-                {hi ? 'लगा (Used)' : 'Used'}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {(['cement', 'metal_10mm', 'metal_20mm', 'metal_40mm'] as MaterialType[]).map((mt) => (
-                <button
-                  key={mt}
-                  type="button"
-                  onClick={() => setMatType(mt)}
-                  className={`min-h-12 px-3 rounded-xl border-2 text-sm font-bold cursor-pointer ${
-                    matType === mt
-                      ? 'bg-amber-500 border-amber-600 text-slate-950'
-                      : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-800'
-                  }`}
-                >
-                  {hi ? MATERIAL_LABELS[mt].hi : MATERIAL_LABELS[mt].en}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">
-                  {hi ? `कितना (${MATERIAL_LABELS[matType].unitHi})` : `Quantity (${MATERIAL_LABELS[matType].unitEn})`}
-                </label>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min="1"
-                  value={matQty}
-                  onChange={(e) => setMatQty(e.target.value)}
-                  className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-lg font-bold font-mono-num"
-                  required
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'तारीख' : 'Date'}</label>
-                <input
-                  type="date"
-                  value={matDate}
-                  onChange={(e) => setMatDate(e.target.value)}
-                  className="w-full min-h-12 px-2 rounded-xl border-2 border-[#E2DFD7] text-sm font-semibold"
-                />
-              </div>
-            </div>
-
-            {matDirection === 'out' && matType === 'cement' ? (
+            <form onSubmit={handleSaveMaterial} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => setMatUsageKind('concrete')}
-                  className={`min-h-11 rounded-xl border-2 text-xs font-bold cursor-pointer ${
-                    matUsageKind === 'concrete' ? 'bg-slate-800 border-slate-900 text-white' : 'border-[#E2DFD7] text-slate-700'
+                  onClick={() => setMatDirection('in')}
+                  className={`min-h-13 rounded-xl border-2 text-base font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                    matDirection === 'in'
+                      ? 'bg-emerald-700 border-emerald-800 text-white'
+                      : 'bg-white border-[#E2DFD7] text-slate-700'
                   }`}
                 >
-                  {hi ? 'ढलाई / काम' : 'Concrete / Work'}
+                  <ArrowDownLeft className="w-5 h-5" />
+                  {hi ? 'आया (In)' : 'Received'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMatUsageKind('repair')}
-                  className={`min-h-11 rounded-xl border-2 text-xs font-bold cursor-pointer ${
-                    matUsageKind === 'repair' ? 'bg-slate-800 border-slate-900 text-white' : 'border-[#E2DFD7] text-slate-700'
+                  onClick={() => setMatDirection('out')}
+                  className={`min-h-13 rounded-xl border-2 text-base font-bold flex items-center justify-center gap-2 cursor-pointer ${
+                    matDirection === 'out'
+                      ? 'bg-red-700 border-red-800 text-white'
+                      : 'bg-white border-[#E2DFD7] text-slate-700'
                   }`}
                 >
-                  {hi ? 'रिपेयरिंग' : 'Repair'}
+                  <ArrowUpRight className="w-5 h-5" />
+                  {hi ? 'लगा (Used)' : 'Used'}
                 </button>
               </div>
-            ) : null}
 
-            {matDirection === 'in' ? (
               <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={matChallan}
-                  onChange={(e) => setMatChallan(e.target.value)}
-                  placeholder={hi ? 'पर्ची / चालान नं.' : 'Challan / Slip No.'}
-                  className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                />
-                <input
-                  type="text"
-                  value={matParty}
-                  onChange={(e) => setMatParty(e.target.value)}
-                  placeholder={hi ? 'पार्टी का नाम' : 'Supplier / Party'}
-                  className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                />
-                <input
-                  type="text"
-                  value={matVehicle}
-                  onChange={(e) => setMatVehicle(e.target.value)}
-                  placeholder={hi ? 'गाड़ी नंबर' : 'Truck / Vehicle No.'}
-                  className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm col-span-2"
-                />
+                {(['cement', 'metal_10mm', 'metal_20mm', 'metal_40mm'] as MaterialType[]).map((mt) => (
+                  <button
+                    key={mt}
+                    type="button"
+                    onClick={() => setMatType(mt)}
+                    className={`min-h-12 px-3 rounded-xl border-2 text-sm font-bold cursor-pointer ${
+                      matType === mt
+                        ? 'bg-amber-500 border-amber-600 text-slate-950'
+                        : 'bg-[#F7F5F0] border-[#E2DFD7] text-slate-800'
+                    }`}
+                  >
+                    {hi ? MATERIAL_LABELS[mt].hi : MATERIAL_LABELS[mt].en}
+                  </button>
+                ))}
               </div>
-            ) : null}
 
-            <input
-              type="text"
-              value={matRemark}
-              onChange={(e) => setMatRemark(e.target.value)}
-              placeholder={hi ? 'नोट (वैकल्पिक)' : 'Note (optional)'}
-              className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-            />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    {hi ? `कितना (${MATERIAL_LABELS[matType].unitHi})` : `Quantity (${MATERIAL_LABELS[matType].unitEn})`}
+                  </label>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="1"
+                    value={matQty}
+                    onChange={(e) => setMatQty(e.target.value)}
+                    className="w-full min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-lg font-bold font-mono-num"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">{hi ? 'तारीख' : 'Date'}</label>
+                  <input
+                    type="date"
+                    value={matDate}
+                    onChange={(e) => setMatDate(e.target.value)}
+                    className="w-full min-h-12 px-2 rounded-xl border-2 border-[#E2DFD7] text-sm font-semibold"
+                  />
+                </div>
+              </div>
 
-            <label className="min-h-12 px-4 rounded-xl border-2 border-dashed border-slate-400 bg-[#F7F5F0] text-sm font-bold text-slate-800 flex items-center justify-center gap-2 cursor-pointer">
-              <Camera className="w-5 h-5 text-amber-700" />
-              <span>{matPhoto ? matPhoto.name : (hi ? 'पर्ची फोटो जोड़ें (वैकल्पिक)' : 'Add Slip Photo (optional)')}</span>
+              {matDirection === 'out' && matType === 'cement' ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMatUsageKind('concrete')}
+                    className={`min-h-11 rounded-xl border-2 text-xs font-bold cursor-pointer ${
+                      matUsageKind === 'concrete' ? 'bg-slate-800 border-slate-900 text-white' : 'border-[#E2DFD7] text-slate-700'
+                    }`}
+                  >
+                    {hi ? 'ढलाई / काम' : 'Concrete / Work'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMatUsageKind('repair')}
+                    className={`min-h-11 rounded-xl border-2 text-xs font-bold cursor-pointer ${
+                      matUsageKind === 'repair' ? 'bg-slate-800 border-slate-900 text-white' : 'border-[#E2DFD7] text-slate-700'
+                    }`}
+                  >
+                    {hi ? 'रिपेयरिंग' : 'Repair'}
+                  </button>
+                </div>
+              ) : null}
+
+              {matDirection === 'in' ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    value={matChallan}
+                    onChange={(e) => setMatChallan(e.target.value)}
+                    placeholder={hi ? 'पर्ची / चालान नं.' : 'Challan / Slip No.'}
+                    className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+                  />
+                  <input
+                    type="text"
+                    value={matParty}
+                    onChange={(e) => setMatParty(e.target.value)}
+                    placeholder={hi ? 'पार्टी का नाम' : 'Supplier / Party'}
+                    className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
+                  />
+                  <input
+                    type="text"
+                    value={matVehicle}
+                    onChange={(e) => setMatVehicle(e.target.value)}
+                    placeholder={hi ? 'गाड़ी नंबर' : 'Truck / Vehicle No.'}
+                    className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm col-span-2"
+                  />
+                </div>
+              ) : null}
+
               <input
-                type="file"
-                accept="image/*"
-                capture="environment"
-                className="hidden"
-                onChange={(e) => setMatPhoto(e.target.files?.[0] ?? null)}
+                type="text"
+                value={matRemark}
+                onChange={(e) => setMatRemark(e.target.value)}
+                placeholder={hi ? 'नोट (वैकल्पिक)' : 'Note (optional)'}
+                className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
               />
-            </label>
 
-            <button
-              type="submit"
-              disabled={saving}
-              className="w-full min-h-13 rounded-2xl bg-[#1E293B] hover:bg-slate-800 disabled:opacity-60 text-white text-base font-bold cursor-pointer"
-            >
-              {saving ? (hi ? 'सेव हो रहा है…' : 'Saving…') : (hi ? 'स्टॉक सेव करें' : 'Save Stock Entry')}
-            </button>
-          </form>
+              <label className="min-h-12 px-4 rounded-xl border-2 border-dashed border-slate-400 bg-[#F7F5F0] text-sm font-bold text-slate-800 flex items-center justify-center gap-2 cursor-pointer">
+                <Camera className="w-5 h-5 text-amber-700" />
+                <span>{matPhoto ? matPhoto.name : (hi ? 'पर्ची फोटो जोड़ें (वैकल्पिक)' : 'Add Slip Photo (optional)')}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => setMatPhoto(e.target.files?.[0] ?? null)}
+                />
+              </label>
+
+              <button
+                type="submit"
+                disabled={saving || !online}
+                className="w-full min-h-13 rounded-2xl bg-[#1E293B] hover:bg-slate-800 disabled:opacity-60 text-white text-base font-bold cursor-pointer"
+              >
+                {saving ? (hi ? 'सेव हो रहा है…' : 'Saving…') : (hi ? 'स्टॉक सेव करें' : 'Save Stock Entry')}
+              </button>
+            </form>
           ) : (
             <div className="space-y-2.5">
               <div className="flex gap-1.5 overflow-x-auto pb-1">
@@ -1283,107 +1460,147 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
                   </button>
                 ))}
               </div>
-              {(() => {
-                const rows = matEntries.filter((e) => matFilter === 'all' || e.materialType === matFilter);
-                const active = rows.filter((e) => !e.cancelledAt);
-                const totIn = active.filter((e) => e.direction === 'in').reduce((s, e) => s + e.qtyNum, 0);
-                const totOut = active.filter((e) => e.direction === 'out').reduce((s, e) => s + e.qtyNum, 0);
-                return (
-                  <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
-                    <div className="px-3 py-2 bg-[#F7F5F0] border-b border-[#E2DFD7] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
-                      <span>{rows.length} {hi ? 'एंट्री' : 'rows'}</span>
-                      {matFilter !== 'all' ? (
-                        <span className="font-mono-num flex gap-3">
-                          <span className="text-emerald-700">{hi ? 'आया:' : 'In:'} +{totIn} {hi ? MATERIAL_LABELS[matFilter].unitHi : MATERIAL_LABELS[matFilter].unitEn}</span>
-                          <span className="text-red-700">{hi ? 'लगा:' : 'Out:'} -{totOut} {hi ? MATERIAL_LABELS[matFilter].unitHi : MATERIAL_LABELS[matFilter].unitEn}</span>
-                        </span>
-                      ) : (
-                        <span className="text-[11px] font-semibold text-slate-500">{hi ? 'कुल देखने के लिए एक सामान चुनें' : 'Pick a material for In/Out total'}</span>
-                      )}
-                    </div>
-                    <div className="overflow-x-auto max-h-[60vh]">
-                      <table className="w-full border-collapse text-xs">
-                        <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
-                          <tr>
-                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'तारीख' : 'Date'}</th>
-                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'सामान' : 'Material'}</th>
-                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'आया' : 'In'}</th>
-                            <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'लगा' : 'Out'}</th>
-                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'पर्ची नं.' : 'Challan'}</th>
-                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'पार्टी / गाड़ी' : 'Party / Vehicle'}</th>
-                            <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'नोट / काम' : 'Remark'}</th>
-                            <th className="px-2 py-2.5 text-center font-bold whitespace-nowrap">{hi ? 'क्रिया' : 'Act'}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rows.map((e, idx) => (
-                            <tr
-                              key={e.id}
-                              className={`border-b border-[#E2DFD7] ${
-                                e.cancelledAt ? 'bg-red-50/70 opacity-60 line-through' : idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'
-                              }`}
-                            >
-                              <td className="px-2.5 py-2 whitespace-nowrap font-mono-num text-slate-700 border-r border-[#E2DFD7]">{e.entryDate}</td>
-                              <td className="px-2.5 py-2 whitespace-nowrap font-bold text-slate-900 border-r border-[#E2DFD7]">
-                                {hi ? MATERIAL_LABELS[e.materialType].hi : MATERIAL_LABELS[e.materialType].en}
-                                {e.usageKind ? <span className="ml-1 text-[10px] font-semibold text-slate-500">({e.usageKind})</span> : null}
-                              </td>
-                              <td className="px-2.5 py-2 text-right font-mono-num font-bold text-emerald-700 border-r border-[#E2DFD7] whitespace-nowrap">{e.direction === 'in' ? e.qtyNum : '—'}</td>
-                              <td className="px-2.5 py-2 text-right font-mono-num font-bold text-red-700 border-r border-[#E2DFD7] whitespace-nowrap">{e.direction === 'out' ? e.qtyNum : '—'}</td>
-                              <td className="px-2.5 py-2 whitespace-nowrap font-mono-num text-slate-700 border-r border-[#E2DFD7]">{e.challanNo || '—'}</td>
-                              <td className="px-2.5 py-2 whitespace-nowrap text-slate-700 border-r border-[#E2DFD7]">
-                                {[e.partyName, e.vehicleNo].filter(Boolean).join(' · ') || '—'}
-                              </td>
-                              <td className="px-2.5 py-2 text-slate-600 border-r border-[#E2DFD7] min-w-[160px] max-w-[240px]">
-                                {e.cancelledAt ? `${hi ? 'रद्द:' : 'Cancelled:'} ${e.cancelReason}` : (e.remark || '—')}
-                              </td>
-                              <td className="px-2 py-1.5 text-center whitespace-nowrap">
-                                <div className="inline-flex gap-1">
-                                  {e.photoKey ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => onPreviewUrl(`/api/ops/materials/${e.id}/photo`)}
-                                      className="px-2 py-1 rounded-md bg-slate-100 text-slate-800 text-[11px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
-                                    >
-                                      <FileImage className="w-3 h-3" />
-                                    </button>
-                                  ) : null}
-                                  {isOwner && !e.cancelledAt ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => setCancelTarget({ kind: 'material', id: e.id })}
-                                      className="px-2 py-1 rounded-md bg-red-50 text-red-700 text-[11px] font-bold cursor-pointer"
-                                    >
-                                      {hi ? 'रद्द' : 'Cancel'}
-                                    </button>
-                                  ) : null}
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                          {rows.length === 0 ? (
-                            <tr>
-                              <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
-                                {hi ? 'कोई एंट्री नहीं है।' : 'No entries yet.'}
-                              </td>
-                            </tr>
-                          ) : null}
-                        </tbody>
-                      </table>
-                    </div>
+              <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
+                <div className="px-3 py-2 bg-[#F7F5F0] border-b border-[#E2DFD7] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
+                  <span>
+                    {subLoading ? (hi ? 'लोड हो रहा है…' : 'Loading…') : `${matMeta.totalCount} ${hi ? 'एंट्री' : 'rows'}`}
+                  </span>
+                  {matFilter !== 'all' ? (
+                    <span className="font-mono-num flex gap-3">
+                      <span className="text-emerald-700">{hi ? 'आया:' : 'In:'} +{matMeta.inQty} {hi ? MATERIAL_LABELS[matFilter].unitHi : MATERIAL_LABELS[matFilter].unitEn}</span>
+                      <span className="text-red-700">{hi ? 'लगा:' : 'Out:'} -{matMeta.outQty} {hi ? MATERIAL_LABELS[matFilter].unitHi : MATERIAL_LABELS[matFilter].unitEn}</span>
+                    </span>
+                  ) : (
+                    <span className="text-[11px] font-semibold text-slate-500">{hi ? 'कुल देखने के लिए एक सामान चुनें' : 'Pick a material for In/Out total'}</span>
+                  )}
+                </div>
+                {matMeta.isTruncated ? (
+                  <div className="px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] font-bold text-amber-900">
+                    {hi
+                      ? `ताज़ा 500 दिख रहे हैं (कुल ${matMeta.totalCount}) — ऊपर से महीना चुनें।`
+                      : `Showing latest 500 of ${matMeta.totalCount} rows — pick a month above.`}
                   </div>
-                );
-              })()}
+                ) : null}
+                <div className="overflow-x-auto max-h-[60vh]">
+                  <table className="w-full border-collapse text-xs">
+                    <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
+                      <tr>
+                        <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'तारीख' : 'Date'}</th>
+                        <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'सामान' : 'Material'}</th>
+                        <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'आया' : 'In'}</th>
+                        <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'लगा' : 'Out'}</th>
+                        <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'पर्ची नं.' : 'Challan'}</th>
+                        <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'पार्टी / गाड़ी' : 'Party / Vehicle'}</th>
+                        <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'नोट / काम' : 'Remark'}</th>
+                        <th className="px-2 py-2.5 text-center font-bold whitespace-nowrap">{hi ? 'क्रिया' : 'Act'}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {matEntries.map((e, idx) => (
+                        <tr
+                          key={e.id}
+                          className={`border-b border-[#E2DFD7] ${
+                            e.cancelledAt ? 'bg-red-50/70 opacity-60 line-through' : idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'
+                          }`}
+                        >
+                          <td className="px-2.5 py-2 whitespace-nowrap font-mono-num text-slate-700 border-r border-[#E2DFD7]">{e.entryDate}</td>
+                          <td className="px-2.5 py-2 whitespace-nowrap font-bold text-slate-900 border-r border-[#E2DFD7]">
+                            {hi ? MATERIAL_LABELS[e.materialType].hi : MATERIAL_LABELS[e.materialType].en}
+                            {e.usageKind ? <span className="ml-1 text-[10px] font-semibold text-slate-500">({e.usageKind})</span> : null}
+                          </td>
+                          <td className="px-2.5 py-2 text-right font-mono-num font-bold text-emerald-700 border-r border-[#E2DFD7] whitespace-nowrap">{e.direction === 'in' ? e.qtyNum : '—'}</td>
+                          <td className="px-2.5 py-2 text-right font-mono-num font-bold text-red-700 border-r border-[#E2DFD7] whitespace-nowrap">{e.direction === 'out' ? e.qtyNum : '—'}</td>
+                          <td className="px-2.5 py-2 whitespace-nowrap font-mono-num text-slate-700 border-r border-[#E2DFD7]">{e.challanNo || '—'}</td>
+                          <td className="px-2.5 py-2 whitespace-nowrap text-slate-700 border-r border-[#E2DFD7]">
+                            {[e.partyName, e.vehicleNo].filter(Boolean).join(' · ') || '—'}
+                          </td>
+                          <td className="px-2.5 py-2 text-slate-600 border-r border-[#E2DFD7] min-w-[160px] max-w-[240px]">
+                            {e.cancelledAt ? `${hi ? 'रद्द:' : 'Cancelled:'} ${e.cancelReason}` : (e.remark || '—')}
+                          </td>
+                          <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                            <div className="inline-flex gap-1 items-center">
+                              {e.photoKey ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onPreviewUrl(`/api/ops/materials/${e.id}/photo`)}
+                                  className="px-2 py-1 rounded-md bg-slate-100 text-slate-800 text-[11px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                                  aria-label={hi ? 'फोटो देखें' : 'View photo'}
+                                >
+                                  <FileImage className="w-3.5 h-3.5" />
+                                </button>
+                              ) : !e.cancelledAt && e.direction === 'in' ? (
+                                <label className={`px-2 py-1 rounded-md bg-amber-50 text-amber-900 border border-amber-300 text-[11px] font-bold inline-flex items-center gap-0.5 cursor-pointer ${uploadingPhotoId === e.id ? 'opacity-50' : ''}`}>
+                                  <Camera className="w-3 h-3" />
+                                  {uploadingPhotoId === e.id ? '…' : (hi ? 'फोटो' : '+Photo')}
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    capture="environment"
+                                    className="hidden"
+                                    disabled={uploadingPhotoId === e.id}
+                                    onChange={(ev) => {
+                                      const f = ev.target.files?.[0];
+                                      if (f) void handleAttachMaterialPhoto(e.id, f);
+                                      ev.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                              ) : null}
+                              {isOwner && !e.cancelledAt ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setCancelTarget({ kind: 'material', id: e.id })}
+                                  className="px-2 py-1 rounded-md bg-red-50 text-red-700 text-[11px] font-bold cursor-pointer"
+                                >
+                                  {hi ? 'रद्द' : 'Cancel'}
+                                </button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                      {!subLoading && matEntries.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="px-4 py-6 text-center text-slate-500">
+                            {hi ? 'कोई एंट्री नहीं है।' : 'No entries yet.'}
+                          </td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           )}
         </div>
       ) : null}
 
-      {/* === 3. ATTENDANCE === */}
+      {/* === 3. ATTENDANCE (Day + Month Grid) === */}
       {view === 'attendance' ? (
         <div className="space-y-3">
-          <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3 flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-slate-600">{hi ? 'हाज़िरी तारीख:' : 'Date:'}</span>
+          <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="grid grid-cols-2 gap-1 bg-[#F7F5F0] p-1 rounded-xl border border-[#E2DFD7]">
+              <button
+                type="button"
+                onClick={() => setAttMode('grid')}
+                className={`min-h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer ${
+                  attMode === 'grid' ? 'bg-[#1E293B] text-white' : 'text-slate-700'
+                }`}
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                {hi ? 'मासिक शीट' : 'Month Grid'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAttMode('day')}
+                className={`min-h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer ${
+                  attMode === 'day' ? 'bg-amber-500 text-slate-950' : 'text-slate-700'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                {hi ? 'तारीख' : 'Day'}
+              </button>
+            </div>
             <input
               type="date"
               value={attDate}
@@ -1392,7 +1609,7 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
             />
           </div>
 
-          {attData ? (
+          {attMode === 'day' && attData ? (
             <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 flex items-center justify-between gap-3">
               <div>
                 <div className="font-bold text-sm text-slate-900">{hi ? 'आज के मज़दूर (Labour)' : 'Daily Labour Count'}</div>
@@ -1403,9 +1620,10 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={!online}
                   onClick={() => void handleLabourDelta(-1)}
                   aria-label="Decrease labour"
-                  className="min-h-12 min-w-12 rounded-xl bg-red-100 text-red-800 flex items-center justify-center cursor-pointer"
+                  className="min-h-12 min-w-12 rounded-xl bg-red-100 disabled:opacity-50 text-red-800 flex items-center justify-center cursor-pointer"
                 >
                   <Minus className="w-6 h-6" />
                 </button>
@@ -1414,9 +1632,10 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
                 </span>
                 <button
                   type="button"
+                  disabled={!online}
                   onClick={() => void handleLabourDelta(1)}
                   aria-label="Increase labour"
-                  className="min-h-12 min-w-12 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center cursor-pointer"
+                  className="min-h-12 min-w-12 rounded-xl bg-emerald-100 disabled:opacity-50 text-emerald-800 flex items-center justify-center cursor-pointer"
                 >
                   <Plus className="w-6 h-6" />
                 </button>
@@ -1424,86 +1643,157 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
             </div>
           ) : null}
 
-          <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
-            <div className="overflow-x-auto max-h-[60vh]">
-              <table className="w-full border-collapse text-xs">
-                <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
-                  <tr>
-                    <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'नाम' : 'Name'}</th>
-                    <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'काम' : 'Post'}</th>
-                    <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'कुल दिन' : 'Month'}</th>
-                    <th className="px-2.5 py-2.5 text-center font-bold whitespace-nowrap">{attDate}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(attData?.workers ?? []).filter((w) => w.isActive).map((w, idx) => (
-                    <tr key={w.id} className={`border-b border-[#E2DFD7] ${idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'}`}>
-                      <td className="px-2.5 py-2 font-bold text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap">{w.name}</td>
-                      <td className="px-2.5 py-2 text-slate-600 border-r border-[#E2DFD7] whitespace-nowrap">{w.roleLabel || '—'}</td>
-                      <td className="px-2.5 py-2 text-right font-mono-num font-bold text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap">{w.monthDays}</td>
-                      <td className="px-2 py-1.5 text-center whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          {([
-                            { status: 'present' as const, label: hi ? 'आए' : 'P', active: 'bg-emerald-700 text-white border-emerald-800' },
-                            { status: 'half' as const, label: '½', active: 'bg-amber-500 text-slate-950 border-amber-600' },
-                            { status: 'absent' as const, label: hi ? 'नहीं' : 'A', active: 'bg-red-700 text-white border-red-800' },
-                          ]).map((btn) => (
-                            <button
-                              key={btn.status}
-                              type="button"
-                              onClick={() => void handleMarkAttendance(w.id, btn.status)}
-                              className={`min-h-10 min-w-10 px-2 rounded-lg border text-xs font-bold cursor-pointer ${
-                                w.todayStatus === btn.status ? btn.active : 'bg-[#F7F5F0] text-slate-700 border-[#E2DFD7]'
-                              }`}
-                            >
-                              {btn.label}
-                            </button>
+          {attMode === 'grid' && attData ? (
+            (() => {
+              const totalDays = daysInMonth(attData.month);
+              const dayNums = Array.from({ length: totalDays }, (_, i) => i + 1);
+              const gridMap = new Map(attData.monthGrid.map((g) => [g.workerId, g]));
+              const activeWorkers = attData.workers.filter((w) => w.isActive);
+              return (
+                <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
+                  <div className="px-3 py-2 bg-[#F7F5F0] border-b border-[#E2DFD7] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
+                    <span>{attData.month} · {activeWorkers.length} {hi ? 'स्टाफ' : 'staff'}</span>
+                    <span className="text-[11px] text-slate-500">
+                      {hi ? 'तारीख दबाकर हाज़िरी लगाएं' : 'Tap a day number to edit'}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto max-h-[62vh]">
+                    <table className="w-full border-collapse text-[11px]">
+                      <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
+                        <tr>
+                          <th className="px-2 py-2 text-left font-bold whitespace-nowrap border-r border-slate-700 sticky left-0 bg-[#1E293B] z-20">
+                            {hi ? 'नाम' : 'Name'}
+                          </th>
+                          <th className="px-2 py-2 text-left font-bold whitespace-nowrap border-r border-slate-700">
+                            {hi ? 'काम' : 'Post'}
+                          </th>
+                          {dayNums.map((d) => (
+                            <th key={d} className="p-0 border-r border-slate-700 min-w-7">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAttDate(`${attData.month}-${String(d).padStart(2, '0')}`);
+                                  setAttMode('day');
+                                }}
+                                className="w-full py-2 font-mono-num font-bold hover:bg-amber-500 hover:text-slate-950 cursor-pointer"
+                              >
+                                {d}
+                              </button>
+                            </th>
                           ))}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {(attData?.workers ?? []).filter((w) => w.isActive).length === 0 ? (
+                          <th className="px-2 py-2 text-right font-bold whitespace-nowrap">
+                            {hi ? 'कुल' : 'Tot'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {activeWorkers.map((w, idx) => {
+                          const g = gridMap.get(w.id);
+                          return (
+                            <tr key={w.id} className={`border-b border-[#E2DFD7] ${idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'}`}>
+                              <td className={`px-2 py-1.5 font-bold text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap sticky left-0 z-10 ${idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'}`}>
+                                {w.name}
+                              </td>
+                              <td className="px-2 py-1.5 text-slate-600 border-r border-[#E2DFD7] whitespace-nowrap">{w.roleLabel || '—'}</td>
+                              {dayNums.map((d) => {
+                                const st = g?.days[d];
+                                const code = formatAttCode(st, hi);
+                                return (
+                                  <td
+                                    key={d}
+                                    className={`px-1 py-1.5 text-center font-bold border-r border-[#E2DFD7] ${
+                                      st === 'present'
+                                        ? 'bg-emerald-50 text-emerald-800'
+                                        : st === 'half'
+                                          ? 'bg-amber-50 text-amber-800'
+                                          : st === 'absent'
+                                            ? 'bg-red-50 text-red-700'
+                                            : 'text-slate-300'
+                                    }`}
+                                  >
+                                    {code || '·'}
+                                  </td>
+                                );
+                              })}
+                              <td className="px-2 py-1.5 text-right font-mono-num font-bold text-slate-900 whitespace-nowrap">
+                                {w.monthDays}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        <tr className="bg-slate-100 font-bold border-t-2 border-slate-300">
+                          <td className="px-2 py-2 text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap sticky left-0 bg-slate-100 z-10">
+                            {hi ? 'मज़दूर' : 'Labour'}
+                          </td>
+                          <td className="px-2 py-2 text-slate-500 border-r border-[#E2DFD7] whitespace-nowrap">—</td>
+                          {dayNums.map((d) => (
+                            <td key={d} className="px-1 py-2 text-center font-mono-num text-indigo-900 border-r border-[#E2DFD7]">
+                              {attData.labourByDay[d] ?? ''}
+                            </td>
+                          ))}
+                          <td className="px-2 py-2 text-right font-mono-num text-indigo-900 whitespace-nowrap">
+                            {attData.monthLabourManDays}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()
+          ) : (
+            <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
+              <div className="overflow-x-auto max-h-[60vh]">
+                <table className="w-full border-collapse text-xs">
+                  <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
                     <tr>
-                      <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
-                        {hi ? 'कोई स्टाफ नहीं जोड़ा गया है।' : 'No staff added yet.'}
-                      </td>
+                      <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'नाम' : 'Name'}</th>
+                      <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'काम' : 'Post'}</th>
+                      <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'कुल दिन' : 'Month'}</th>
+                      <th className="px-2.5 py-2.5 text-center font-bold whitespace-nowrap">{attDate}</th>
                     </tr>
-                  ) : null}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {isOwner ? (
-            <form onSubmit={handleAddWorker} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
-              <div className="text-xs font-bold text-slate-700">{hi ? '+ नया स्टाफ जोड़ें (विक्रम सर)' : '+ Add Staff (Vikram sir)'}</div>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={newWorkerName}
-                  onChange={(e) => setNewWorkerName(e.target.value)}
-                  placeholder={hi ? 'नाम' : 'Name'}
-                  className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                  required
-                />
-                <input
-                  type="text"
-                  value={newWorkerRole}
-                  onChange={(e) => setNewWorkerRole(e.target.value)}
-                  placeholder={hi ? 'काम (गार्ड / कुक)' : 'Role (Guard / Cook)'}
-                  className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                />
+                  </thead>
+                  <tbody>
+                    {(attData?.workers ?? []).filter((w) => w.isActive).map((w, idx) => (
+                      <tr key={w.id} className={`border-b border-[#E2DFD7] ${idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF9F6]'}`}>
+                        <td className="px-2.5 py-2 font-bold text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap">{w.name}</td>
+                        <td className="px-2.5 py-2 text-slate-600 border-r border-[#E2DFD7] whitespace-nowrap">{w.roleLabel || '—'}</td>
+                        <td className="px-2.5 py-2 text-right font-mono-num font-bold text-slate-900 border-r border-[#E2DFD7] whitespace-nowrap">{w.monthDays}</td>
+                        <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            {([
+                              { status: 'present' as const, label: hi ? 'आए' : 'P', active: 'bg-emerald-700 text-white border-emerald-800' },
+                              { status: 'half' as const, label: '½', active: 'bg-amber-500 text-slate-950 border-amber-600' },
+                              { status: 'absent' as const, label: hi ? 'नहीं' : 'A', active: 'bg-red-700 text-white border-red-800' },
+                            ]).map((btn) => (
+                              <button
+                                key={btn.status}
+                                type="button"
+                                disabled={!online}
+                                onClick={() => void handleMarkAttendance(w.id, btn.status)}
+                                className={`min-h-10 min-w-10 px-2 rounded-lg border text-xs font-bold cursor-pointer disabled:opacity-50 ${
+                                  w.todayStatus === btn.status ? btn.active : 'bg-[#F7F5F0] text-slate-700 border-[#E2DFD7]'
+                                }`}
+                              >
+                                {btn.label}
+                              </button>
+                            ))}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                    {!subLoading && (attData?.workers ?? []).filter((w) => w.isActive).length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                          {hi ? 'कोई स्टाफ नहीं जोड़ा गया है।' : 'No staff added yet.'}
+                        </td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
               </div>
-              <button
-                type="submit"
-                disabled={saving}
-                className="min-h-11 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
-              >
-                {hi ? '+ स्टाफ जोड़ें' : '+ Add Staff'}
-              </button>
-            </form>
-          ) : null}
+            </div>
+          )}
         </div>
       ) : null}
 
@@ -1512,32 +1802,32 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3">
-              <div className="text-[11px] font-bold text-slate-500">{hi ? 'डीज़ल स्टॉक' : 'Diesel Stock'}</div>
+              <div className="text-[11px] font-bold text-slate-500">{hi ? 'इस साइट का डीज़ल स्टॉक' : 'This Site Diesel Stock'}</div>
               <div className="text-xl font-bold font-mono-num text-slate-900">{fmtLitres(dieselBal)}</div>
             </div>
             <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-3">
-              <div className="text-[11px] font-bold text-slate-500">{hi ? 'पेट्रोल स्टॉक' : 'Petrol Stock'}</div>
+              <div className="text-[11px] font-bold text-slate-500">{hi ? 'इस साइट का पेट्रोल स्टॉक' : 'This Site Petrol Stock'}</div>
               <div className="text-xl font-bold font-mono-num text-slate-900">{fmtLitres(petrolBal)}</div>
             </div>
           </div>
 
-          {supSummaries.length > 0 ? (
+          {showFinancials && supSummaries.length > 0 ? (
             <div className="space-y-2">
               {supSummaries.map((s) => (
                 <div key={s.supplierId} className="bg-[#1E293B] text-white rounded-2xl p-3.5 flex items-center justify-between gap-2">
                   <div>
-                    <div className="font-bold text-sm">
-                      {s.name}{' '}
-                      <span className="text-[10px] font-semibold text-slate-300">
-                        ({hi ? 'सिर्फ असली बिल' : 'Excel bills only'})
+                    <div className="font-bold text-sm flex flex-wrap items-center gap-1.5">
+                      <span>{s.name}</span>
+                      <span className="text-[10px] font-bold bg-slate-700 text-amber-200 px-1.5 py-0.5 rounded">
+                        {hi ? 'सभी साइट' : 'All Sites'}
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-300">
+                    <div className="text-[11px] text-slate-300 mt-0.5">
                       {hi ? 'बिल:' : 'Bill:'} {formatINR(s.totalBillPaise)} · {hi ? 'दिया:' : 'Paid:'} {formatINR(s.totalPaidPaise)}
                     </div>
                   </div>
-                  <div className="text-right">
-                    <div className="text-[10px] text-amber-300 font-bold uppercase">{hi ? 'बाकी' : 'Due'}</div>
+                  <div className="text-right shrink-0">
+                    <div className="text-[10px] text-amber-300 font-bold uppercase">{hi ? 'कुल बाकी' : 'Total Due'}</div>
                     <div className="text-lg font-bold font-mono-num">{formatINR(s.duePaise)}</div>
                   </div>
                 </div>
@@ -1546,181 +1836,153 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
           ) : null}
 
           {panelMode === 'add' ? (
-            <>
-          <form onSubmit={handleSaveFuel} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
-            <div className={`grid gap-2 ${isOwner ? 'grid-cols-2' : 'grid-cols-1'}`}>
-              <button
-                type="button"
-                onClick={() => setFuelKind('inward')}
-                className={`min-h-12 rounded-xl border-2 text-sm font-bold cursor-pointer ${
-                  fuelKind === 'inward' ? 'bg-emerald-700 border-emerald-800 text-white' : 'border-[#E2DFD7] text-slate-700'
-                }`}
-              >
-                {hi ? '+ ईंधन आया' : '+ Fuel Received'}
-              </button>
-              {isOwner ? (
+            <form onSubmit={handleSaveFuel} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-3">
+              <div className={`grid gap-2 ${isOwner ? 'grid-cols-2' : 'grid-cols-1'}`}>
                 <button
                   type="button"
-                  onClick={() => setFuelKind('payment')}
+                  onClick={() => setFuelKind('inward')}
                   className={`min-h-12 rounded-xl border-2 text-sm font-bold cursor-pointer ${
-                    fuelKind === 'payment' ? 'bg-amber-500 border-amber-600 text-slate-950' : 'border-[#E2DFD7] text-slate-700'
+                    fuelKind === 'inward' ? 'bg-emerald-700 border-emerald-800 text-white' : 'border-[#E2DFD7] text-slate-700'
                   }`}
                 >
-                  {hi ? '₹ पंप पेमेंट' : '₹ Pay Supplier'}
+                  {hi ? '+ ईंधन आया' : '+ Fuel Received'}
                 </button>
-              ) : null}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={fuelSupplierId}
-                onChange={(e) => setFuelSupplierId(e.target.value)}
-                className="min-h-11 px-2 rounded-xl border-2 border-[#E2DFD7] text-sm bg-[#F7F5F0]"
-              >
-                <option value="">{hi ? 'नकद / पंप नहीं' : 'Cash / No pump'}</option>
-                {boot.suppliers.filter((s) => s.isActive).map((s) => (
-                  <option key={s.id} value={s.id}>{s.name}</option>
-                ))}
-              </select>
-              <input
-                type="date"
-                value={fuelDate}
-                onChange={(e) => setFuelDate(e.target.value)}
-                className="min-h-11 px-2 rounded-xl border-2 border-[#E2DFD7] text-sm"
-              />
-            </div>
-
-            {fuelKind === 'payment' ? (
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="number"
-                  step="0.01"
-                  inputMode="decimal"
-                  value={fuelAmountRs}
-                  onChange={(e) => setFuelAmountRs(e.target.value)}
-                  placeholder={hi ? 'रकम (₹)' : 'Amount (₹)'}
-                  className="min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-base font-bold font-mono-num"
-                  required
-                />
-                <select
-                  value={fuelMode}
-                  onChange={(e) => setFuelMode(e.target.value as 'cash' | 'upi' | 'bank')}
-                  className="min-h-12 px-2 rounded-xl border-2 border-[#E2DFD7] text-sm bg-[#F7F5F0]"
-                >
-                  <option value="bank">{hi ? 'बैंक' : 'Bank'}</option>
-                  <option value="upi">UPI</option>
-                  <option value="cash">{hi ? 'नकद' : 'Cash'}</option>
-                </select>
+                {isOwner ? (
+                  <button
+                    type="button"
+                    onClick={() => setFuelKind('payment')}
+                    className={`min-h-12 rounded-xl border-2 text-sm font-bold cursor-pointer ${
+                      fuelKind === 'payment' ? 'bg-amber-500 border-amber-600 text-slate-950' : 'border-[#E2DFD7] text-slate-700'
+                    }`}
+                  >
+                    {hi ? '₹ पंप पेमेंट' : '₹ Pay Supplier'}
+                  </button>
+                ) : null}
               </div>
-            ) : (
-              <div className="space-y-2">
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setFuelType('diesel')}
-                    className={`min-h-11 rounded-xl border-2 text-sm font-bold cursor-pointer ${
-                      fuelType === 'diesel' ? 'bg-slate-800 border-slate-900 text-white' : 'border-[#E2DFD7] text-slate-700'
-                    }`}
-                  >
-                    {hi ? 'डीज़ल' : 'Diesel'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFuelType('petrol')}
-                    className={`min-h-11 rounded-xl border-2 text-sm font-bold cursor-pointer ${
-                      fuelType === 'petrol' ? 'bg-slate-800 border-slate-900 text-white' : 'border-[#E2DFD7] text-slate-700'
-                    }`}
-                  >
-                    {hi ? 'पेट्रोल' : 'Petrol'}
-                  </button>
-                </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={fuelFormSupplierId}
+                  onChange={(e) => setFuelFormSupplierId(e.target.value)}
+                  className="min-h-11 px-2 rounded-xl border-2 border-[#E2DFD7] text-sm bg-[#F7F5F0]"
+                >
+                  <option value="">{hi ? 'नकद / पंप नहीं' : 'Cash / No pump'}</option>
+                  {boot.suppliers.filter((s) => s.isActive).map((s) => (
+                    <option key={s.id} value={s.id}>{s.name}</option>
+                  ))}
+                </select>
+                <input
+                  type="date"
+                  value={fuelDate}
+                  onChange={(e) => setFuelDate(e.target.value)}
+                  className="min-h-11 px-2 rounded-xl border-2 border-[#E2DFD7] text-sm"
+                />
+              </div>
+
+              {fuelKind === 'payment' ? (
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="number"
                     step="0.01"
                     inputMode="decimal"
-                    value={fuelQtyL}
-                    onChange={(e) => setFuelQtyL(e.target.value)}
-                    placeholder={hi ? 'लीटर' : 'Litres'}
+                    value={fuelAmountRs}
+                    onChange={(e) => setFuelAmountRs(e.target.value)}
+                    placeholder={hi ? 'रकम (₹)' : 'Amount (₹)'}
                     className="min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-base font-bold font-mono-num"
                     required
                   />
-                  <input
-                    type="number"
-                    step="0.01"
-                    inputMode="decimal"
-                    value={fuelRateRs}
-                    onChange={(e) => setFuelRateRs(e.target.value)}
-                    placeholder={hi ? 'रेट (₹/L)' : 'Rate (₹/L opt.)'}
-                    className="min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm font-mono-num"
-                  />
+                  <select
+                    value={fuelMode}
+                    onChange={(e) => setFuelMode(e.target.value as 'cash' | 'upi' | 'bank')}
+                    className="min-h-12 px-2 rounded-xl border-2 border-[#E2DFD7] text-sm bg-[#F7F5F0]"
+                  >
+                    <option value="bank">{hi ? 'बैंक' : 'Bank'}</option>
+                    <option value="upi">UPI</option>
+                    <option value="cash">{hi ? 'नकद' : 'Cash'}</option>
+                  </select>
                 </div>
-              </div>
-            )}
+              ) : (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFuelType('diesel')}
+                      className={`min-h-11 rounded-xl border-2 text-sm font-bold cursor-pointer ${
+                        fuelType === 'diesel' ? 'bg-slate-800 border-slate-900 text-white' : 'border-[#E2DFD7] text-slate-700'
+                      }`}
+                    >
+                      {hi ? 'डीज़ल' : 'Diesel'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFuelType('petrol')}
+                      className={`min-h-11 rounded-xl border-2 text-sm font-bold cursor-pointer ${
+                        fuelType === 'petrol' ? 'bg-slate-800 border-slate-900 text-white' : 'border-[#E2DFD7] text-slate-700'
+                      }`}
+                    >
+                      {hi ? 'पेट्रोल' : 'Petrol'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      type="number"
+                      step="0.01"
+                      inputMode="decimal"
+                      value={fuelQtyL}
+                      onChange={(e) => setFuelQtyL(e.target.value)}
+                      placeholder={hi ? 'लीटर' : 'Litres'}
+                      className="min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-base font-bold font-mono-num"
+                      required
+                    />
+                    {showFinancials ? (
+                      <input
+                        type="number"
+                        step="0.01"
+                        inputMode="decimal"
+                        value={fuelRateRs}
+                        onChange={(e) => setFuelRateRs(e.target.value)}
+                        placeholder={hi ? 'रेट ₹/L (वैकल्पिक)' : 'Rate ₹/L (opt.)'}
+                        className="min-h-12 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm font-mono-num"
+                      />
+                    ) : null}
+                  </div>
+                </div>
+              )}
 
-            <input
-              type="text"
-              value={fuelNote}
-              onChange={(e) => setFuelNote(e.target.value)}
-              placeholder={hi ? 'नोट (वैकल्पिक)' : 'Note (optional)'}
-              className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-            />
-            <button
-              type="submit"
-              disabled={saving}
-              className="w-full min-h-13 rounded-2xl bg-[#1E293B] hover:bg-slate-800 disabled:opacity-60 text-white text-base font-bold cursor-pointer"
-            >
-              {saving ? (hi ? 'सेव हो रहा है…' : 'Saving…') : (hi ? 'सेव करें' : 'Save')}
-            </button>
-          </form>
-
-          {isOwner ? (
-            <form onSubmit={handleAddSupplier} className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-4 space-y-2.5">
-              <div className="text-xs font-bold text-slate-700">{hi ? '+ नया पेट्रोल पंप जोड़ें (विक्रम सर)' : '+ Add Fuel Supplier (Vikram sir)'}</div>
               <input
                 type="text"
-                value={newSupName}
-                onChange={(e) => setNewSupName(e.target.value)}
-                placeholder={hi ? 'पंप का नाम (जैसे: Shivam Fuels)' : 'Name (e.g. Shivam Fuels)'}
+                value={fuelNote}
+                onChange={(e) => setFuelNote(e.target.value)}
+                placeholder={hi ? 'नोट (वैकल्पिक)' : 'Note (optional)'}
                 className="w-full min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm"
-                required
               />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="number"
-                  step="0.01"
-                  value={newSupDiesel}
-                  onChange={(e) => setNewSupDiesel(e.target.value)}
-                  placeholder="Diesel ₹/L"
-                  className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm font-mono-num"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  value={newSupPetrol}
-                  onChange={(e) => setNewSupPetrol(e.target.value)}
-                  placeholder="Petrol ₹/L"
-                  className="min-h-11 px-3 rounded-xl border-2 border-[#E2DFD7] text-sm font-mono-num"
-                />
-              </div>
               <button
                 type="submit"
-                disabled={saving}
-                className="min-h-11 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
+                disabled={saving || !online}
+                className="w-full min-h-13 rounded-2xl bg-[#1E293B] hover:bg-slate-800 disabled:opacity-60 text-white text-base font-bold cursor-pointer"
               >
-                {hi ? '+ पंप जोड़ें' : '+ Add Supplier'}
+                {saving ? (hi ? 'सेव हो रहा है…' : 'Saving…') : (hi ? 'सेव करें' : 'Save')}
               </button>
             </form>
-          ) : null}
-            </>
           ) : (
             <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl overflow-hidden">
               <div className="px-3 py-2 bg-[#F7F5F0] border-b border-[#E2DFD7] flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-700">
-                <span>{fuelEntries.length} {hi ? 'एंट्री' : 'rows'}</span>
-                <span className="text-[11px] text-slate-500 font-semibold">
-                  {hi ? '— = एक्सेल में रेट/बिल नहीं था' : '— = no rate/bill in Excel'}
+                <span>
+                  {subLoading ? (hi ? 'लोड हो रहा है…' : 'Loading…') : `${fuelMeta.totalCount} ${hi ? 'एंट्री' : 'rows'}`}
                 </span>
+                {showFinancials ? (
+                  <span className="text-[11px] text-slate-500 font-semibold">
+                    {hi ? '— = रेट/बिल नहीं डाला गया' : '— = no rate/bill recorded'}
+                  </span>
+                ) : null}
               </div>
+              {fuelMeta.isTruncated ? (
+                <div className="px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] font-bold text-amber-900">
+                  {hi
+                    ? `ताज़ा 500 दिख रहे हैं (कुल ${fuelMeta.totalCount}) — ऊपर से महीना चुनें।`
+                    : `Showing latest 500 of ${fuelMeta.totalCount} rows — pick a month above.`}
+                </div>
+              ) : null}
               <div className="overflow-x-auto max-h-[60vh]">
                 <table className="w-full border-collapse text-xs">
                   <thead className="bg-[#1E293B] text-white sticky top-0 z-10">
@@ -1728,8 +1990,12 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
                       <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'तारीख' : 'Date'}</th>
                       <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'प्रकार' : 'Type'}</th>
                       <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'मात्रा (L)' : 'Qty (L)'}</th>
-                      <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'रेट (₹)' : 'Rate'}</th>
-                      <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'रकम (₹)' : 'Amount'}</th>
+                      {showFinancials ? (
+                        <>
+                          <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'रेट (₹)' : 'Rate'}</th>
+                          <th className="px-2.5 py-2.5 text-right font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'रकम (₹)' : 'Amount'}</th>
+                        </>
+                      ) : null}
                       <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'गाड़ी / पंप' : 'Vehicle / Pump'}</th>
                       <th className="px-2.5 py-2.5 text-left font-bold whitespace-nowrap border-r border-slate-700">{hi ? 'नोट' : 'Note'}</th>
                       {isOwner ? <th className="px-2 py-2.5 text-center font-bold whitespace-nowrap">{hi ? 'क्रिया' : 'Act'}</th> : null}
@@ -1756,12 +2022,16 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
                         <td className="px-2.5 py-2 text-right font-mono-num font-bold border-r border-[#E2DFD7] whitespace-nowrap">
                           {e.entryKind === 'payment' ? '—' : `${e.entryKind === 'inward' ? '+' : '-'}${(e.qtyMl / 1000).toFixed(2).replace(/\.?0+$/, '')}`}
                         </td>
-                        <td className="px-2.5 py-2 text-right font-mono-num text-slate-700 border-r border-[#E2DFD7] whitespace-nowrap">
-                          {e.ratePaise > 0 ? `₹${(e.ratePaise / 100).toFixed(2)}` : '—'}
-                        </td>
-                        <td className={`px-2.5 py-2 text-right font-mono-num font-bold border-r border-[#E2DFD7] whitespace-nowrap ${e.entryKind === 'payment' ? 'text-emerald-700' : 'text-slate-900'}`}>
-                          {e.amountPaise > 0 ? `${e.entryKind === 'payment' ? '-' : ''}${formatINR(e.amountPaise)}` : '—'}
-                        </td>
+                        {showFinancials ? (
+                          <>
+                            <td className="px-2.5 py-2 text-right font-mono-num text-slate-700 border-r border-[#E2DFD7] whitespace-nowrap">
+                              {e.ratePaise > 0 ? `₹${(e.ratePaise / 100).toFixed(2)}` : '—'}
+                            </td>
+                            <td className={`px-2.5 py-2 text-right font-mono-num font-bold border-r border-[#E2DFD7] whitespace-nowrap ${e.entryKind === 'payment' ? 'text-emerald-700' : 'text-slate-900'}`}>
+                              {e.amountPaise > 0 ? `${e.entryKind === 'payment' ? '-' : ''}${formatINR(e.amountPaise)}` : '—'}
+                            </td>
+                          </>
+                        ) : null}
                         <td className="px-2.5 py-2 whitespace-nowrap text-slate-700 border-r border-[#E2DFD7]">
                           {[e.supplierName, e.vehicleNote].filter(Boolean).join(' · ') || '—'}
                         </td>
@@ -1783,9 +2053,9 @@ export function SiteOpsPanel({ lang, userRole, onPreviewUrl }: SiteOpsPanelProps
                         ) : null}
                       </tr>
                     ))}
-                    {fuelEntries.length === 0 ? (
+                    {!subLoading && fuelEntries.length === 0 ? (
                       <tr>
-                        <td colSpan={isOwner ? 8 : 7} className="px-4 py-6 text-center text-slate-500">
+                        <td colSpan={showFinancials ? (isOwner ? 8 : 7) : 5} className="px-4 py-6 text-center text-slate-500">
                           {hi ? 'कोई एंट्री नहीं है।' : 'No entries yet.'}
                         </td>
                       </tr>

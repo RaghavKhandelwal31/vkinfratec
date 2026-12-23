@@ -111,7 +111,7 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
     expect(mRes.status).toBe(201);
     const machineId = ((await mRes.json()) as { machine: { id: string } }).machine.id;
 
-    // Inward diesel 100 L from Shivam Fuels
+    // Inward diesel 100 L from Shivam Fuels with explicit rate (₹102.22/L)
     expect(
       (
         await app.request(
@@ -126,6 +126,7 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
               fuelType: 'diesel',
               entryKind: 'inward',
               qtyMl: 100_000,
+              ratePaise: 10222,
             }),
           },
           env
@@ -133,7 +134,7 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
       ).status
     ).toBe(201);
 
-    // Day 1 machine log: 1000.4 -> 1007.3 = 6.9 hrs (69 tenths), 50 L diesel
+    // Day 1 machine log: 1000.4 -> 1007.3 = 6.9 hrs (69 tenths), 50 L diesel from barrel stock
     const log1Res = await app.request(
       '/api/ops/machine-logs',
       {
@@ -146,7 +147,6 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
           openingTenths: 10004,
           closingTenths: 10073,
           dieselMl: 50_000,
-          fuelSupplierId: supplierId,
           workNote: '6 load concrete',
         }),
       },
@@ -195,7 +195,7 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
       ).status
     ).toBe(400);
 
-    // Day 2 auto-carries 10073 cleanly
+    // Day 2 auto-carries 10073 cleanly (drawn from stock)
     const log2Res = await app.request(
       '/api/ops/machine-logs',
       {
@@ -207,7 +207,6 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
           logDate: '2026-12-22',
           closingTenths: 10143,
           dieselMl: 25_000,
-          fuelSupplierId: supplierId,
         }),
       },
       env
@@ -429,10 +428,140 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
 
     const att = (await (
       await app.request(`/api/ops/attendance?siteId=${TEST_SITE.id}&date=2026-12-21`, { headers: { Cookie: supCookie } }, env)
-    ).json()) as { workers: Array<{ todayStatus: string; monthDays: number }>; labourCount: { headcount: number }; monthLabourManDays: number };
+    ).json()) as {
+      workers: Array<{ todayStatus: string; monthDays: number }>;
+      monthGrid: Array<{ workerId: string; days: Record<string, string>; monthDays: number }>;
+      labourByDay: Record<string, number>;
+      labourCount: { headcount: number };
+      monthLabourManDays: number;
+    };
     expect(att.workers[0]?.todayStatus).toBe('present');
     expect(att.workers[0]?.monthDays).toBe(1.5);
+    expect(att.monthGrid[0]?.days['20']).toBe('half');
+    expect(att.monthGrid[0]?.days['21']).toBe('present');
+    expect(att.labourByDay['20']).toBe(7);
+    expect(att.labourByDay['21']).toBe(5);
     expect(att.labourCount.headcount).toBe(5);
     expect(att.monthLabourManDays).toBe(12);
+  });
+
+  it('keeps blank fuel rates at 0, counts direct pump fills once in duePaise, hides financials from supervisors, filters by month, and supports rented machines', async () => {
+    const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
+    const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+
+    // Owner creates supplier with default rate ₹100/L
+    const supRes = await app.request(
+      '/api/ops/fuel-suppliers',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({ name: 'Pump A', dieselRatePaise: 10_000, petrolRatePaise: 11_000 }),
+      },
+      env
+    );
+    const supplierId = ((await supRes.json()) as { supplier: { id: string } }).supplier.id;
+
+    // Bug #4: Leaving rate blank on inward fuel must NOT invent ratePaise/amountPaise
+    const blankRateRes = await app.request(
+      '/api/ops/fuel',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          siteId: TEST_SITE.id,
+          supplierId,
+          entryDate: '2026-11-15',
+          fuelType: 'diesel',
+          entryKind: 'inward',
+          qtyMl: 50_000,
+        }),
+      },
+      env
+    );
+    expect(blankRateRes.status).toBe(201);
+    const blankEntry = ((await blankRateRes.json()) as { entry: { ratePaise: number; amountPaise: number } }).entry;
+    expect(blankEntry.ratePaise).toBe(0);
+    expect(blankEntry.amountPaise).toBe(0);
+
+    // Bug #11: Owner adds a rented machine and updates ownership
+    const mRes = await app.request(
+      '/api/ops/machines',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+        body: JSON.stringify({
+          siteId: TEST_SITE.id,
+          name: 'JCB 5123',
+          machineType: 'jcb',
+          ownership: 'rented',
+          meterUnit: 'hrs',
+          hasMeter: true,
+        }),
+      },
+      env
+    );
+    expect(mRes.status).toBe(201);
+    const machine = ((await mRes.json()) as { machine: { id: string; ownership: string } }).machine;
+    expect(machine.ownership).toBe('rented');
+
+    // Bug #3: Direct machine fill from Pump A (20 L * ₹100 = ₹2,000 = 200_000 paise) updates supplierSummary & summary
+    const logRes = await app.request(
+      '/api/ops/machine-logs',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        body: JSON.stringify({
+          siteId: TEST_SITE.id,
+          machineId: machine.id,
+          logDate: '2026-12-05',
+          openingTenths: 1000,
+          closingTenths: 1050,
+          dieselMl: 20_000,
+          fuelSupplierId: supplierId,
+        }),
+      },
+      env
+    );
+    expect(logRes.status).toBe(201);
+
+    // Owner sees full supplierSummary & month filter totals (Dec only vs All)
+    const ownerAll = (await (
+      await app.request(`/api/ops/fuel?siteId=${TEST_SITE.id}`, { headers: { Cookie: ownerCookie } }, env)
+    ).json()) as { totalCount: number; isTruncated: boolean; summary: { billPaise: number; duePaise: number }; supplierSummary: Array<{ duePaise: number; dieselMl: number }> };
+    expect(ownerAll.totalCount).toBe(2);
+    expect(ownerAll.isTruncated).toBe(false);
+    expect(ownerAll.summary.billPaise).toBe(200_000);
+    expect(ownerAll.supplierSummary[0]?.duePaise).toBe(200_000);
+    expect(ownerAll.supplierSummary[0]?.dieselMl).toBe(70_000); // 50 L blank-rate inward + 20 L direct fill
+
+    // Bug #5: Month filter narrows machine logs & fuel entries accurately
+    const decFuel = (await (
+      await app.request(`/api/ops/fuel?siteId=${TEST_SITE.id}&month=2026-12`, { headers: { Cookie: ownerCookie } }, env)
+    ).json()) as { totalCount: number; entries: Array<{ entryDate: string }> };
+    expect(decFuel.totalCount).toBe(1);
+    expect(decFuel.entries[0]?.entryDate).toBe('2026-12-05');
+
+    const decLogs = (await (
+      await app.request(`/api/ops/machine-logs?siteId=${TEST_SITE.id}&month=2026-12`, { headers: { Cookie: ownerCookie } }, env)
+    ).json()) as { totalCount: number; isTruncated: boolean; summary: { totalDieselMl: number; totalWorkingTenths: number } };
+    expect(decLogs.totalCount).toBe(1);
+    expect(decLogs.isTruncated).toBe(false);
+    expect(decLogs.summary.totalDieselMl).toBe(20_000);
+    expect(decLogs.summary.totalWorkingTenths).toBe(50);
+
+    // Bug #10: Regular supervisor must NOT see global supplierSummary, pump prices, or payment amounts
+    const supFuel = (await (
+      await app.request(`/api/ops/fuel?siteId=${TEST_SITE.id}`, { headers: { Cookie: supCookie } }, env)
+    ).json()) as { supplierSummary: unknown[]; summary: { billPaise: number; duePaise: number }; entries: Array<{ ratePaise: number; amountPaise: number }> };
+    expect(supFuel.supplierSummary).toEqual([]);
+    expect(supFuel.summary.billPaise).toBe(0);
+    expect(supFuel.summary.duePaise).toBe(0);
+    expect(supFuel.entries.every((e) => e.ratePaise === 0 && e.amountPaise === 0)).toBe(true);
+
+    const supBoot = (await (
+      await app.request(`/api/ops/bootstrap?siteId=${TEST_SITE.id}`, { headers: { Cookie: supCookie } }, env)
+    ).json()) as { suppliers: Array<{ dieselRatePaise: number; petrolRatePaise: number }> };
+    expect(supBoot.suppliers[0]?.dieselRatePaise).toBe(0);
+    expect(supBoot.suppliers[0]?.petrolRatePaise).toBe(0);
   });
 });

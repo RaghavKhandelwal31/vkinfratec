@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Banknote,
   Calculator,
@@ -60,21 +60,41 @@ import { SupervisorEntry } from './components/SupervisorEntry';
 import { SupervisorHistory } from './components/SupervisorHistory';
 import { OutboxQueueSection } from './components/OutboxQueueSection';
 import { ReceiptModal } from './components/ReceiptModal';
-import { OwnerDashboard, type FilterState } from './components/OwnerDashboard';
-import { OwnerAdmin } from './components/OwnerAdmin';
+import type { FilterState } from './components/OwnerDashboard';
 import { HandoversPanel } from './components/HandoversPanel';
 import { CashCountPanel } from './components/CashCountPanel';
 import { DailyReviewPanel } from './components/DailyReviewPanel';
 import { DailySummaryPanel, type SummaryTargetScreen } from './components/DailySummaryPanel';
-import { SalaryOwnerPanel } from './components/SalaryOwnerPanel';
 import { CourierSalaryCard } from './components/CourierSalaryCard';
 import { PayeeSalaryPanel } from './components/PayeeSalaryPanel';
 import { SupervisorTodoCard } from './components/SupervisorTodoCard';
-import { ReviewOthersPanel } from './components/ReviewOthersPanel';
 import { NavDrawer, type NavDrawerItem } from './components/NavDrawer';
-import { SiteOpsPanel } from './components/SiteOpsPanel';
 import { getWaitingCourierJobs } from './lib/salaryView';
 import { buildSupervisorTodoItems } from './lib/uiHelpers';
+
+const OwnerDashboard = lazy(() =>
+  import('./components/OwnerDashboard').then((m) => ({ default: m.OwnerDashboard }))
+);
+const OwnerAdmin = lazy(() =>
+  import('./components/OwnerAdmin').then((m) => ({ default: m.OwnerAdmin }))
+);
+const SalaryOwnerPanel = lazy(() =>
+  import('./components/SalaryOwnerPanel').then((m) => ({ default: m.SalaryOwnerPanel }))
+);
+const ReviewOthersPanel = lazy(() =>
+  import('./components/ReviewOthersPanel').then((m) => ({ default: m.ReviewOthersPanel }))
+);
+const SiteOpsPanel = lazy(() =>
+  import('./components/SiteOpsPanel').then((m) => ({ default: m.SiteOpsPanel }))
+);
+
+function TabFallback({ lang }: { lang: Lang }) {
+  return (
+    <div className="bg-white border-2 border-[#E2DFD7] rounded-2xl p-6 text-center text-sm font-semibold text-slate-600">
+      {lang === 'hi' ? 'लोड हो रहा है…' : 'Loading…'}
+    </div>
+  );
+}
 
 type ActiveTab =
   | 'summary'
@@ -744,18 +764,20 @@ export function App() {
         ) : null}
 
         {!isOwner && activeTab === 'review-others' && bootstrap.user.canReviewOthers ? (
-          <ReviewOthersPanel
-            lang={lang}
-            t={t}
-            canReviewSalary={Boolean(bootstrap.user.canReviewSalary)}
-            categories={bootstrap.categories}
-            heads={bootstrap.heads}
-            onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
-            onAccessRevoked={() => {
-              setActiveTab('entry');
-              void loadBootstrap(true);
-            }}
-          />
+          <Suspense fallback={<TabFallback lang={lang} />}>
+            <ReviewOthersPanel
+              lang={lang}
+              t={t}
+              canReviewSalary={Boolean(bootstrap.user.canReviewSalary)}
+              categories={bootstrap.categories}
+              heads={bootstrap.heads}
+              onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
+              onAccessRevoked={() => {
+                setActiveTab('entry');
+                void loadBootstrap(true);
+              }}
+            />
+          </Suspense>
         ) : null}
 
         {!isOwner && activeTab === 'courier-salary' ? (
@@ -854,8 +876,8 @@ export function App() {
           />
         ) : null}
 
-        {isOwner ? (
-          <div className={activeTab === 'audit' ? '' : 'hidden'}>
+        {isOwner && activeTab === 'audit' ? (
+          <div>
             {visibleOutbox.length > 0 ? (
               <div className="mb-4">
                 <OutboxQueueSection
@@ -873,30 +895,32 @@ export function App() {
                 />
               </div>
             ) : null}
-            <OwnerDashboard
-              lang={lang}
-              t={t}
-              data={ledgerData}
-              correctionRequests={correctionRequests}
-              loading={ledgerLoading}
-              error={ledgerError}
-              sites={adminOverview?.sites ?? bootstrap.sites}
-              categories={bootstrap.categories}
-              heads={bootstrap.heads}
-              supervisors={supervisorsForFilter}
-              filters={filters}
-              onFiltersChange={setFilters}
-              onRefresh={() => {
-                void loadTransactions(filters);
-                void loadCorrectionRequests();
-                void loadAdminOverview();
-                void loadDailyReviews();
-                void loadDailySummary();
-                void loadHandovers();
-                void loadCashCounts('owner');
-              }}
-              onPreviewReceipt={(id) => setPreviewReceiptUrl(`/api/ledger/transactions/${id}/receipt`)}
-            />
+            <Suspense fallback={<TabFallback lang={lang} />}>
+              <OwnerDashboard
+                lang={lang}
+                t={t}
+                data={ledgerData}
+                correctionRequests={correctionRequests}
+                loading={ledgerLoading}
+                error={ledgerError}
+                sites={adminOverview?.sites ?? bootstrap.sites}
+                categories={bootstrap.categories}
+                heads={bootstrap.heads}
+                supervisors={supervisorsForFilter}
+                filters={filters}
+                onFiltersChange={setFilters}
+                onRefresh={() => {
+                  void loadTransactions(filters);
+                  void loadCorrectionRequests();
+                  void loadAdminOverview();
+                  void loadDailyReviews();
+                  void loadDailySummary();
+                  void loadHandovers();
+                  void loadCashCounts('owner');
+                }}
+                onPreviewReceipt={(id) => setPreviewReceiptUrl(`/api/ledger/transactions/${id}/receipt`)}
+              />
+            </Suspense>
           </div>
         ) : null}
 
@@ -951,26 +975,28 @@ export function App() {
         ) : null}
 
         {isOwner && activeTab === 'salary' ? (
-          <SalaryOwnerPanel
-            lang={lang}
-            t={t}
-            payees={salaryPayees}
-            data={adminSalaryData}
-            sites={adminOverview?.sites ?? bootstrap.sites}
-            supervisors={
-              adminOverview
-                ? adminOverview.users.filter((u) => u.role === 'supervisor')
-                : []
-            }
-            allUsers={adminOverview ? adminOverview.users : []}
-            onChanged={() => {
-              void loadAdminSalary();
-              void loadCashCounts('owner');
-              void loadDailySummary();
-              void loadAdminOverview();
-            }}
-            onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
-          />
+          <Suspense fallback={<TabFallback lang={lang} />}>
+            <SalaryOwnerPanel
+              lang={lang}
+              t={t}
+              payees={salaryPayees}
+              data={adminSalaryData}
+              sites={adminOverview?.sites ?? bootstrap.sites}
+              supervisors={
+                adminOverview
+                  ? adminOverview.users.filter((u) => u.role === 'supervisor')
+                  : []
+              }
+              allUsers={adminOverview ? adminOverview.users : []}
+              onChanged={() => {
+                void loadAdminSalary();
+                void loadCashCounts('owner');
+                void loadDailySummary();
+                void loadAdminOverview();
+              }}
+              onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
+            />
+          </Suspense>
         ) : null}
 
         {!isOwner && activeTab === 'my-salary' && mySalaryData?.payee ? (
@@ -984,16 +1010,18 @@ export function App() {
         ) : null}
 
         {activeTab === 'ops' ? (
-          <SiteOpsPanel
-            lang={lang}
-            userRole={bootstrap.user.role}
-            canReviewOthers={Boolean(bootstrap.user.canReviewOthers)}
-            onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
-          />
+          <Suspense fallback={<TabFallback lang={lang} />}>
+            <SiteOpsPanel
+              lang={lang}
+              userRole={bootstrap.user.role}
+              canReviewOthers={Boolean(bootstrap.user.canReviewOthers)}
+              onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
+            />
+          </Suspense>
         ) : null}
 
-        {isOwner ? (
-          <div className={activeTab === 'admin' ? '' : 'hidden'}>
+        {isOwner && activeTab === 'admin' ? (
+          <Suspense fallback={<TabFallback lang={lang} />}>
             <OwnerAdmin
               lang={lang}
               t={t}
@@ -1006,7 +1034,7 @@ export function App() {
                 void loadTransactions(filters);
               }}
             />
-          </div>
+          </Suspense>
         ) : null}
       </main>
 
