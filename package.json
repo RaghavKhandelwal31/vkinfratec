@@ -10,11 +10,11 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json --noEmit",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
-    "db:migrate:local": "wrangler d1 migrations apply vkinfratec-db --local",
-    "db:migrate:remote": "wrangler d1 migrations apply vkinfratec-db --remote",
+    "legacy:d1-migrate-local": "wrangler d1 migrations apply vkinfratec-db --local",
+    "legacy:d1-migrate-remote": "wrangler d1 migrations apply vkinfratec-db --remote",
     "owner:create": "node scripts/create-owner.ts",
     "owner:reset-pin": "node scripts/create-owner.ts --reset-pin",
-    "deploy": "vite build && wrangler deploy"
+    "deploy": "node -e \"console.error('Production deploys through Vercel; see README'); process.exit(1)\""
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",
