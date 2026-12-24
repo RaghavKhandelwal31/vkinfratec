@@ -36,12 +36,38 @@ export function getSessionSecret(env?: EnvBindings): string {
 
 export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Response | void> {
   c.set('user', null);
+  if (c.req.path === '/api/health') {
+    await next();
+    return;
+  }
   const token = getCookie(c, SESSION_COOKIE_NAME);
   if (token) {
+    let payload: Awaited<ReturnType<typeof verifySessionToken>> = null;
+    let secret = '';
     try {
-      const secret = getSessionSecret(c.env);
-      const payload = await verifySessionToken(token, secret);
-      if (payload) {
+      secret = getSessionSecret(c.env);
+      payload = await verifySessionToken(token, secret);
+    } catch {
+      payload = null;
+    }
+
+    if (payload) {
+      let found:
+        | {
+            id: string;
+            name: string;
+            phone: string;
+            role: 'owner' | 'supervisor';
+            sessionVersion: number;
+            canReviewOthers: boolean;
+            canReviewSalary: boolean;
+            workRole: string | null;
+            hasOpsAccess: boolean;
+            hasCashAccess: boolean;
+            isActive: boolean;
+          }
+        | undefined;
+      try {
         const db = c.get('db');
         const rows = await db
           .select({
@@ -60,39 +86,41 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
           .from(users)
           .where(eq(users.id, payload.sub))
           .limit(1);
-        const found = rows[0];
-        const tokenVersion = payload.sv ?? 0;
-        if (found && found.isActive && tokenVersion === found.sessionVersion) {
-          const canReviewOthers = found.role === 'supervisor' && Boolean(found.canReviewOthers);
-          const canReviewSalary = canReviewOthers && Boolean(found.canReviewSalary);
-          c.set('user', {
-            id: found.id,
-            name: found.name,
-            phone: found.phone,
-            role: found.role,
-            canReviewOthers,
-            canReviewSalary,
-            workRole: found.workRole ?? null,
-            hasOpsAccess: found.role === 'owner' ? true : Boolean(found.hasOpsAccess),
-            hasCashAccess: found.role === 'owner' ? true : Boolean(found.hasCashAccess),
-          });
-          if (c.req.path !== '/api/auth/logout' && c.req.path !== '/api/auth/login') {
-            const renewedToken = await signSessionToken(
-              {
-                sub: found.id,
-                name: found.name,
-                phone: found.phone,
-                role: found.role,
-                sv: found.sessionVersion,
-              },
-              secret
-            );
-            setSessionCookie(c, renewedToken);
-          }
+        found = rows[0];
+      } catch (err) {
+        console.error('[auth] database lookup failed:', err instanceof Error ? err.message : 'unknown error');
+        return c.json({ error: 'Database temporarily unavailable. Please try again.' }, 503);
+      }
+
+      const tokenVersion = payload.sv ?? 0;
+      if (found && found.isActive && tokenVersion === found.sessionVersion) {
+        const canReviewOthers = found.role === 'supervisor' && Boolean(found.canReviewOthers);
+        const canReviewSalary = canReviewOthers && Boolean(found.canReviewSalary);
+        c.set('user', {
+          id: found.id,
+          name: found.name,
+          phone: found.phone,
+          role: found.role,
+          canReviewOthers,
+          canReviewSalary,
+          workRole: found.workRole ?? null,
+          hasOpsAccess: found.role === 'owner' ? true : Boolean(found.hasOpsAccess),
+          hasCashAccess: found.role === 'owner' ? true : Boolean(found.hasCashAccess),
+        });
+        if (c.req.path !== '/api/auth/logout' && c.req.path !== '/api/auth/login') {
+          const renewedToken = await signSessionToken(
+            {
+              sub: found.id,
+              name: found.name,
+              phone: found.phone,
+              role: found.role,
+              sv: found.sessionVersion,
+            },
+            secret
+          );
+          setSessionCookie(c, renewedToken);
         }
       }
-    } catch {
-      // Invalid token or missing secret leaves user null
     }
   }
   await next();

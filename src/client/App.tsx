@@ -290,6 +290,9 @@ export function App() {
         setBootstrap(null);
         return;
       }
+      if (!(err instanceof ApiError) || err.status === 503) {
+        setServerReachable(false);
+      }
       if (reqId === txnReqIdRef.current) {
         setLedgerError(err instanceof Error ? err.message : 'Failed to load transactions');
       }
@@ -312,6 +315,9 @@ export function App() {
         performLogoutCleanup({ clearBootstrapCache });
         setBootstrap(null);
         return;
+      }
+      if (!(err instanceof ApiError) || err.status === 503) {
+        setServerReachable(false);
       }
       setAdminError(err instanceof Error ? err.message : 'Failed to load admin overview');
     } finally {
