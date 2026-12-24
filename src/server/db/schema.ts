@@ -26,6 +26,7 @@ export const users = pgTable('users', {
   workRole: text('work_role'),
   hasOpsAccess: boolean('has_ops_access').notNull().default(true),
   hasCashAccess: boolean('has_cash_access').notNull().default(true),
+  reportsTo: text('reports_to'),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
 });

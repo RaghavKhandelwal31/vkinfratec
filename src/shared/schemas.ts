@@ -152,6 +152,7 @@ export const UpdateUserSchema = z.object({
   workRole: z.string().trim().max(40).nullable().optional(),
   hasOpsAccess: z.boolean().optional(),
   hasCashAccess: z.boolean().optional(),
+  reportsTo: z.string().trim().min(1).nullable().optional(),
 });
 
 export const ResetPinSchema = z.object({

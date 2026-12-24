@@ -62,6 +62,7 @@ const REVIEWER_ALLOWED_ADMIN_GET_PATHS = new Set([
   '/api/admin/daily-summary',
   '/api/admin/reviews',
   '/api/admin/cash-counts',
+  '/api/admin/org-chart',
 ]);
 
 export const adminRoutes = new Hono<AppEnv>();
@@ -88,6 +89,7 @@ adminRoutes.get('/overview', async (c) => {
           workRole: users.workRole,
           hasOpsAccess: users.hasOpsAccess,
           hasCashAccess: users.hasCashAccess,
+          reportsTo: users.reportsTo,
           failedAttempts: users.failedAttempts,
           lockedUntil: users.lockedUntil,
           isActive: users.isActive,
@@ -273,6 +275,37 @@ adminRoutes.patch('/users/:id', async (c) => {
   if (!existing[0]) return c.json({ error: 'User not found' }, 404);
 
   const input = parsed.data;
+  if (input.reportsTo !== undefined) {
+    if (input.reportsTo !== null) {
+      if (existing[0].role === 'owner') {
+        return c.json({ error: 'Vikram sir sits at the top of the team chart' }, 400);
+      }
+      if (input.reportsTo === id) {
+        return c.json({ error: 'A person cannot report to themselves' }, 400);
+      }
+      const allUsersForChain = await db
+        .select({ id: users.id, isActive: users.isActive, reportsTo: users.reportsTo })
+        .from(users);
+      const userMap = new Map(allUsersForChain.map((u) => [u.id, u]));
+      const targetManager = userMap.get(input.reportsTo);
+      if (!targetManager) {
+        return c.json({ error: 'Selected manager not found' }, 400);
+      }
+      if (!targetManager.isActive) {
+        return c.json({ error: 'Cannot assign an inactive manager' }, 400);
+      }
+      // Walk up the chain to prevent cycles (A -> B -> ... -> A)
+      const visited = new Set<string>([id]);
+      let cursor: string | null = targetManager.id;
+      while (cursor) {
+        if (visited.has(cursor)) {
+          return c.json({ error: 'This reporting change would create a loop' }, 400);
+        }
+        visited.add(cursor);
+        cursor = userMap.get(cursor)?.reportsTo ?? null;
+      }
+    }
+  }
   if (input.canReviewOthers !== undefined && existing[0].role !== 'supervisor') {
     return c.json({ error: 'Review Others access can only be toggled for supervisors' }, 400);
   }
@@ -296,6 +329,7 @@ adminRoutes.patch('/users/:id', async (c) => {
     ...(input.workRole !== undefined ? { workRole: input.workRole?.trim() || null } : {}),
     ...(input.hasOpsAccess !== undefined && existing[0].role !== 'owner' ? { hasOpsAccess: input.hasOpsAccess } : {}),
     ...(input.hasCashAccess !== undefined && existing[0].role !== 'owner' ? { hasCashAccess: input.hasCashAccess } : {}),
+    ...(input.reportsTo !== undefined ? { reportsTo: input.reportsTo } : {}),
     ...(input.unlock ? { failedAttempts: 0, lockedUntil: null, lockoutCount: 0 } : {}),
   };
   if (Object.keys(userUpdates).length > 0) {
@@ -324,11 +358,59 @@ adminRoutes.patch('/users/:id', async (c) => {
       workRole: existing[0].workRole ?? null,
       hasOpsAccess: Boolean(existing[0].hasOpsAccess),
       hasCashAccess: Boolean(existing[0].hasCashAccess),
+      reportsTo: existing[0].reportsTo ?? null,
     },
     after: input,
   });
 
   return c.json({ ok: true });
+});
+
+// Read-only organization tree for Owner and reviewer supervisors only (no phone, PIN, salary, balance, or audit fields)
+adminRoutes.get('/org-chart', async (c) => {
+  const db = c.get('db');
+  const [userRows, assignmentRows, siteRows] = await Promise.all([
+    db
+      .select({
+        id: users.id,
+        name: users.name,
+        role: users.role,
+        workRole: users.workRole,
+        canReviewOthers: users.canReviewOthers,
+        isActive: users.isActive,
+        reportsTo: users.reportsTo,
+      })
+      .from(users)
+      .orderBy(asc(users.role), asc(users.name)),
+    db.select({ supervisorId: supervisorSites.supervisorId, siteId: supervisorSites.siteId }).from(supervisorSites),
+    db.select({ id: sites.id, name: sites.name }).from(sites),
+  ]);
+
+  const siteNameById = new Map(siteRows.map((s) => [s.id, s.name]));
+  const sitesByUser = new Map<string, string[]>();
+  for (const a of assignmentRows) {
+    const sName = siteNameById.get(a.siteId);
+    if (!sName) continue;
+    const list = sitesByUser.get(a.supervisorId) ?? [];
+    list.push(sName);
+    sitesByUser.set(a.supervisorId, list);
+  }
+  for (const list of sitesByUser.values()) {
+    list.sort((a, b) => a.localeCompare(b));
+  }
+
+  return c.json({
+    members: userRows.map((u) => ({
+      id: u.id,
+      name: u.name,
+      role: u.role,
+      workRole: u.workRole ?? null,
+      isReviewer: u.role === 'supervisor' && Boolean(u.canReviewOthers),
+      isActive: Boolean(u.isActive),
+      reportsTo: u.role === 'owner' ? null : (u.reportsTo ?? null),
+      siteNames: u.role === 'owner' ? [] : (sitesByUser.get(u.id) ?? []),
+    })),
+  });
 });
 
 adminRoutes.post('/users/:id/reset-pin', async (c) => {
