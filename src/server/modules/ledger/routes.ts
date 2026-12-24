@@ -132,9 +132,13 @@ ledgerRoutes.get('/transactions', async (c) => {
   let selfBalanceHidden = false;
   if (user.role === 'supervisor') {
     const uRow = (
-      await db.select({ createdAt: users.createdAt }).from(users).where(eq(users.id, user.id)).limit(1)
+      await db
+        .select({ cashCountStartAt: users.cashCountStartAt })
+        .from(users)
+        .where(eq(users.id, user.id))
+        .limit(1)
     )[0];
-    const countMeta = await getSupervisorCashCountMeta(db, user.id, uRow?.createdAt ?? Date.now());
+    const countMeta = await getSupervisorCashCountMeta(db, user.id, uRow?.cashCountStartAt ?? null);
     selfBalanceHidden = countMeta.balanceHidden;
   }
 
@@ -1091,13 +1095,14 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
   const db = c.get('db');
   const userRow = (
     await db
-      .select({ createdAt: users.createdAt })
+      .select({ cashCountStartAt: users.cashCountStartAt })
       .from(users)
       .where(eq(users.id, user.id))
       .limit(1)
   )[0];
+  const cashCountStartAt = userRow?.cashCountStartAt ?? null;
   const [meta, exp] = await Promise.all([
-    getSupervisorCashCountMeta(db, user.id, userRow?.createdAt ?? Date.now()),
+    getSupervisorCashCountMeta(db, user.id, cashCountStartAt),
     computeExpectedCashBalance(db, user.id),
   ]);
 
@@ -1110,6 +1115,8 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
     : meta.recentCounts;
 
   return c.json({
+    enabled: meta.enabled,
+    cashCountStartAt,
     lastCount: safeLastCount,
     firstCountId: meta.firstCount?.id ?? null,
     hasAcceptedBaseline: meta.hasAcceptedBaseline,
@@ -1129,6 +1136,19 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
 ledgerRoutes.post('/cash-counts', async (c) => {
   const user = c.get('user')!;
   const db = c.get('db');
+  const userRow = (
+    await db
+      .select({ cashCountStartAt: users.cashCountStartAt })
+      .from(users)
+      .where(eq(users.id, user.id))
+      .limit(1)
+  )[0];
+  if (userRow?.cashCountStartAt === null || userRow?.cashCountStartAt === undefined) {
+    return c.json(
+      { error: 'Cash counts are turned off for your account. Ask Vikram sir to enable them if needed.' },
+      403
+    );
+  }
   const body = await c.req.json().catch(() => null);
   const parsed = CreateCashCountSchema.safeParse(body);
   if (!parsed.success) {

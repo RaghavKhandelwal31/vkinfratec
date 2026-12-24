@@ -90,6 +90,7 @@ adminRoutes.get('/overview', async (c) => {
           hasOpsAccess: users.hasOpsAccess,
           hasCashAccess: users.hasCashAccess,
           reportsTo: users.reportsTo,
+          cashCountStartAt: users.cashCountStartAt,
           failedAttempts: users.failedAttempts,
           lockedUntil: users.lockedUntil,
           isActive: users.isActive,
@@ -312,6 +313,15 @@ adminRoutes.patch('/users/:id', async (c) => {
   if (input.canReviewSalary !== undefined && existing[0].role !== 'supervisor') {
     return c.json({ error: 'Salary review access can only be toggled for supervisors' }, 400);
   }
+  if (input.cashCountsEnabled !== undefined && existing[0].role !== 'supervisor') {
+    return c.json({ error: 'Cash counts can only be toggled for supervisors' }, 400);
+  }
+  const nextCashCountStartAt =
+    input.cashCountsEnabled === undefined
+      ? undefined
+      : input.cashCountsEnabled
+        ? (existing[0].cashCountStartAt ?? Date.now())
+        : null;
   const nextCanReviewOthers =
     input.canReviewOthers !== undefined ? input.canReviewOthers : Boolean(existing[0].canReviewOthers);
   const salaryUpdate =
@@ -329,6 +339,7 @@ adminRoutes.patch('/users/:id', async (c) => {
     ...(input.workRole !== undefined ? { workRole: input.workRole?.trim() || null } : {}),
     ...(input.hasOpsAccess !== undefined && existing[0].role !== 'owner' ? { hasOpsAccess: input.hasOpsAccess } : {}),
     ...(input.hasCashAccess !== undefined && existing[0].role !== 'owner' ? { hasCashAccess: input.hasCashAccess } : {}),
+    ...(nextCashCountStartAt !== undefined ? { cashCountStartAt: nextCashCountStartAt } : {}),
     ...(input.reportsTo !== undefined ? { reportsTo: input.reportsTo } : {}),
     ...(input.unlock ? { failedAttempts: 0, lockedUntil: null, lockoutCount: 0 } : {}),
   };
@@ -358,9 +369,13 @@ adminRoutes.patch('/users/:id', async (c) => {
       workRole: existing[0].workRole ?? null,
       hasOpsAccess: Boolean(existing[0].hasOpsAccess),
       hasCashAccess: Boolean(existing[0].hasCashAccess),
+      cashCountStartAt: existing[0].cashCountStartAt ?? null,
       reportsTo: existing[0].reportsTo ?? null,
     },
-    after: input,
+    after: {
+      ...input,
+      ...(nextCashCountStartAt !== undefined ? { cashCountStartAt: nextCashCountStartAt } : {}),
+    },
   });
 
   return c.json({ ok: true });
@@ -1076,6 +1091,7 @@ adminRoutes.get('/cash-counts', async (c) => {
         name: users.name,
         phone: users.phone,
         isActive: users.isActive,
+        cashCountStartAt: users.cashCountStartAt,
         createdAt: users.createdAt,
       })
       .from(users)
@@ -1088,10 +1104,10 @@ adminRoutes.get('/cash-counts', async (c) => {
   const supNameMap = new Map(supRows.map((s) => [s.id, s.name]));
   const countById = new Map(allCounts.map((cnt) => [cnt.id, cnt]));
 
-  const actorCreatedAt = supRows.find((s) => s.id === actor.id)?.createdAt ?? now;
+  const actorCashCountStartAt = supRows.find((s) => s.id === actor.id)?.cashCountStartAt ?? null;
   const reviewerMeta =
     actor.role === 'supervisor'
-      ? await getSupervisorCashCountMeta(db, actor.id, actorCreatedAt, now)
+      ? await getSupervisorCashCountMeta(db, actor.id, actorCashCountStartAt, now)
       : null;
   const hideSelf = Boolean(reviewerMeta?.balanceHidden);
 
@@ -1099,7 +1115,7 @@ adminRoutes.get('/cash-counts', async (c) => {
     supRows.map(async (s) => {
       const [exp, meta] = await Promise.all([
         computeExpectedCashBalance(db, s.id),
-        getSupervisorCashCountMeta(db, s.id, s.createdAt, now),
+        getSupervisorCashCountMeta(db, s.id, s.cashCountStartAt ?? null, now),
       ]);
       const redactSelf = hideSelf && s.id === actor.id;
       return {
@@ -1107,6 +1123,8 @@ adminRoutes.get('/cash-counts', async (c) => {
         supervisorName: s.name,
         phone: isOwnerActor ? s.phone : '',
         isActive: s.isActive,
+        cashCountsEnabled: meta.enabled,
+        cashCountStartAt: s.cashCountStartAt ?? null,
         ...(redactSelf ? { balanceHidden: true } : {}),
         expectedCashPaise: redactSelf
           ? null
@@ -1171,13 +1189,21 @@ adminRoutes.post('/cash-counts/request', async (c) => {
 
   const supRow = (
     await db
-      .select({ id: users.id, role: users.role, isActive: users.isActive })
+      .select({
+        id: users.id,
+        role: users.role,
+        isActive: users.isActive,
+        cashCountStartAt: users.cashCountStartAt,
+      })
       .from(users)
       .where(eq(users.id, parsed.data.supervisorId))
       .limit(1)
   )[0];
   if (!supRow || supRow.role !== 'supervisor' || !supRow.isActive) {
     return c.json({ error: 'Selected active supervisor not found' }, 400);
+  }
+  if (supRow.cashCountStartAt === null || supRow.cashCountStartAt === undefined) {
+    return c.json({ error: 'Cash counts are turned off for this supervisor. Enable them in Manage first.' }, 400);
   }
 
   const existing = (
@@ -1549,6 +1575,7 @@ adminRoutes.get('/daily-summary', async (c) => {
         name: users.name,
         phone: users.phone,
         isActive: users.isActive,
+        cashCountStartAt: users.cashCountStartAt,
         createdAt: users.createdAt,
       })
       .from(users)
@@ -1620,10 +1647,10 @@ adminRoutes.get('/daily-summary', async (c) => {
   let overdueCountsCount = 0;
   let pendingSurpriseCountsCount = 0;
 
-  const actorCreatedAt = supRows.find((s) => s.id === actor.id)?.createdAt ?? now;
+  const actorCashCountStartAt = supRows.find((s) => s.id === actor.id)?.cashCountStartAt ?? null;
   const reviewerMeta =
     actor.role === 'supervisor'
-      ? await getSupervisorCashCountMeta(db, actor.id, actorCreatedAt, now)
+      ? await getSupervisorCashCountMeta(db, actor.id, actorCashCountStartAt, now)
       : null;
   const hideSelf = Boolean(reviewerMeta?.balanceHidden);
 
@@ -1633,7 +1660,7 @@ adminRoutes.get('/daily-summary', async (c) => {
       supRows.map(async (s) => {
         const [exp, meta] = await Promise.all([
           computeExpectedCashBalance(db, s.id),
-          getSupervisorCashCountMeta(db, s.id, s.createdAt, now),
+          getSupervisorCashCountMeta(db, s.id, s.cashCountStartAt ?? null, now),
         ]);
         const redactSelf = hideSelf && s.id === actor.id;
         const td = totalsMap.get(s.id) ?? {
@@ -1643,8 +1670,8 @@ adminRoutes.get('/daily-summary', async (c) => {
           totalSpent: 0,
           netBalance: 0,
         };
-        const isOverdue = s.isActive ? meta.isOverdue : false;
-        if (s.isActive) {
+        const isOverdue = s.isActive && meta.enabled ? meta.isOverdue : false;
+        if (s.isActive && meta.enabled) {
           if (isOverdue) overdueCountsCount += 1;
           if (meta.pendingSurpriseRequest) pendingSurpriseCountsCount += 1;
           if (!redactSelf && meta.lastCount && meta.lastCount.differencePaise !== 0) {
@@ -1656,6 +1683,7 @@ adminRoutes.get('/daily-summary', async (c) => {
           supervisorName: s.name,
           phone: isOwnerActor ? s.phone : '',
           isActive: s.isActive,
+          cashCountsEnabled: meta.enabled,
           ...(redactSelf ? { balanceHidden: true } : {}),
           todayCashReceivedPaise: redactSelf ? null : td.cashReceived,
           todayCashSpentPaise: redactSelf ? null : td.cashSpent,
@@ -1669,9 +1697,10 @@ adminRoutes.get('/daily-summary', async (c) => {
           netBalancePaise: redactSelf ? null : td.netBalance,
           siteExpectedCashInHandPaise: redactSelf ? null : exp.siteExpectedPaise,
           ...(salaryVisible && !redactSelf ? { heldSalaryCashPaise: exp.heldSalaryCashPaise } : {}),
-          lastCountDifferencePaise: redactSelf ? null : (meta.lastCount?.differencePaise ?? null),
+          lastCountDifferencePaise:
+            redactSelf || !meta.enabled ? null : (meta.lastCount?.differencePaise ?? null),
           isOverdue,
-          hasPendingSurprise: Boolean(meta.pendingSurpriseRequest),
+          hasPendingSurprise: meta.enabled && Boolean(meta.pendingSurpriseRequest),
         };
       })
     ),

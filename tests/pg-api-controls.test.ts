@@ -342,6 +342,13 @@ describe('Ledger controls, handovers, cash counts, and auth rules on Postgres 17
     const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
     const supCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
 
+    // Enable cash counts for TEST_SUPERVISOR (opt-in by default)
+    await app.request(`/api/admin/users/${TEST_SUPERVISOR.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ cashCountsEnabled: true }),
+    }, env);
+
     // Pending handover blocks cash count
     const hId = ((await (
       await app.request(
@@ -375,7 +382,7 @@ describe('Ledger controls, handovers, cash counts, and auth rules on Postgres 17
     // Void count 1 (last valid count) after 8 days old -> supervisor is overdue again
     await db.update(cashCounts).set({ createdAt: Date.now() - 8 * 86_400_000 }).where(eq(cashCounts.id, c1));
     await app.request(`/api/admin/cash-counts/${c1}/void`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie }, body: JSON.stringify({ reason: 'Recount weekly' }) }, env);
-    await db.update(users).set({ createdAt: Date.now() - 8 * 86_400_000 }).where(eq(users.id, TEST_SUPERVISOR.id));
+    await db.update(users).set({ cashCountStartAt: Date.now() - 8 * 86_400_000 }).where(eq(users.id, TEST_SUPERVISOR.id));
     const st = (await (await app.request('/api/ledger/cash-counts/status', { headers: { Cookie: supCookie } }, env)).json()) as { isOverdue: boolean };
     expect(st.isOverdue).toBe(true);
   });

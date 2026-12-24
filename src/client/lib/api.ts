@@ -25,6 +25,7 @@ export interface ApiUser {
   workRole?: string | null;
   hasOpsAccess?: boolean;
   hasCashAccess?: boolean;
+  cashCountStartAt?: number | null;
 }
 
 export interface ReviewDirectoryResponse {
@@ -208,6 +209,8 @@ export interface SurpriseCountRequestItem {
 }
 
 export interface CashCountStatusResponse {
+  enabled?: boolean;
+  cashCountStartAt?: number | null;
   lastCount: CashCountItem | null;
   firstCountId: string | null;
   hasAcceptedBaseline: boolean;
@@ -230,6 +233,8 @@ export interface AdminCashCountsResponse {
     supervisorName: string;
     phone: string;
     isActive: boolean;
+    cashCountsEnabled?: boolean;
+    cashCountStartAt?: number | null;
     balanceHidden?: boolean;
     expectedCashPaise: number | null;
     siteExpectedCashPaise?: number | null;
@@ -253,6 +258,8 @@ export interface DailySummaryResponse {
     supervisorName: string;
     phone: string;
     isActive: boolean;
+    cashCountsEnabled?: boolean;
+    cashCountStartAt?: number | null;
     balanceHidden?: boolean;
     todayCashReceivedPaise: number | null;
     todayCashSpentPaise: number | null;
@@ -444,6 +451,8 @@ export interface AdminOverview {
     hasOpsAccess?: boolean;
     hasCashAccess?: boolean;
     reportsTo?: string | null;
+    cashCountStartAt?: number | null;
+    lastSeenAt?: number | null;
     failedAttempts: number;
     lockedUntil: number | null;
     isActive: boolean;

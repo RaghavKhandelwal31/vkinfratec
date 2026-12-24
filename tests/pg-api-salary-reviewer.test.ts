@@ -63,6 +63,13 @@ describe('Salary courier flow, privacy, and 39-route reviewer permission matrix 
     const courierCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
     const otherCookie = await loginCookie('9876543211', '2222');
 
+    // Enable cash counts for courier supervisor (opt-in by default)
+    await app.request(`/api/admin/users/${TEST_SUPERVISOR.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ cashCountsEnabled: true }),
+    }, env);
+
     // Payee without app account
     const payeeId = ((await (
       await app.request('/api/salary/payees', { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie }, body: JSON.stringify({ name: 'Raju Mason', note: '' }) }, env)

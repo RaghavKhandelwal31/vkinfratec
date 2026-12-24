@@ -85,9 +85,10 @@ export async function computeExpectedCashBalance(
 export async function getSupervisorCashCountMeta(
   db: AppDatabase,
   supervisorId: string,
-  userCreatedAt: number,
+  cashCountStartAt: number | null,
   now: number = Date.now()
 ) {
+  const enabled = cashCountStartAt !== null && cashCountStartAt !== undefined;
   const [
     recentCounts,
     validLatestRows,
@@ -128,44 +129,71 @@ export async function getSupervisorCashCountMeta(
       )
       .orderBy(asc(cashCounts.createdAt))
       .limit(1),
-    db
-      .select()
-      .from(cashCounts)
-      .where(
-        and(
-          eq(cashCounts.supervisorId, supervisorId),
-          eq(cashCounts.countKind, 'weekly'),
-          isNotNull(cashCounts.voidedAt)
-        )
-      )
-      .orderBy(desc(cashCounts.createdAt))
-      .limit(1),
-    db
-      .select()
-      .from(cashCountRequests)
-      .where(
-        and(eq(cashCountRequests.supervisorId, supervisorId), eq(cashCountRequests.status, 'pending'))
-      )
-      .orderBy(desc(cashCountRequests.requestedAt))
-      .limit(1),
-    hasPendingCashHandover(db, supervisorId),
-    hasPendingCourierSalaryConfirmation(db, supervisorId),
+    enabled
+      ? db
+          .select()
+          .from(cashCounts)
+          .where(
+            and(
+              eq(cashCounts.supervisorId, supervisorId),
+              eq(cashCounts.countKind, 'weekly'),
+              isNotNull(cashCounts.voidedAt)
+            )
+          )
+          .orderBy(desc(cashCounts.createdAt))
+          .limit(1)
+      : Promise.resolve([]),
+    enabled
+      ? db
+          .select()
+          .from(cashCountRequests)
+          .where(
+            and(eq(cashCountRequests.supervisorId, supervisorId), eq(cashCountRequests.status, 'pending'))
+          )
+          .orderBy(desc(cashCountRequests.requestedAt))
+          .limit(1)
+      : Promise.resolve([]),
+    enabled ? hasPendingCashHandover(db, supervisorId) : Promise.resolve(false),
+    enabled ? hasPendingCourierSalaryConfirmation(db, supervisorId) : Promise.resolve(false),
   ]);
 
   const lastCount = validLatestRows[0] ?? null;
   const firstCount = validEarliestRows[0] ?? null;
   const acceptedBaseline = validAcceptedRows[0] ?? null;
-  const pendingSurpriseRequest = pendingSurpriseRows[0] ?? null;
+  const pendingSurpriseRequest = enabled ? (pendingSurpriseRows[0] ?? null) : null;
   const hasAcceptedBaseline = Boolean(acceptedBaseline);
+
+  if (!enabled) {
+    return {
+      enabled: false,
+      lastCount,
+      firstCount,
+      acceptedBaseline,
+      recentCounts,
+      pendingSurpriseRequest: null,
+      hasPendingHandover: false,
+      hasPendingSalaryConfirmation: false,
+      hasAcceptedBaseline,
+      isOverdue: false,
+      voidedWeeklyRecount: false,
+      balanceHidden: false,
+      daysSinceLast: 0,
+    };
+  }
+
   const voidedWeeklyRecount = Boolean(
-    latestVoidedWeeklyRows[0] && latestVoidedWeeklyRows[0].createdAt > (lastCount?.createdAt ?? 0)
+    latestVoidedWeeklyRows[0] &&
+      latestVoidedWeeklyRows[0].createdAt >= cashCountStartAt &&
+      latestVoidedWeeklyRows[0].createdAt > (lastCount?.createdAt ?? 0)
   );
-  const anchorTime = lastCount?.createdAt ?? userCreatedAt;
+  const anchorTime =
+    lastCount && lastCount.createdAt >= cashCountStartAt ? lastCount.createdAt : cashCountStartAt;
   const elapsedMs = Math.max(0, now - anchorTime);
   const isOverdue = elapsedMs >= WEEKLY_COUNT_INTERVAL_MS || voidedWeeklyRecount;
   const balanceHidden = Boolean(pendingSurpriseRequest) || isOverdue;
 
   return {
+    enabled: true,
     lastCount,
     firstCount,
     acceptedBaseline,

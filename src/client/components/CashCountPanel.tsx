@@ -443,6 +443,11 @@ export function CashCountPanel({
                             {lang === 'hi' ? `बाकी (${s.daysSinceLast} दिन)` : `Overdue (${s.daysSinceLast}d)`}
                           </span>
                         ) : null}
+                        {s.cashCountsEnabled === false ? (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-extrabold">
+                            {t.cashCountsOffBadge}
+                          </span>
+                        ) : null}
                         {s.pendingSurpriseRequest ? (
                           <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-extrabold">
                             {t.surpriseRequestedBadge}
@@ -478,7 +483,7 @@ export function CashCountPanel({
                           {t.countDifference}: {formatINR(s.lastCount.differencePaise, true)}
                         </span>
                       ) : null}
-                      {!readOnly && s.isActive && !s.pendingSurpriseRequest ? (
+                      {!readOnly && s.isActive && s.cashCountsEnabled !== false && !s.pendingSurpriseRequest ? (
                         <button
                           type="button"
                           disabled={busy}

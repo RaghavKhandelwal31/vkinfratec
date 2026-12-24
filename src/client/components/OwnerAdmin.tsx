@@ -140,7 +140,7 @@ export function OwnerAdmin({
 
   const handleUpdateUserAccess = async (
     userId: string,
-    patch: { workRole?: string | null; hasOpsAccess?: boolean; hasCashAccess?: boolean; reportsTo?: string | null },
+    patch: { workRole?: string | null; hasOpsAccess?: boolean; hasCashAccess?: boolean; cashCountsEnabled?: boolean; reportsTo?: string | null },
     msg: string
   ) => {
     setActionError('');
@@ -871,6 +871,27 @@ export function OwnerAdmin({
                             {u.hasCashAccess !== false
                               ? (lang === 'hi' ? 'कैश: चालू' : 'Cash: ON')
                               : (lang === 'hi' ? 'कैश: बंद' : 'Cash: OFF')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleUpdateUserAccess(
+                                u.id,
+                                { cashCountsEnabled: u.cashCountStartAt === null || u.cashCountStartAt === undefined },
+                                u.cashCountStartAt === null || u.cashCountStartAt === undefined
+                                  ? `${t.cashCountsUpdatedOn}: ${u.name}`
+                                  : `${t.cashCountsUpdatedOff}: ${u.name}`
+                              )
+                            }
+                            className={`min-h-11 px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                              u.cashCountStartAt !== null && u.cashCountStartAt !== undefined
+                                ? 'bg-amber-100 border-amber-300 text-amber-950'
+                                : 'bg-white border-slate-300 text-slate-500'
+                            }`}
+                          >
+                            {u.cashCountStartAt !== null && u.cashCountStartAt !== undefined
+                              ? t.cashCountsOn
+                              : t.cashCountsOff}
                           </button>
                         </>
                       ) : null}
