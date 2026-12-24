@@ -176,6 +176,7 @@ export function ReviewOthersPanel({
   }, [filters, loadTransactions]);
 
   const handleSummaryNavigate = (target: SummaryTargetScreen) => {
+    if (target.tab === 'ops') return;
     if (target.tab === 'audit') {
       setFilters((prev) => ({
         ...prev,
