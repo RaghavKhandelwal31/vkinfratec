@@ -456,6 +456,8 @@ export const fuelLedgerEntries = pgTable(
     qtyMl: bigint('qty_ml', { mode: 'number' }).notNull().default(0),
     ratePaise: bigint('rate_paise', { mode: 'number' }).notNull().default(0),
     amountPaise: bigint('amount_paise', { mode: 'number' }).notNull().default(0),
+    expectedAmountPaise: bigint('expected_amount_paise', { mode: 'number' }),
+    isAmountFlagged: boolean('is_amount_flagged').notNull().default(false),
     mode: text('mode', { enum: ['cash', 'upi', 'bank'] }),
     vehicleNote: text('vehicle_note').notNull().default(''),
     note: text('note').notNull().default(''),
@@ -537,6 +539,7 @@ export const attendanceLogs = pgTable(
       .references(() => users.id),
     attDate: text('att_date').notNull(),
     status: text('status', { enum: ['present', 'half', 'absent'] }).notNull(),
+    ownerLocked: boolean('owner_locked').notNull().default(false),
     updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   },
   (table) => [
@@ -558,6 +561,7 @@ export const dailyLabourCounts = pgTable(
     attDate: text('att_date').notNull(),
     headcount: integer('headcount').notNull().default(0),
     note: text('note').notNull().default(''),
+    ownerLocked: boolean('owner_locked').notNull().default(false),
     updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   },
   (table) => [uniqueIndex('idx_labour_count_site_date').on(table.siteId, table.attDate)]

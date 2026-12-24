@@ -30,6 +30,19 @@ import {
 } from '../../../shared/schemas';
 import { canViewAll, requireOpsAccess, requireOwner } from '../../middleware/auth';
 import { recordAudit } from '../../lib/audit';
+import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
+
+function shiftIstYmd(ymd: string, deltaDays: number): string {
+  const dt = new Date(`${ymd}T00:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+function isAttendanceEditableBySupervisor(attDate: string): boolean {
+  const today = todayIST();
+  const yesterday = shiftIstYmd(today, -1);
+  return attDate === today || attDate === yesterday;
+}
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = new Map<string, string>([
@@ -405,6 +418,12 @@ opsRoutes.post('/machine-logs', async (c) => {
     supplierRatePaise = Number(sup.dieselRatePaise);
   }
 
+  const dateResult =
+    user.role === 'owner'
+      ? { txnDate: input.logDate, adjusted: false as const }
+      : resolveSupervisorTxnDate(input.logDate);
+  const logDate = dateResult.txnDate;
+
   const now = Date.now();
   const logId = `mlg_${crypto.randomUUID()}`;
   const logRow = {
@@ -412,7 +431,7 @@ opsRoutes.post('/machine-logs', async (c) => {
     siteId: input.siteId,
     machineId: input.machineId,
     supervisorId: user.id,
-    logDate: input.logDate,
+    logDate,
     isStopped: input.isStopped,
     stopReason: input.isStopped ? input.stopReason : '',
     openingTenths,
@@ -438,7 +457,7 @@ opsRoutes.post('/machine-logs', async (c) => {
         supplierId: input.fuelSupplierId ?? null,
         machineLogId: logId,
         supervisorId: user.id,
-        entryDate: input.logDate,
+        entryDate: logDate,
         fuelType: 'diesel',
         entryKind: 'used',
         qtyMl: input.dieselMl,
@@ -455,7 +474,11 @@ opsRoutes.post('/machine-logs', async (c) => {
       entityId: logId,
       actorId: user.id,
       action: 'create',
-      after: { ...logRow, linkedFuelEntryId: fuelEntryId },
+      after: {
+        ...logRow,
+        linkedFuelEntryId: fuelEntryId,
+        ...(dateResult.adjusted ? { claimedDate: dateResult.claimedTxnDate } : {}),
+      },
     });
   });
 
@@ -691,6 +714,24 @@ opsRoutes.post('/fuel', async (c) => {
           ? calcFuelAmountPaise(input.qtyMl, ratePaise)
           : 0;
 
+  const dateResult =
+    user.role === 'owner'
+      ? { txnDate: input.entryDate, adjusted: false as const }
+      : resolveSupervisorTxnDate(input.entryDate);
+  const entryDate = dateResult.txnDate;
+
+  const expectedAmountPaise =
+    input.entryKind !== 'payment' && input.qtyMl > 0 && ratePaise > 0
+      ? calcFuelAmountPaise(input.qtyMl, ratePaise)
+      : null;
+  const isAmountFlagged =
+    user.role !== 'owner' &&
+    expectedAmountPaise !== null &&
+    expectedAmountPaise > 0 &&
+    input.amountPaise !== undefined &&
+    input.amountPaise > 0 &&
+    Math.abs(input.amountPaise - expectedAmountPaise) > expectedAmountPaise * 0.02;
+
   const id = `fl_${crypto.randomUUID()}`;
   const row = {
     id,
@@ -698,19 +739,30 @@ opsRoutes.post('/fuel', async (c) => {
     supplierId: input.supplierId ?? null,
     machineLogId: null,
     supervisorId: user.id,
-    entryDate: input.entryDate,
+    entryDate,
     fuelType: input.fuelType,
     entryKind: input.entryKind,
     qtyMl: input.entryKind === 'payment' ? 0 : input.qtyMl,
     ratePaise: input.entryKind === 'payment' ? 0 : ratePaise,
     amountPaise,
+    expectedAmountPaise,
+    isAmountFlagged,
     mode: input.entryKind === 'payment' ? (input.mode ?? 'bank') : null,
     vehicleNote: input.vehicleNote,
     note: input.note,
     createdAt: Date.now(),
   };
   await db.insert(fuelLedgerEntries).values(row);
-  await recordAudit(db, { entityType: 'fuel_entry', entityId: id, actorId: user.id, action: 'create', after: row });
+  await recordAudit(db, {
+    entityType: 'fuel_entry',
+    entityId: id,
+    actorId: user.id,
+    action: 'create',
+    after: {
+      ...row,
+      ...(dateResult.adjusted ? { claimedDate: dateResult.claimedTxnDate } : {}),
+    },
+  });
   return c.json({ entry: row }, 201);
 });
 
@@ -845,12 +897,18 @@ opsRoutes.post('/materials', async (c) => {
     duplicateChallan = dup.length > 0;
   }
 
+  const dateResult =
+    user.role === 'owner'
+      ? { txnDate: input.entryDate, adjusted: false as const }
+      : resolveSupervisorTxnDate(input.entryDate);
+  const entryDate = dateResult.txnDate;
+
   const id = `mat_${crypto.randomUUID()}`;
   const row = {
     id,
     siteId: input.siteId,
     supervisorId: user.id,
-    entryDate: input.entryDate,
+    entryDate,
     materialType: input.materialType,
     direction: input.direction,
     qtyNum: input.qtyNum,
@@ -863,7 +921,17 @@ opsRoutes.post('/materials', async (c) => {
     createdAt: Date.now(),
   };
   await db.insert(materialEntries).values(row);
-  await recordAudit(db, { entityType: 'material_entry', entityId: id, actorId: user.id, action: 'create', after: { ...row, duplicateChallan } });
+  await recordAudit(db, {
+    entityType: 'material_entry',
+    entityId: id,
+    actorId: user.id,
+    action: 'create',
+    after: {
+      ...row,
+      duplicateChallan,
+      ...(dateResult.adjusted ? { claimedDate: dateResult.claimedTxnDate } : {}),
+    },
+  });
   return c.json({ entry: row, duplicateChallan }, 201);
 });
 
@@ -888,10 +956,19 @@ opsRoutes.put('/materials/:id/photo', async (c) => {
     return c.json({ error: 'Image must be under 2 MB' }, 400);
   }
 
-  const photoKey = `ops/materials/${existing.entryDate}/${existing.id}.${ext}`;
+  // Always write a unique key when replacing so the old photo stays intact in storage (upsert: false)
+  const suffix = existing.photoKey ? `-${crypto.randomUUID().slice(0, 8)}` : '';
+  const photoKey = `ops/materials/${existing.entryDate}/${existing.id}${suffix}.${ext}`;
   await c.get('storage').put(photoKey, bytes, contentType);
   await db.update(materialEntries).set({ photoKey }).where(eq(materialEntries.id, id));
-  await recordAudit(db, { entityType: 'material_entry', entityId: id, actorId: user.id, action: 'photo_upload', after: { photoKey } });
+  await recordAudit(db, {
+    entityType: 'material_entry',
+    entityId: id,
+    actorId: user.id,
+    action: 'photo_upload',
+    before: { photoKey: existing.photoKey },
+    after: { photoKey },
+  });
   return c.json({ photoKey });
 });
 
@@ -1075,21 +1152,39 @@ opsRoutes.put('/attendance', async (c) => {
     return c.json({ error: 'Worker not found for this site' }, 404);
   }
 
+  if (user.role !== 'owner' && !isAttendanceEditableBySupervisor(input.attDate)) {
+    return c.json({ error: 'Only Vikram sir can edit attendance older than yesterday' }, 403);
+  }
+
+  const existing = (
+    await db
+      .select()
+      .from(attendanceLogs)
+      .where(and(eq(attendanceLogs.workerId, input.workerId), eq(attendanceLogs.attDate, input.attDate)))
+      .limit(1)
+  )[0];
+
+  if (user.role !== 'owner' && existing?.ownerLocked) {
+    return c.json({ error: 'Vikram sir has locked this day' }, 403);
+  }
+
   const now = Date.now();
+  const lockFlag = user.role === 'owner' ? true : Boolean(existing?.ownerLocked);
   await db
     .insert(attendanceLogs)
     .values({
-      id: `att_${crypto.randomUUID()}`,
+      id: existing?.id ?? `att_${crypto.randomUUID()}`,
       siteId: input.siteId,
       workerId: input.workerId,
       supervisorId: user.id,
       attDate: input.attDate,
       status: input.status,
+      ownerLocked: lockFlag,
       updatedAt: now,
     })
     .onConflictDoUpdate({
       target: [attendanceLogs.workerId, attendanceLogs.attDate],
-      set: { status: input.status, supervisorId: user.id, updatedAt: now },
+      set: { status: input.status, supervisorId: user.id, ownerLocked: lockFlag, updatedAt: now },
     });
 
   await recordAudit(db, {
@@ -1097,7 +1192,8 @@ opsRoutes.put('/attendance', async (c) => {
     entityId: `${input.workerId}:${input.attDate}`,
     actorId: user.id,
     action: 'mark',
-    after: input,
+    before: existing ? { status: existing.status, ownerLocked: existing.ownerLocked } : null,
+    after: { ...input, ownerLocked: lockFlag },
   });
   return c.json({ ok: true, status: input.status });
 });
@@ -1112,22 +1208,39 @@ opsRoutes.put('/labour-count', async (c) => {
   if (!(await canWriteSite(db, user, input.siteId))) {
     return c.json({ error: 'Not assigned to this site' }, 403);
   }
+  if (user.role !== 'owner' && !isAttendanceEditableBySupervisor(input.attDate)) {
+    return c.json({ error: 'Only Vikram sir can edit labour counts older than yesterday' }, 403);
+  }
+
+  const existing = (
+    await db
+      .select()
+      .from(dailyLabourCounts)
+      .where(and(eq(dailyLabourCounts.siteId, input.siteId), eq(dailyLabourCounts.attDate, input.attDate)))
+      .limit(1)
+  )[0];
+
+  if (user.role !== 'owner' && existing?.ownerLocked) {
+    return c.json({ error: 'Vikram sir has locked this day' }, 403);
+  }
 
   const now = Date.now();
+  const lockFlag = user.role === 'owner' ? true : Boolean(existing?.ownerLocked);
   await db
     .insert(dailyLabourCounts)
     .values({
-      id: `lbc_${crypto.randomUUID()}`,
+      id: existing?.id ?? `lbc_${crypto.randomUUID()}`,
       siteId: input.siteId,
       supervisorId: user.id,
       attDate: input.attDate,
       headcount: input.headcount,
       note: input.note,
+      ownerLocked: lockFlag,
       updatedAt: now,
     })
     .onConflictDoUpdate({
       target: [dailyLabourCounts.siteId, dailyLabourCounts.attDate],
-      set: { headcount: input.headcount, note: input.note, supervisorId: user.id, updatedAt: now },
+      set: { headcount: input.headcount, note: input.note, supervisorId: user.id, ownerLocked: lockFlag, updatedAt: now },
     });
 
   await recordAudit(db, {
@@ -1135,7 +1248,8 @@ opsRoutes.put('/labour-count', async (c) => {
     entityId: `labour:${input.siteId}:${input.attDate}`,
     actorId: user.id,
     action: 'labour_count',
-    after: input,
+    before: existing ? { headcount: existing.headcount, note: existing.note, ownerLocked: existing.ownerLocked } : null,
+    after: { ...input, ownerLocked: lockFlag },
   });
   return c.json({ ok: true, headcount: input.headcount });
 });

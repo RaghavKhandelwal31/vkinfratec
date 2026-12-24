@@ -9,6 +9,7 @@ import {
   cashHandovers,
   categories,
   correctionRequests,
+  fuelLedgerEntries,
   heads,
   reviewerNotes,
   sites,
@@ -1599,6 +1600,12 @@ adminRoutes.get('/daily-summary', async (c) => {
     .from(reviewerNotes);
   const reviewerNotesCount = Number(reviewerNotesCountRow[0]?.count ?? 0);
 
+  const fuelMismatchRow = await db
+    .select({ count: sql<number>`COUNT(*)` })
+    .from(fuelLedgerEntries)
+    .where(and(isNull(fuelLedgerEntries.cancelledAt), eq(fuelLedgerEntries.isAmountFlagged, true)));
+  const fuelAmountMismatchCount = Number(fuelMismatchRow[0]?.count ?? 0);
+
   return c.json({
     today,
     salaryVisible,
@@ -1614,6 +1621,7 @@ adminRoutes.get('/daily-summary', async (c) => {
       overdueCountsCount,
       pendingSurpriseCountsCount,
       reviewerNotesCount,
+      fuelAmountMismatchCount,
       ...(salaryPending ?? {}),
     },
   });

@@ -399,30 +399,30 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
     expect(wRes.status).toBe(201);
     const workerId = ((await wRes.json()) as { worker: { id: string } }).worker.id;
 
-    // Mark present, then overwrite same day to half-day -> monthly total = 0.5
+    // Mark historical attendance as Owner (supervisors can only edit today or yesterday)
     await app.request(
       '/api/ops/attendance',
-      { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: supCookie }, body: JSON.stringify({ siteId: TEST_SITE.id, workerId, attDate: '2026-12-20', status: 'present' }) },
+      { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie }, body: JSON.stringify({ siteId: TEST_SITE.id, workerId, attDate: '2026-12-20', status: 'present' }) },
       env
     );
     await app.request(
       '/api/ops/attendance',
-      { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: supCookie }, body: JSON.stringify({ siteId: TEST_SITE.id, workerId, attDate: '2026-12-20', status: 'half' }) },
+      { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie }, body: JSON.stringify({ siteId: TEST_SITE.id, workerId, attDate: '2026-12-20', status: 'half' }) },
       env
     );
     await app.request(
       '/api/ops/attendance',
-      { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: supCookie }, body: JSON.stringify({ siteId: TEST_SITE.id, workerId, attDate: '2026-12-21', status: 'present' }) },
+      { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie }, body: JSON.stringify({ siteId: TEST_SITE.id, workerId, attDate: '2026-12-21', status: 'present' }) },
       env
     );
     await app.request(
       '/api/ops/labour-count',
-      { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: supCookie }, body: JSON.stringify({ siteId: TEST_SITE.id, attDate: '2026-12-20', headcount: 7 }) },
+      { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie }, body: JSON.stringify({ siteId: TEST_SITE.id, attDate: '2026-12-20', headcount: 7 }) },
       env
     );
     await app.request(
       '/api/ops/labour-count',
-      { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: supCookie }, body: JSON.stringify({ siteId: TEST_SITE.id, attDate: '2026-12-21', headcount: 5 }) },
+      { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie }, body: JSON.stringify({ siteId: TEST_SITE.id, attDate: '2026-12-21', headcount: 5 }) },
       env
     );
 
@@ -461,12 +461,12 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
     );
     const supplierId = ((await supRes.json()) as { supplier: { id: string } }).supplier.id;
 
-    // Bug #4: Leaving rate blank on inward fuel must NOT invent ratePaise/amountPaise
+    // Bug #4: Leaving rate blank on inward fuel must NOT invent ratePaise/amountPaise (Owner backfills Nov 15)
     const blankRateRes = await app.request(
       '/api/ops/fuel',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
         body: JSON.stringify({
           siteId: TEST_SITE.id,
           supplierId,
@@ -504,12 +504,12 @@ describe('Site Operations (/api/ops/*) on Postgres 17', () => {
     const machine = ((await mRes.json()) as { machine: { id: string; ownership: string } }).machine;
     expect(machine.ownership).toBe('rented');
 
-    // Bug #3: Direct machine fill from Pump A (20 L * ₹100 = ₹2,000 = 200_000 paise) updates supplierSummary & summary
+    // Bug #3: Direct machine fill from Pump A (20 L * ₹100 = ₹2,000 = 200_000 paise) updates supplierSummary & summary (Owner backfills Dec 5)
     const logRes = await app.request(
       '/api/ops/machine-logs',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Cookie: supCookie },
+        headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
         body: JSON.stringify({
           siteId: TEST_SITE.id,
           machineId: machine.id,

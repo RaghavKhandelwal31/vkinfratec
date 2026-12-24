@@ -272,6 +272,7 @@ export interface DailySummaryResponse {
     overdueCountsCount: number;
     pendingSurpriseCountsCount: number;
     reviewerNotesCount?: number;
+    fuelAmountMismatchCount?: number;
     salaryAwaitingCourierCount?: number;
     salaryOverdueDepositCount?: number;
     salaryMismatchCount?: number;

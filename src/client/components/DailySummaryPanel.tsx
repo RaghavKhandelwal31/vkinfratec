@@ -18,6 +18,7 @@ export type SummaryTargetScreen =
   | { tab: 'handovers' }
   | { tab: 'counts' }
   | { tab: 'salary' }
+  | { tab: 'ops' }
   | { tab: 'audit'; supervisorId?: string; onlyUnverified?: boolean };
 
 interface DailySummaryPanelProps {
@@ -157,6 +158,19 @@ export function DailySummaryPanel({
             target: { tab: 'salary' as const },
           },
         ]),
+    ...((pending?.fuelAmountMismatchCount ?? 0) > 0
+      ? [
+          {
+            key: 'fuel-mismatch',
+            label: lang === 'hi' ? 'डीज़ल बिल अंतर (>2%)' : 'Fuel bill mismatch (>2%)',
+            sublabel: lang === 'hi' ? 'लीटर × रेट और दर्ज रकम अलग' : 'Entered amount differs from litres × rate',
+            count: pending?.fuelAmountMismatchCount ?? 0,
+            urgent: true,
+            Icon: AlertTriangle,
+            target: { tab: 'ops' as const },
+          },
+        ]
+      : []),
   ];
 
   return (
