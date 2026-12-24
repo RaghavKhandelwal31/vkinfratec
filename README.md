@@ -51,7 +51,9 @@ Apply migrations only when you explicitly confirm the exact database hostname fr
 npm run db:migrate:pg -- --confirm-target=<database-host>
 ```
 
-Applied filenames are recorded in the `schema_migrations` table, so re-running is safe and idempotent.
+Applied filenames are recorded in `public.schema_migrations` (with Row Level Security enabled), so re-running is safe and idempotent.
+
+For **production** migrations when `DATABASE_URL` is not set locally, apply the exact SQL of the new file through the Supabase MCP `apply_migration` tool **before** deploying the code, then insert the matching `.sql` filename row into `public.schema_migrations` (and confirm RLS is enabled on all public tables) so `npm run db:migrate:pg` stays accurate.
 
 ## First Owner Account
 
@@ -64,12 +66,12 @@ npm run owner:reset-pin
 
 ## Production Deployment (Vercel)
 
-Production deploys **only** through Vercel. `npm run deploy` is intentionally disabled so nobody accidentally deploys to the legacy Cloudflare target.
+Production deploys **only** through Vercel using the **Vercel CLI** from a clean checkout (the Vercel project is **not** Git-linked, so pushing to `main` does not trigger automatic deployments). `npm run deploy` is intentionally disabled so nobody accidentally deploys to the legacy Cloudflare target.
 
-1. Push reviewed commits to your branch or merge into `main` (Vercel auto-deploys connected branches, or run `npx vercel deploy --prod` manually when authorized).
-2. Confirm any new `drizzle-pg/*.sql` migrations have been reviewed, backed up, and applied before promoting code that relies on new columns/tables.
+1. **Database first:** Back up production tables outside the repository, then apply any new `drizzle-pg/*.sql` migration through the Supabase MCP `apply_migration` tool and record its exact `.sql` filename in `public.schema_migrations`.
+2. **Code second (clean checkout):** Create a detached `git worktree` of the reviewed commit outside the repository, copy only `.vercel/project.json` into it, run `npx vercel --prod --yes` from that folder, and delete the temporary worktree afterwards so no local or untracked files are uploaded.
 3. Verify read-only endpoints after deployment:
-   - `/` returns `200`
+   - `/` returns `200` and serves the updated `/assets/*.js` and `/assets/*.css` hashes
    - `/sw.js` returns `200` with the expected cache version
    - `/api/health` returns `200`
    - `/api/auth/session` returns `200` with `{"user":null}`
@@ -77,8 +79,8 @@ Production deploys **only** through Vercel. `npm run deploy` is intentionally di
 
 ## Rollback
 
-- **Code rollback:** Promote the previous known-good deployment in the Vercel dashboard (Deployments → Promote to Production) or via `vercel rollback`. Additive schema migrations keep older code compatible.
-- **Database rollback:** Never run destructive resets automatically. Use Supabase Dashboard backups / Point-in-Time Recovery (if enabled on your plan) or restore from an exported SQL backup after confirming maintenance mode so new entries are not lost.
+- **Code rollback:** Promote the previous known-good production deployment in the Vercel dashboard (Deployments → Promote to Production) or via `vercel rollback` / Vercel MCP. Verify that the previous asset filenames are served again. Additive schema migrations keep older code compatible.
+- **Database rollback:** Never run destructive resets automatically. Use Supabase Dashboard backups / Point-in-Time Recovery (if enabled on your plan) or restore from a saved backup outside the repository after confirming maintenance mode so new entries are not lost.
 
 ## Backups
 
