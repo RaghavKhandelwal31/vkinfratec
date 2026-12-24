@@ -1,3 +1,6 @@
-# Copy to .dev.vars for local wrangler/vite dev
-# Generate a random 32+ char secret for production via: wrangler secret put SESSION_SECRET
-SESSION_SECRET=dev-only-change-in-production-vkinfratec-32chars
+# Environment variable names required for Vercel + Supabase runtime (leave blank here; never commit real values)
+DATABASE_URL=
+SESSION_SECRET=
+SUPABASE_URL=
+SUPABASE_SERVICE_ROLE_KEY=
+SUPABASE_STORAGE_BUCKET=

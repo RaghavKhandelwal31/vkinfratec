@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json --noEmit",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate",
+    "db:migrate:pg": "node scripts/migrate-pg.mjs",
     "legacy:d1-migrate-local": "wrangler d1 migrations apply vkinfratec-db --local",
     "legacy:d1-migrate-remote": "wrangler d1 migrations apply vkinfratec-db --remote",
     "owner:create": "node scripts/create-owner.ts",
