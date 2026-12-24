@@ -64,6 +64,7 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             workRole: string | null;
             hasOpsAccess: boolean;
             hasCashAccess: boolean;
+            cashCountStartAt: number | null;
             isActive: boolean;
           }
         | undefined;
@@ -81,6 +82,7 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             workRole: users.workRole,
             hasOpsAccess: users.hasOpsAccess,
             hasCashAccess: users.hasCashAccess,
+            cashCountStartAt: users.cashCountStartAt,
             isActive: users.isActive,
           })
           .from(users)
@@ -106,6 +108,7 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
           workRole: found.workRole ?? null,
           hasOpsAccess: found.role === 'owner' ? true : Boolean(found.hasOpsAccess),
           hasCashAccess: found.role === 'owner' ? true : Boolean(found.hasCashAccess),
+          cashCountStartAt: found.role === 'owner' ? null : (found.cashCountStartAt ?? null),
         });
         if (c.req.path !== '/api/auth/logout' && c.req.path !== '/api/auth/login') {
           const renewedToken = await signSessionToken(

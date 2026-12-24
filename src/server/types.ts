@@ -39,6 +39,7 @@ export interface SessionUser {
   workRole?: string | null;
   hasOpsAccess?: boolean;
   hasCashAccess?: boolean;
+  cashCountStartAt?: number | null;
 }
 
 export interface AppVariables {

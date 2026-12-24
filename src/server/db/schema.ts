@@ -27,6 +27,8 @@ export const users = pgTable('users', {
   hasOpsAccess: boolean('has_ops_access').notNull().default(true),
   hasCashAccess: boolean('has_cash_access').notNull().default(true),
   reportsTo: text('reports_to'),
+  cashCountStartAt: bigint('cash_count_start_at', { mode: 'number' }),
+  lastSeenAt: bigint('last_seen_at', { mode: 'number' }),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: bigint('created_at', { mode: 'number' }).notNull(),
 });
