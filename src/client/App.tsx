@@ -651,71 +651,71 @@ export function App() {
   const showSupervisorHandovers = canUseCash && (isOwner || handovers.length > 0 || activeTab === 'handovers');
   const showSupervisorCounts = canUseCash && (isOwner || supervisorCashCountsEnabled);
 
-  const drawerItems: NavDrawerItem[] = [
-    ...(canUseOps
-      ? [
-          {
-            id: 'ops',
-            label: lang === 'hi' ? 'साइट काम (मशीन / माल / हाज़िरी)' : 'Daily Work',
-            Icon: Truck,
-            section: 'work' as const,
-          },
-        ]
-      : []),
-    ...(isOwner
-      ? [
-          { id: 'summary', label: t.tabDailySummary, Icon: LayoutDashboard, section: 'cash' as const },
-          { id: 'review', label: t.tabDailyReview, Icon: ClipboardCheck, badge: reviewEntries.length, section: 'cash' as const },
-          { id: 'audit', label: t.tabOwnerAudit, Icon: ClipboardList, section: 'cash' as const },
-        ]
-      : []),
-    ...(canUseCash
-      ? [{ id: 'entry', label: t.tabEntry, Icon: PlusCircle, section: 'cash' as const }]
-      : []),
-    ...(!isOwner && canUseCash
-      ? [{ id: 'history', label: t.tabHistory, Icon: ClipboardList, badge: visibleOutbox.length, section: 'cash' as const }]
-      : []),
-    ...(showSupervisorHandovers
-      ? [{ id: 'handovers', label: t.tabHandovers, Icon: HandCoins, badge: pendingHandoverBadge, section: 'cash' as const }]
-      : []),
-    ...(showSupervisorCounts
-      ? [{ id: 'counts', label: t.tabCashCount, Icon: Calculator, badge: countBadge, section: 'cash' as const }]
-      : []),
-    ...(isOwner
-      ? [{ id: 'salary', label: t.tabSalary, Icon: Banknote, badge: salaryPendingBadge, section: 'cash' as const }]
-      : []),
-    ...(!isOwner && (courierWaitingCount > 0 || activeTab === 'courier-salary')
-      ? [
-          {
-            id: 'courier-salary',
-            label: lang === 'hi' ? 'वेतन नकद' : 'Salary Cash',
-            Icon: Banknote,
-            badge: courierWaitingCount,
-            section: 'cash' as const,
-          },
-        ]
-      : []),
-    ...(!isOwner && bootstrap.user.canReviewOthers
-      ? [
-          {
-            id: 'review-others',
-            label: t.tabReviewOthers,
-            Icon: Eye,
-            accent: 'indigo' as const,
-            section: 'cash' as const,
-          },
-        ]
-      : []),
-    ...(!isOwner && mySalaryData?.payee
-      ? [{ id: 'my-salary', label: t.tabMySalary, Icon: Banknote, section: 'cash' as const }]
-      : []),
-    ...(isOwner || bootstrap.user.canReviewOthers
-      ? [{ id: 'team', label: t.tabTeam, Icon: Users, section: 'settings' as const }]
-      : []),
-    ...(isOwner
-      ? [{ id: 'admin', label: t.tabAdmin, Icon: Settings, section: 'settings' as const }]
-      : []),
-  ];
+  const drawerItems: NavDrawerItem[] = isOwner
+    ? [
+        { id: 'summary', label: t.tabDailySummary, Icon: LayoutDashboard, section: 'main' as const },
+        { id: 'audit', label: t.tabOwnerAudit, Icon: ClipboardList, section: 'main' as const },
+        { id: 'review', label: t.tabDailyReview, Icon: ClipboardCheck, badge: reviewEntries.length, section: 'main' as const },
+        { id: 'handovers', label: t.tabHandovers, Icon: HandCoins, badge: pendingHandoverBadge, section: 'main' as const },
+        { id: 'ops', label: lang === 'hi' ? 'साइट काम (मशीन / माल / हाज़िरी)' : 'Daily Work', Icon: Truck, section: 'main' as const },
+        { id: 'counts', label: t.tabCashCount, Icon: Calculator, badge: countBadge, section: 'more' as const },
+        { id: 'salary', label: t.tabSalary, Icon: Banknote, badge: salaryPendingBadge, section: 'more' as const },
+        { id: 'team', label: t.tabTeam, Icon: Users, section: 'more' as const },
+        { id: 'admin', label: t.tabAdmin, Icon: Settings, section: 'more' as const },
+        { id: 'entry', label: t.tabEntry, Icon: PlusCircle, section: 'more' as const },
+      ]
+    : [
+        ...(bootstrap.user.canReviewOthers
+          ? [
+              {
+                id: 'review-others',
+                label: t.tabReviewOthers,
+                Icon: Eye,
+                accent: 'indigo' as const,
+                section: 'main' as const,
+              },
+            ]
+          : []),
+        ...(canUseCash
+          ? [
+              { id: 'entry', label: t.tabEntry, Icon: PlusCircle, section: 'cash' as const },
+              { id: 'history', label: t.tabHistory, Icon: ClipboardList, badge: visibleOutbox.length, section: 'cash' as const },
+            ]
+          : []),
+        ...(showSupervisorHandovers
+          ? [{ id: 'handovers', label: t.tabHandovers, Icon: HandCoins, badge: pendingHandoverBadge, section: 'cash' as const }]
+          : []),
+        ...(canUseOps
+          ? [
+              {
+                id: 'ops',
+                label: lang === 'hi' ? 'साइट काम (मशीन / माल / हाज़िरी)' : 'Daily Work',
+                Icon: Truck,
+                section: bootstrap.user.canReviewOthers ? ('main' as const) : ('work' as const),
+              },
+            ]
+          : []),
+        ...(showSupervisorCounts
+          ? [{ id: 'counts', label: t.tabCashCount, Icon: Calculator, badge: countBadge, section: 'more' as const }]
+          : []),
+        ...(courierWaitingCount > 0 || activeTab === 'courier-salary'
+          ? [
+              {
+                id: 'courier-salary',
+                label: lang === 'hi' ? 'वेतन नकद' : 'Salary Cash',
+                Icon: Banknote,
+                badge: courierWaitingCount,
+                section: 'more' as const,
+              },
+            ]
+          : []),
+        ...(mySalaryData?.payee
+          ? [{ id: 'my-salary', label: t.tabMySalary, Icon: Banknote, section: 'more' as const }]
+          : []),
+        ...(bootstrap.user.canReviewOthers
+          ? [{ id: 'team', label: t.tabTeam, Icon: Users, section: 'more' as const }]
+          : []),
+      ];
   const totalMenuBadge = drawerItems.reduce((sum, it) => sum + (it.badge ?? 0), 0);
   const activeItemLabel = drawerItems.find((it) => it.id === activeTab)?.label ?? t.appTitle;
 

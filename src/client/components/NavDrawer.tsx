@@ -8,7 +8,7 @@ export interface NavDrawerItem {
   Icon: LucideIcon;
   badge?: number;
   accent?: 'amber' | 'indigo';
-  section: 'cash' | 'work' | 'settings';
+  section: 'main' | 'cash' | 'work' | 'more' | 'settings';
 }
 
 interface NavDrawerProps {
@@ -50,8 +50,10 @@ export function NavDrawer({
   if (!open) return null;
 
   const sections: Array<{ key: NavDrawerItem['section']; title: string }> = [
+    { key: 'main', title: lang === 'hi' ? 'मुख्य' : 'Main' },
     { key: 'work', title: lang === 'hi' ? 'साइट काम' : 'Site Work' },
     { key: 'cash', title: lang === 'hi' ? 'पैसा और हिसाब' : 'Money & Cash' },
+    { key: 'more', title: lang === 'hi' ? 'अधिक' : 'More' },
     { key: 'settings', title: lang === 'hi' ? 'सेटिंग्स' : 'Settings' },
   ];
 
