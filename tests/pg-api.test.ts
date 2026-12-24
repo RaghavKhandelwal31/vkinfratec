@@ -385,6 +385,13 @@ describe('Postgres API integration (Vercel + Supabase)', () => {
       (await app.request(`/api/salary/payments/${salId}/courier-confirm`, { method: 'POST', headers: { Cookie: revCookie } }, env)).status
     ).toBe(200);
 
+    // Enable cash counts for TEST_SUPERVISOR (opt-in by default)
+    await app.request(
+      `/api/admin/users/${TEST_SUPERVISOR.id}`,
+      { method: 'PATCH', headers: { 'Content-Type': 'application/json', Cookie: ownerCookie }, body: JSON.stringify({ cashCountsEnabled: true }) },
+      env
+    );
+
     // Surprise count requested on reviewer -> blind count hides own figures
     expect(
       (
