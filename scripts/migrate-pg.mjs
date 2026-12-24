@@ -48,6 +48,14 @@ export function assertConfirmTarget(databaseUrl, confirmTarget) {
   return host;
 }
 
+export const SCHEMA_MIGRATIONS_DDL = `
+  CREATE TABLE IF NOT EXISTS schema_migrations (
+    filename text PRIMARY KEY,
+    applied_at bigint NOT NULL
+  );
+  ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;
+`;
+
 export function listMigrationFiles(dirPath) {
   return readdirSync(dirPath)
     .filter((f) => f.endsWith('.sql'))
@@ -112,12 +120,7 @@ async function main() {
   try {
     const executor = {
       async getApplied() {
-        await sqlClient.unsafe(`
-          CREATE TABLE IF NOT EXISTS schema_migrations (
-            filename text PRIMARY KEY,
-            applied_at bigint NOT NULL
-          )
-        `);
+        await sqlClient.unsafe(SCHEMA_MIGRATIONS_DDL);
         const rows = await sqlClient.unsafe('SELECT filename FROM schema_migrations ORDER BY filename');
         return rows.map((r) => String(r.filename));
       },

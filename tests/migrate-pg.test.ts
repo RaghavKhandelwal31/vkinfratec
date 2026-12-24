@@ -6,6 +6,7 @@ import {
   listMigrationFiles,
   parseDatabaseHost,
   runPgMigrations,
+  SCHEMA_MIGRATIONS_DDL,
 } from '../scripts/migrate-pg.mjs';
 
 describe('Postgres migration runner (scripts/migrate-pg.mjs)', () => {
@@ -22,12 +23,7 @@ describe('Postgres migration runner (scripts/migrate-pg.mjs)', () => {
   function makeExecutor(client: PGlite) {
     return {
       async getApplied() {
-        await client.exec(`
-          CREATE TABLE IF NOT EXISTS schema_migrations (
-            filename text PRIMARY KEY,
-            applied_at bigint NOT NULL
-          )
-        `);
+        await client.exec(SCHEMA_MIGRATIONS_DDL);
         const res = await client.query<{ filename: string }>('SELECT filename FROM schema_migrations ORDER BY filename');
         return res.rows.map((r) => r.filename);
       },
@@ -79,5 +75,10 @@ describe('Postgres migration runner (scripts/migrate-pg.mjs)', () => {
     const second = await runPgMigrations({ dirPath, dryRun: false, executor, log: () => undefined });
     expect(second.pending).toEqual([]);
     expect(second.applied).toEqual([]);
+
+    const rlsRes = await pg.query<{ relrowsecurity: boolean }>(
+      "SELECT relrowsecurity FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'schema_migrations'"
+    );
+    expect(rlsRes.rows[0]?.relrowsecurity).toBe(true);
   });
 });

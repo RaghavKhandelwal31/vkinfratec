@@ -11,6 +11,7 @@ export interface RunPgMigrationsOptions {
   log?: (msg: string) => void;
 }
 
+export const SCHEMA_MIGRATIONS_DDL: string;
 export function parseDatabaseHost(databaseUrl: string): string;
 export function parseMigrateArgs(argv: string[]): { dryRun: boolean; confirmTarget: string };
 export function assertConfirmTarget(databaseUrl: string, confirmTarget: string): string;
