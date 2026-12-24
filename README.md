@@ -64,6 +64,12 @@ npm run owner:create
 npm run owner:reset-pin
 ```
 
+## Simplification Switches & Last Active
+
+- **Optional Cash Counts (`users.cash_count_start_at`):** Cash counts are **off by default** (`NULL`) for every supervisor so new or existing supervisors are never marked overdue or shown hidden balances unless the Owner explicitly turns **Cash Counts: ON** in **Manage**. Enabling it sets `cash_count_start_at` to that moment, making the first weekly count due **7 days later** (unless a surprise count is requested). Turning it back off keeps all existing counts and history visible to the Owner while removing reminders, handover blocks, and Daily Summary pending items.
+- **Minimal Supervisor Menu:** By default, a supervisor with no special flags or history sees only **New Entry** and **My Entries**. **Handovers** appears once they have any pending or past handover, **Daily Work** only with Daily Work access, **Salary** only for a linked payee, **Salary Cash** only when a courier job is waiting, **Review Others** only for a reviewer, and **Cash Count** only when enabled by the Owner.
+- **Last Active (`users.last_seen_at`):** Updated non-blockingly at most once every 10 minutes per authenticated user via a conditional `UPDATE`, and visible **only** to the Owner inside **Manage** in India time (`Asia/Kolkata`) or `Never`.
+
 ## Production Deployment (Vercel)
 
 Production deploys **only** through Vercel using the **Vercel CLI** from a clean checkout (the Vercel project is **not** Git-linked, so pushing to `main` does not trigger automatic deployments). `npm run deploy` is intentionally disabled so nobody accidentally deploys to the legacy Cloudflare target.
