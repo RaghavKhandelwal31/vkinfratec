@@ -11,15 +11,10 @@ import {
 import { canViewSalary, requireAuth, requireOwner, requireOwnerOrSalaryReviewer } from '../../middleware/auth';
 import { insertAuditOnce, recordAudit, recordReviewerAccessOnce } from '../../lib/audit';
 import { csvCell } from '../../lib/csv';
+import { normalizeDeclaredImageType, sniffImageType } from '../../lib/imageMagic';
 import { computeSalarySummaries } from './helpers';
 
 const MAX_SALARY_PHOTO_BYTES = 2 * 1024 * 1024;
-const ALLOWED_IMAGE_TYPES = new Map<string, string>([
-  ['image/jpeg', 'jpg'],
-  ['image/jpg', 'jpg'],
-  ['image/png', 'png'],
-  ['image/webp', 'webp'],
-]);
 
 export const salaryRoutes = new Hono<AppEnv>();
 salaryRoutes.use('*', requireAuth);
@@ -356,9 +351,8 @@ salaryRoutes.put('/payments/:id/proof', requireOwner, async (c) => {
     return c.json({ error: 'Proof photo already attached' }, 409);
   }
 
-  const contentType = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-  const ext = ALLOWED_IMAGE_TYPES.get(contentType);
-  if (!ext) {
+  const declaredType = normalizeDeclaredImageType(c.req.header('content-type') ?? '');
+  if (!declaredType) {
     return c.json({ error: 'Only JPEG, PNG, or WebP proof images are allowed' }, 400);
   }
 
@@ -367,8 +361,13 @@ salaryRoutes.put('/payments/:id/proof', requireOwner, async (c) => {
     return c.json({ error: 'Proof image must be under 2 MB' }, 400);
   }
 
-  const proofPhotoKey = `salary-proofs/${existing.month}/${existing.id}.${ext}`;
-  await c.get('storage').put(proofPhotoKey, bytes, contentType);
+  const sniffed = sniffImageType(bytes);
+  if (!sniffed || sniffed.contentType !== declaredType) {
+    return c.json({ error: 'Invalid image file content; only real JPEG, PNG, or WebP images are allowed' }, 400);
+  }
+
+  const proofPhotoKey = `salary-proofs/${existing.month}/${existing.id}.${sniffed.ext}`;
+  await c.get('storage').put(proofPhotoKey, bytes, sniffed.contentType);
 
   const now = Date.now();
   await db
@@ -711,9 +710,8 @@ salaryRoutes.post('/payments/:id/courier-deposit', async (c) => {
     return c.json({ error: 'Deposit slip photo is required' }, 400);
   }
 
-  const contentType = (fileEntry.type || '').split(';')[0]?.trim().toLowerCase() ?? '';
-  const ext = ALLOWED_IMAGE_TYPES.get(contentType);
-  if (!ext) {
+  const declaredType = normalizeDeclaredImageType(fileEntry.type || '');
+  if (!declaredType) {
     return c.json({ error: 'Deposit slip must be JPEG, PNG, or WebP image' }, 400);
   }
 
@@ -722,8 +720,13 @@ salaryRoutes.post('/payments/:id/courier-deposit', async (c) => {
     return c.json({ error: 'Deposit slip photo must be under 2 MB' }, 400);
   }
 
-  const depositSlipKey = `salary-slips/${existing.month}/${existing.id}.${ext}`;
-  await c.get('storage').put(depositSlipKey, bytes, contentType);
+  const sniffed = sniffImageType(bytes);
+  if (!sniffed || sniffed.contentType !== declaredType) {
+    return c.json({ error: 'Invalid deposit slip content; only real JPEG, PNG, or WebP images are allowed' }, 400);
+  }
+
+  const depositSlipKey = `salary-slips/${existing.month}/${existing.id}.${sniffed.ext}`;
+  await c.get('storage').put(depositSlipKey, bytes, sniffed.contentType);
 
   const now = Date.now();
   const isMismatch = depositedAmountPaise !== existing.amountPaise;
@@ -946,6 +949,7 @@ salaryRoutes.get('/payments/:id/proof', async (c) => {
     headers: {
       'Content-Type': obj.contentType || 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 });
@@ -980,6 +984,7 @@ salaryRoutes.get('/payments/:id/deposit-slip', async (c) => {
     headers: {
       'Content-Type': obj.contentType || 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 });

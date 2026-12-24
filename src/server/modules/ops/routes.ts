@@ -30,6 +30,7 @@ import {
 } from '../../../shared/schemas';
 import { canViewAll, requireOpsAccess, requireOwner } from '../../middleware/auth';
 import { recordAudit } from '../../lib/audit';
+import { normalizeDeclaredImageType, sniffImageType } from '../../lib/imageMagic';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 
 function shiftIstYmd(ymd: string, deltaDays: number): string {
@@ -45,12 +46,6 @@ function isAttendanceEditableBySupervisor(attDate: string): boolean {
 }
 
 const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
-const ALLOWED_IMAGE_TYPES = new Map<string, string>([
-  ['image/jpeg', 'jpg'],
-  ['image/jpg', 'jpg'],
-  ['image/png', 'png'],
-  ['image/webp', 'webp'],
-]);
 
 function monthBounds(ym: string): { start: string; end: string } {
   const [yStr, mStr] = ym.split('-');
@@ -947,19 +942,23 @@ opsRoutes.put('/materials/:id/photo', async (c) => {
     return c.json({ error: 'Photo already uploaded' }, 403);
   }
 
-  const contentType = (c.req.header('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
-  const ext = ALLOWED_IMAGE_TYPES.get(contentType);
-  if (!ext) return c.json({ error: 'Only JPEG, PNG, or WebP images are allowed' }, 400);
+  const declaredType = normalizeDeclaredImageType(c.req.header('content-type') ?? '');
+  if (!declaredType) return c.json({ error: 'Only JPEG, PNG, or WebP images are allowed' }, 400);
 
   const bytes = await c.req.arrayBuffer();
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_PHOTO_BYTES) {
     return c.json({ error: 'Image must be under 2 MB' }, 400);
   }
 
+  const sniffed = sniffImageType(bytes);
+  if (!sniffed || sniffed.contentType !== declaredType) {
+    return c.json({ error: 'Invalid image file content; only real JPEG, PNG, or WebP images are allowed' }, 400);
+  }
+
   // Always write a unique key when replacing so the old photo stays intact in storage (upsert: false)
   const suffix = existing.photoKey ? `-${crypto.randomUUID().slice(0, 8)}` : '';
-  const photoKey = `ops/materials/${existing.entryDate}/${existing.id}${suffix}.${ext}`;
-  await c.get('storage').put(photoKey, bytes, contentType);
+  const photoKey = `ops/materials/${existing.entryDate}/${existing.id}${suffix}.${sniffed.ext}`;
+  await c.get('storage').put(photoKey, bytes, sniffed.contentType);
   await db.update(materialEntries).set({ photoKey }).where(eq(materialEntries.id, id));
   await recordAudit(db, {
     entityType: 'material_entry',
@@ -984,7 +983,11 @@ opsRoutes.get('/materials/:id/photo', async (c) => {
   const obj = await c.get('storage').get(existing.photoKey);
   if (!obj) return c.json({ error: 'Photo missing in storage' }, 404);
   return new Response(obj.body, {
-    headers: { 'Content-Type': obj.contentType || 'image/jpeg', 'Cache-Control': 'private, max-age=3600' },
+    headers: {
+      'Content-Type': obj.contentType || 'image/jpeg',
+      'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
+    },
   });
 });
 

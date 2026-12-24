@@ -28,8 +28,8 @@ export function setSessionCookie(c: Context<AppEnv>, token: string): void {
 
 export function getSessionSecret(env?: EnvBindings): string {
   const secret = (env?.SESSION_SECRET ?? process.env.SESSION_SECRET ?? '').trim();
-  if (!secret || secret.length < 16) {
-    throw new Error('SESSION_SECRET binding is missing or too short (min 16 chars)');
+  if (!secret || secret.length < 32) {
+    throw new Error('SESSION_SECRET binding is missing or too short (min 32 chars)');
   }
   return secret;
 }

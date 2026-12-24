@@ -39,6 +39,7 @@ import { getLargeExpenseLimitPaise, refreshDailyHeadFlags } from './flags';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 import { canViewAll, requireAuth, requireOwnerOrReviewer } from '../../middleware/auth';
 import { recordAudit, recordReviewerAccessOnce } from '../../lib/audit';
+import { normalizeDeclaredImageType, sniffImageType } from '../../lib/imageMagic';
 import {
   buildLedgerFilter,
   fetchReviewerNotesMap,
@@ -52,12 +53,6 @@ import {
 
 export const SUPERVISOR_EDIT_WINDOW_MS = 30 * 60 * 1000;
 const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
-const ALLOWED_IMAGE_TYPES = new Map<string, string>([
-  ['image/jpeg', 'jpg'],
-  ['image/jpg', 'jpg'],
-  ['image/png', 'png'],
-  ['image/webp', 'webp'],
-]);
 
 export const ledgerRoutes = new Hono<AppEnv>();
 ledgerRoutes.use('*', requireAuth);
@@ -588,9 +583,8 @@ ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
     }
   }
 
-  const contentType = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-  const ext = ALLOWED_IMAGE_TYPES.get(contentType);
-  if (!ext) {
+  const declaredType = normalizeDeclaredImageType(c.req.header('content-type') ?? '');
+  if (!declaredType) {
     return c.json({ error: 'Only JPEG, PNG, or WebP receipt images are allowed' }, 400);
   }
 
@@ -599,8 +593,13 @@ ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
     return c.json({ error: 'Receipt image must be under 2 MB' }, 400);
   }
 
-  const receiptKey = `receipts/${existing.txnDate}/${existing.id}.${ext}`;
-  await c.get('storage').put(receiptKey, bytes, contentType);
+  const sniffed = sniffImageType(bytes);
+  if (!sniffed || sniffed.contentType !== declaredType) {
+    return c.json({ error: 'Invalid image file content; only real JPEG, PNG, or WebP images are allowed' }, 400);
+  }
+
+  const receiptKey = `receipts/${existing.txnDate}/${existing.id}.${sniffed.ext}`;
+  await c.get('storage').put(receiptKey, bytes, sniffed.contentType);
 
   const now = Date.now();
   const isSupervisorUpload = user.role === 'supervisor';
@@ -1336,9 +1335,8 @@ ledgerRoutes.put('/reviews/:reviewId/photo', async (c) => {
     return c.json({ error: 'Forbidden' }, 403);
   }
 
-  const contentType = (c.req.header('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-  const ext = ALLOWED_IMAGE_TYPES.get(contentType);
-  if (!ext) {
+  const declaredType = normalizeDeclaredImageType(c.req.header('content-type') ?? '');
+  if (!declaredType) {
     return c.json({ error: 'Only JPEG, PNG, or WebP images are allowed' }, 400);
   }
 
@@ -1347,8 +1345,13 @@ ledgerRoutes.put('/reviews/:reviewId/photo', async (c) => {
     return c.json({ error: 'Image must be under 2 MB' }, 400);
   }
 
-  const photoKey = `review-replies/${review.transactionId}/${reviewId}.${ext}`;
-  await c.get('storage').put(photoKey, bytes, contentType);
+  const sniffed = sniffImageType(bytes);
+  if (!sniffed || sniffed.contentType !== declaredType) {
+    return c.json({ error: 'Invalid image file content; only real JPEG, PNG, or WebP images are allowed' }, 400);
+  }
+
+  const photoKey = `review-replies/${review.transactionId}/${reviewId}.${sniffed.ext}`;
+  await c.get('storage').put(photoKey, bytes, sniffed.contentType);
   await db
     .update(transactionReviews)
     .set({ photoKey })
@@ -1400,6 +1403,7 @@ ledgerRoutes.get('/reviews/:reviewId/photo', async (c) => {
     headers: {
       'Content-Type': obj.contentType || 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 });
@@ -1432,6 +1436,7 @@ ledgerRoutes.get('/transactions/:id/receipt', async (c) => {
     headers: {
       'Content-Type': obj.contentType || 'image/jpeg',
       'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
     },
   });
 });
