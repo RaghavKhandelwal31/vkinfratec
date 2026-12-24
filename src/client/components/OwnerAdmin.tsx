@@ -570,11 +570,11 @@ export function OwnerAdmin({
               value={newRoleName}
               onChange={(e) => setNewRoleName(e.target.value)}
               placeholder={lang === 'hi' ? 'नई श्रेणी (जैसे: मुंशी / स्टोरकीपर)' : 'New role (e.g. Munshi / Site Engineer)'}
-              className="flex-1 min-h-10 px-3 rounded-xl border border-[#E2DFD7] bg-white text-xs"
+              className="flex-1 min-h-11 px-3 rounded-xl border border-[#E2DFD7] bg-white text-xs"
             />
             <button
               type="submit"
-              className="min-h-10 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer shrink-0"
+              className="min-h-11 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer shrink-0"
             >
               {lang === 'hi' ? '+ जोड़ें' : '+ Add Role'}
             </button>
