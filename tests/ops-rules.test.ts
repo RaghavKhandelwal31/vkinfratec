@@ -251,6 +251,35 @@ describe('Daily Work rules (Task 5)', () => {
       pending: { fuelAmountMismatchCount?: number };
     };
     expect(sum.pending.fuelAmountMismatchCount).toBe(1);
+
+    // Owner sees isAmountFlagged and expectedAmountPaise in GET /api/ops/fuel
+    const ownerFuel = (await (await app.request(`/api/ops/fuel?siteId=${TEST_SITE.id}`, { headers: { Cookie: ownerCookie } }, env)).json()) as {
+      entries: Array<{ id: string; isAmountFlagged?: boolean; expectedAmountPaise?: number | null }>;
+    };
+    const ownerFlagged = ownerFuel.entries.find((e) => e.id === fId);
+    expect(ownerFlagged?.isAmountFlagged).toBe(true);
+    expect(ownerFlagged?.expectedAmountPaise).toBe(1_000_000);
+
+    // Normal supervisor MUST NOT see mismatch flag or expected amount
+    const supFuel = (await (await app.request(`/api/ops/fuel?siteId=${TEST_SITE.id}`, { headers: { Cookie: supCookie } }, env)).json()) as {
+      entries: Array<{ id: string; isAmountFlagged?: boolean; expectedAmountPaise?: number | null }>;
+    };
+    const supFlagged = supFuel.entries.find((e) => e.id === fId);
+    expect(supFlagged?.isAmountFlagged).toBe(false);
+    expect(supFlagged?.expectedAmountPaise).toBeNull();
+
+    // Reviewer supervisor sees mismatch flag and expected amount
+    expect((await app.request(`/api/admin/users/${TEST_SUPERVISOR.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Cookie: ownerCookie },
+      body: JSON.stringify({ canReviewOthers: true }),
+    }, env)).status).toBe(200);
+    const revFuel = (await (await app.request(`/api/ops/fuel?siteId=${TEST_SITE.id}`, { headers: { Cookie: supCookie } }, env)).json()) as {
+      entries: Array<{ id: string; isAmountFlagged?: boolean; expectedAmountPaise?: number | null }>;
+    };
+    const revFlagged = revFuel.entries.find((e) => e.id === fId);
+    expect(revFlagged?.isAmountFlagged).toBe(true);
+    expect(revFlagged?.expectedAmountPaise).toBe(1_000_000);
   });
 
   it('allows Owner to replace a material photo without overwriting storage, keeps old photo, audits both keys, and blocks supervisor replace', async () => {

@@ -21,7 +21,7 @@ import {
   Users,
   WifiOff,
 } from 'lucide-react';
-import type { Lang } from '@shared/i18n';
+import { STRINGS, type Lang } from '@shared/i18n';
 import { formatINR, rupeesToPaise, todayIST } from '@shared/money';
 import type { AttendanceStatus, MachineOwnership, MachineType, MaterialType, MeterUnit } from '@shared/schemas';
 import { compressReceiptImage } from '../lib/imageCompress';
@@ -114,6 +114,8 @@ interface FuelEntryRow {
   qtyMl: number;
   ratePaise: number;
   amountPaise: number;
+  isAmountFlagged?: boolean;
+  expectedAmountPaise?: number | null;
   mode: string | null;
   vehicleNote: string;
   note: string;
@@ -2125,8 +2127,16 @@ export function SiteOpsPanel({ lang, userRole, canReviewOthers = false, onPrevie
                             <td className="px-2.5 py-2 text-right font-mono-num text-slate-700 border-r border-[#E2DFD7] whitespace-nowrap">
                               {e.ratePaise > 0 ? `₹${(e.ratePaise / 100).toFixed(2)}` : '—'}
                             </td>
-                            <td className={`px-2.5 py-2 text-right font-mono-num font-bold border-r border-[#E2DFD7] whitespace-nowrap ${e.entryKind === 'payment' ? 'text-emerald-700' : 'text-slate-900'}`}>
-                              {e.amountPaise > 0 ? `${e.entryKind === 'payment' ? '-' : ''}${formatINR(e.amountPaise)}` : '—'}
+                            <td className={`px-2.5 py-2 text-right font-mono-num font-bold border-r border-[#E2DFD7] whitespace-nowrap ${e.entryKind === 'payment' ? 'text-emerald-700' : e.isAmountFlagged && !e.cancelledAt ? 'text-orange-900 bg-orange-50' : 'text-slate-900'}`}>
+                              <div>{e.amountPaise > 0 ? `${e.entryKind === 'payment' ? '-' : ''}${formatINR(e.amountPaise)}` : '—'}</div>
+                              {e.isAmountFlagged && !e.cancelledAt ? (
+                                <div className="mt-1 inline-flex flex-col items-end gap-0.5 text-[10px] font-bold leading-tight text-orange-900 bg-orange-100 border border-orange-300 rounded-md px-1.5 py-0.5 whitespace-normal max-w-[160px] text-right">
+                                  <span>{STRINGS[lang].fuelMismatchBadge}</span>
+                                  {e.expectedAmountPaise !== null && e.expectedAmountPaise !== undefined && e.expectedAmountPaise > 0 ? (
+                                    <span className="font-mono-num">{STRINGS[lang].fuelMismatchExpected}: {formatINR(e.expectedAmountPaise)}</span>
+                                  ) : null}
+                                </div>
+                              ) : null}
                             </td>
                           </>
                         ) : null}
