@@ -114,4 +114,40 @@ describe('Throttled last_seen_at tracking (Task 4)', () => {
     expect(body.user.id).toBe(TEST_SUPERVISOR.id);
     await waitFlush();
   });
+
+  it('awaits the conditional last_seen_at update before returning the response', async () => {
+    const supCookie = await login(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
+    let updateFinished = false;
+
+    const slowDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === 'update') {
+          return (...args: unknown[]) => {
+            const builder = (target.update as (...a: unknown[]) => { set: (...s: unknown[]) => { where: (...w: unknown[]) => Promise<unknown> } })(...args);
+            return {
+              set: (...setArgs: unknown[]) => {
+                const setter = builder.set(...setArgs);
+                return {
+                  where: async (...whereArgs: unknown[]) => {
+                    await new Promise((r) => setTimeout(r, 40));
+                    const result = await setter.where(...whereArgs);
+                    updateFinished = true;
+                    return result;
+                  },
+                };
+              },
+            };
+          };
+        }
+        return Reflect.get(target, prop, receiver);
+      },
+    }) as AppDatabase;
+
+    const res = await app.request('/api/auth/me', { headers: { Cookie: supCookie } }, { ...env, DB: slowDb });
+    expect(res.status).toBe(200);
+    // Must already be finished with ZERO delay after response returns
+    expect(updateFinished).toBe(true);
+    const row = (await db.select({ lastSeenAt: users.lastSeenAt }).from(users).where(eq(users.id, TEST_SUPERVISOR.id)))[0]!;
+    expect(typeof row.lastSeenAt).toBe('number');
+  });
 });

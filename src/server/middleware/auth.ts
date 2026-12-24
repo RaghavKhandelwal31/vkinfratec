@@ -113,27 +113,23 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
           hasCashAccess: found.role === 'owner' ? true : Boolean(found.hasCashAccess),
           cashCountStartAt: found.role === 'owner' ? null : (found.cashCountStartAt ?? null),
         });
-        // Non-blocking throttled last_seen_at update (at most once per 10 min per user); never fail or slow the request
+        // Throttled last_seen_at update (at most once per 10 min per user); awaited so serverless runtimes don't drop it
         const now = Date.now();
         const cutoff = now - LAST_SEEN_THROTTLE_MS;
         if (!found.lastSeenAt || found.lastSeenAt < cutoff) {
           try {
             const db = c.get('db');
-            Promise.resolve(
-              db
-                .update(users)
-                .set({ lastSeenAt: now })
-                .where(
-                  and(
-                    eq(users.id, found.id),
-                    or(isNull(users.lastSeenAt), lt(users.lastSeenAt, cutoff))
-                  )
+            await db
+              .update(users)
+              .set({ lastSeenAt: now })
+              .where(
+                and(
+                  eq(users.id, found.id),
+                  or(isNull(users.lastSeenAt), lt(users.lastSeenAt, cutoff))
                 )
-            ).catch((err) => {
-              console.error('[auth] last_seen_at update failed:', err instanceof Error ? err.message : 'unknown error');
-            });
+              );
           } catch (err) {
-            console.error('[auth] last_seen_at update threw:', err instanceof Error ? err.message : 'unknown error');
+            console.error('[auth] last_seen_at update failed:', err instanceof Error ? err.message : 'unknown error');
           }
         }
         if (c.req.path !== '/api/auth/logout' && c.req.path !== '/api/auth/login') {
