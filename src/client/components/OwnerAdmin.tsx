@@ -140,7 +140,7 @@ export function OwnerAdmin({
 
   const handleUpdateUserAccess = async (
     userId: string,
-    patch: { workRole?: string | null; hasOpsAccess?: boolean; hasCashAccess?: boolean },
+    patch: { workRole?: string | null; hasOpsAccess?: boolean; hasCashAccess?: boolean; reportsTo?: string | null },
     msg: string
   ) => {
     setActionError('');
@@ -804,6 +804,32 @@ export function OwnerAdmin({
                               <option key={wr.id} value={wr.name}>{wr.name}</option>
                             ))}
                           </select>
+                          <label className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                            <span className="sr-only">{t.reportsToLabel}</span>
+                            <select
+                              aria-label={`${t.reportsToLabel} ${u.name}`}
+                              value={u.reportsTo ?? ''}
+                              onChange={(e) => {
+                                const nextReportsTo = e.target.value || null;
+                                void handleUpdateUserAccess(
+                                  u.id,
+                                  { reportsTo: nextReportsTo },
+                                  `${t.reportsToUpdated}: ${u.name}`
+                                );
+                              }}
+                              className="min-h-11 max-w-full px-2.5 rounded-xl bg-white border border-slate-300 text-xs font-bold"
+                            >
+                              <option value="">{t.reportsToLabel}: {t.reportsToOwnerOption}</option>
+                              {(overview?.users ?? [])
+                                .filter((m) => m.id !== u.id && (m.isActive || m.id === u.reportsTo))
+                                .filter((m) => m.role !== 'owner')
+                                .map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {t.reportsToLabel}: {m.name}{!m.isActive ? ` (${t.teamChartInactiveBadge})` : ''}
+                                  </option>
+                                ))}
+                            </select>
+                          </label>
                           <button
                             type="button"
                             onClick={() =>

@@ -1,4 +1,9 @@
 import type { UserRole, TxnType, PaymentMode } from '@shared/schemas';
+import type { OrgChartMember } from '@shared/orgChart';
+
+export interface OrgChartResponse {
+  members: OrgChartMember[];
+}
 
 export class ApiError extends Error {
   status: number;
@@ -438,6 +443,7 @@ export interface AdminOverview {
     workRole?: string | null;
     hasOpsAccess?: boolean;
     hasCashAccess?: boolean;
+    reportsTo?: string | null;
     failedAttempts: number;
     lockedUntil: number | null;
     isActive: boolean;

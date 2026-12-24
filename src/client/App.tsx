@@ -13,6 +13,7 @@ import {
   PlusCircle,
   Settings,
   Truck,
+  Users,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -87,6 +88,9 @@ const ReviewOthersPanel = lazy(() =>
 const SiteOpsPanel = lazy(() =>
   import('./components/SiteOpsPanel').then((m) => ({ default: m.SiteOpsPanel }))
 );
+const TeamChartPanel = lazy(() =>
+  import('./components/TeamChartPanel').then((m) => ({ default: m.TeamChartPanel }))
+);
 
 function TabFallback({ lang }: { lang: Lang }) {
   return (
@@ -109,6 +113,7 @@ type ActiveTab =
   | 'audit'
   | 'salary'
   | 'my-salary'
+  | 'team'
   | 'admin';
 
 export function App() {
@@ -697,6 +702,9 @@ export function App() {
     ...(!isOwner && mySalaryData?.payee
       ? [{ id: 'my-salary', label: t.tabMySalary, Icon: Banknote, section: 'cash' as const }]
       : []),
+    ...(isOwner || bootstrap.user.canReviewOthers
+      ? [{ id: 'team', label: t.tabTeam, Icon: Users, section: 'settings' as const }]
+      : []),
     ...(isOwner
       ? [{ id: 'admin', label: t.tabAdmin, Icon: Settings, section: 'settings' as const }]
       : []),
@@ -1052,6 +1060,18 @@ export function App() {
               userRole={bootstrap.user.role}
               canReviewOthers={Boolean(bootstrap.user.canReviewOthers)}
               onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
+            />
+          </Suspense>
+        ) : null}
+
+        {(isOwner || bootstrap.user.canReviewOthers) && activeTab === 'team' ? (
+          <Suspense fallback={<TabFallback lang={lang} />}>
+            <TeamChartPanel
+              t={t}
+              onAccessRevoked={() => {
+                setActiveTab('entry');
+                void loadBootstrap(true);
+              }}
             />
           </Suspense>
         ) : null}
