@@ -753,6 +753,21 @@ export function OwnerAdmin({
                         ) : null}
                       </div>
                       <div className="text-xs text-slate-500 font-mono-num">{u.phone}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        {t.lastActiveLabel}:{' '}
+                        <span className="font-semibold text-slate-700">
+                          {u.lastSeenAt
+                            ? new Date(u.lastSeenAt).toLocaleString(lang === 'hi' ? 'hi-IN' : 'en-IN', {
+                                timeZone: 'Asia/Kolkata',
+                                day: '2-digit',
+                                month: 'short',
+                                year: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })
+                            : t.lastActiveNever}
+                        </span>
+                      </div>
                       {u.role === 'supervisor' ? (
                         <div className="text-xs mt-1 space-y-1">
                           {u.siteIds.length > 0 ? (

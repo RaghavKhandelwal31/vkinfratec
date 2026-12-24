@@ -1,11 +1,12 @@
 import type { Context, Next } from 'hono';
 import { getCookie, setCookie } from 'hono/cookie';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, lt, or } from 'drizzle-orm';
 import type { AppEnv, EnvBindings } from '../types';
 import { users } from '../db/schema';
 import { SESSION_TTL_SECONDS, signSessionToken, verifySessionToken } from '../lib/crypto';
 
 export const SESSION_COOKIE_NAME = 'vk_session';
+const LAST_SEEN_THROTTLE_MS = 10 * 60 * 1000;
 
 export function isHttpsRequest(c: Context<AppEnv>): boolean {
   try {
@@ -65,6 +66,7 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             hasOpsAccess: boolean;
             hasCashAccess: boolean;
             cashCountStartAt: number | null;
+            lastSeenAt: number | null;
             isActive: boolean;
           }
         | undefined;
@@ -83,6 +85,7 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
             hasOpsAccess: users.hasOpsAccess,
             hasCashAccess: users.hasCashAccess,
             cashCountStartAt: users.cashCountStartAt,
+            lastSeenAt: users.lastSeenAt,
             isActive: users.isActive,
           })
           .from(users)
@@ -110,6 +113,29 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
           hasCashAccess: found.role === 'owner' ? true : Boolean(found.hasCashAccess),
           cashCountStartAt: found.role === 'owner' ? null : (found.cashCountStartAt ?? null),
         });
+        // Non-blocking throttled last_seen_at update (at most once per 10 min per user); never fail or slow the request
+        const now = Date.now();
+        const cutoff = now - LAST_SEEN_THROTTLE_MS;
+        if (!found.lastSeenAt || found.lastSeenAt < cutoff) {
+          try {
+            const db = c.get('db');
+            Promise.resolve(
+              db
+                .update(users)
+                .set({ lastSeenAt: now })
+                .where(
+                  and(
+                    eq(users.id, found.id),
+                    or(isNull(users.lastSeenAt), lt(users.lastSeenAt, cutoff))
+                  )
+                )
+            ).catch((err) => {
+              console.error('[auth] last_seen_at update failed:', err instanceof Error ? err.message : 'unknown error');
+            });
+          } catch (err) {
+            console.error('[auth] last_seen_at update threw:', err instanceof Error ? err.message : 'unknown error');
+          }
+        }
         if (c.req.path !== '/api/auth/logout' && c.req.path !== '/api/auth/login') {
           const renewedToken = await signSessionToken(
             {

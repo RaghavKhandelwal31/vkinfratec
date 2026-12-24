@@ -91,6 +91,7 @@ adminRoutes.get('/overview', async (c) => {
           hasCashAccess: users.hasCashAccess,
           reportsTo: users.reportsTo,
           cashCountStartAt: users.cashCountStartAt,
+          lastSeenAt: users.lastSeenAt,
           failedAttempts: users.failedAttempts,
           lockedUntil: users.lockedUntil,
           isActive: users.isActive,
