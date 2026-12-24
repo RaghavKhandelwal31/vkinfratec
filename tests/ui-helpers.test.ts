@@ -49,6 +49,7 @@ describe('buildSupervisorTodoItems', () => {
 
   it('shows weekly overdue / voided recount item when no surprise count is pending', () => {
     const items = buildSupervisorTodoItems({
+      cashCountsEnabled: true,
       pendingSurprise: false,
       overdueWeekly: true,
       voidedWeeklyRecount: true,
@@ -58,6 +59,21 @@ describe('buildSupervisorTodoItems', () => {
     });
     expect(items).toEqual([
       { key: 'weekly_count', targetTab: 'counts', count: 1, urgent: true },
+    ]);
+  });
+
+  it('hides surprise and weekly cash count reminders when cashCountsEnabled is false', () => {
+    const items = buildSupervisorTodoItems({
+      cashCountsEnabled: false,
+      pendingSurprise: true,
+      overdueWeekly: true,
+      voidedWeeklyRecount: true,
+      pendingHandoversCount: 1,
+      courierWaitingCount: 0,
+      unsyncedCount: 0,
+    });
+    expect(items).toEqual([
+      { key: 'pending_handover', targetTab: 'handovers', count: 1, urgent: false },
     ]);
   });
 });

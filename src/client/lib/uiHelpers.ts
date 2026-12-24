@@ -7,6 +7,7 @@ export function isValidFourDigitPin(pin: string): boolean {
 }
 
 export interface SupervisorTodoInput {
+  cashCountsEnabled?: boolean;
   pendingSurprise: boolean;
   overdueWeekly: boolean;
   voidedWeeklyRecount: boolean;
@@ -33,15 +34,17 @@ export interface SupervisorTodoItem {
 
 export function buildSupervisorTodoItems(input: SupervisorTodoInput): SupervisorTodoItem[] {
   const items: SupervisorTodoItem[] = [];
-  if (input.pendingSurprise) {
-    items.push({ key: 'surprise_count', targetTab: 'counts', count: 1, urgent: true });
-  } else if (input.overdueWeekly) {
-    items.push({
-      key: 'weekly_count',
-      targetTab: 'counts',
-      count: 1,
-      urgent: input.voidedWeeklyRecount,
-    });
+  if (input.cashCountsEnabled !== false) {
+    if (input.pendingSurprise) {
+      items.push({ key: 'surprise_count', targetTab: 'counts', count: 1, urgent: true });
+    } else if (input.overdueWeekly) {
+      items.push({
+        key: 'weekly_count',
+        targetTab: 'counts',
+        count: 1,
+        urgent: input.voidedWeeklyRecount,
+      });
+    }
   }
   if (input.pendingHandoversCount > 0) {
     items.push({

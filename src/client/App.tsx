@@ -610,9 +610,13 @@ export function App() {
     ...outboxParts.rejected,
     ...outboxParts.untaggedLegacy,
   ];
+  const supervisorCashCountsEnabled =
+    isOwner ||
+    (supCountStatus ? supCountStatus.enabled !== false : Boolean(bootstrap.user.cashCountStartAt));
   const countBadge = isOwner
-    ? (adminCashCounts?.supervisors.filter((s) => s.isOverdue || (s.lastCount && s.lastCount.differencePaise !== 0) || Boolean(s.pendingSurpriseRequest)).length ?? 0)
-    : supCountStatus?.pendingSurpriseRequest || supCountStatus?.isOverdue || supCountStatus?.hasPendingSalaryConfirmation
+    ? (adminCashCounts?.supervisors.filter((s) => s.cashCountsEnabled !== false && (s.isOverdue || (s.lastCount && s.lastCount.differencePaise !== 0) || Boolean(s.pendingSurpriseRequest))).length ?? 0)
+    : supervisorCashCountsEnabled &&
+        (supCountStatus?.pendingSurpriseRequest || supCountStatus?.isOverdue || supCountStatus?.hasPendingSalaryConfirmation)
       ? 1
       : 0;
   const salaryPendingBadge = dailySummary
@@ -624,6 +628,7 @@ export function App() {
   const courierWaitingCount = getWaitingCourierJobs(courierJobs).length;
   const supervisorTodoItems = !isOwner
     ? buildSupervisorTodoItems({
+        cashCountsEnabled: supervisorCashCountsEnabled,
         pendingSurprise: Boolean(supCountStatus?.pendingSurpriseRequest),
         overdueWeekly: Boolean(supCountStatus?.isOverdue),
         voidedWeeklyRecount: Boolean(supCountStatus?.voidedWeeklyRecount),
@@ -643,6 +648,8 @@ export function App() {
 
   const canUseOps = isOwner || bootstrap.user.hasOpsAccess !== false;
   const canUseCash = isOwner || bootstrap.user.hasCashAccess !== false;
+  const showSupervisorHandovers = canUseCash && (isOwner || handovers.length > 0 || activeTab === 'handovers');
+  const showSupervisorCounts = canUseCash && (isOwner || supervisorCashCountsEnabled);
 
   const drawerItems: NavDrawerItem[] = [
     ...(canUseOps
@@ -668,11 +675,11 @@ export function App() {
     ...(!isOwner && canUseCash
       ? [{ id: 'history', label: t.tabHistory, Icon: ClipboardList, badge: visibleOutbox.length, section: 'cash' as const }]
       : []),
-    ...(canUseCash
-      ? [
-          { id: 'handovers', label: t.tabHandovers, Icon: HandCoins, badge: pendingHandoverBadge, section: 'cash' as const },
-          { id: 'counts', label: t.tabCashCount, Icon: Calculator, badge: countBadge, section: 'cash' as const },
-        ]
+    ...(showSupervisorHandovers
+      ? [{ id: 'handovers', label: t.tabHandovers, Icon: HandCoins, badge: pendingHandoverBadge, section: 'cash' as const }]
+      : []),
+    ...(showSupervisorCounts
+      ? [{ id: 'counts', label: t.tabCashCount, Icon: Calculator, badge: countBadge, section: 'cash' as const }]
       : []),
     ...(isOwner
       ? [{ id: 'salary', label: t.tabSalary, Icon: Banknote, badge: salaryPendingBadge, section: 'cash' as const }]
@@ -1000,7 +1007,7 @@ export function App() {
           />
         ) : null}
 
-        {activeTab === 'counts' ? (
+        {activeTab === 'counts' && showSupervisorCounts ? (
           <CashCountPanel
             lang={lang}
             t={t}
