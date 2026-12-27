@@ -18,6 +18,9 @@ api/_bundle.js
 .DS_Store
 Thumbs.db
 
+# drizzle-kit reference output (real migrations live in drizzle-pg/)
+drizzle-kit-out/
+
 # Graphify cache/temp
 graphify-out/.graphify_*
 
