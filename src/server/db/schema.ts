@@ -252,6 +252,20 @@ export const appSettings = pgTable('app_settings', {
   updatedBy: text('updated_by').references(() => users.id),
 });
 
+export const idempotencyKeys = pgTable(
+  'idempotency_keys',
+  {
+    key: text('key').primaryKey(),
+    actorId: text('actor_id')
+      .notNull()
+      .references(() => users.id),
+    scope: text('scope').notNull(),
+    entityId: text('entity_id').notNull(),
+    createdAt: bigint('created_at', { mode: 'number' }).notNull(),
+  },
+  (table) => [index('idx_idempotency_actor_created').on(table.actorId, table.createdAt)]
+);
+
 export const transactionReviews = pgTable(
   'transaction_reviews',
   {

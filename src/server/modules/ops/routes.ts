@@ -30,7 +30,14 @@ import {
 } from '../../../shared/schemas';
 import { canViewAll, requireOpsAccess, requireOwner } from '../../middleware/auth';
 import { recordAudit } from '../../lib/audit';
-import { normalizeDeclaredImageType, sniffImageType } from '../../lib/imageMagic';
+import { contentAddressedKey, putObjectOnce, readImageFromRequest } from '../../lib/uploads';
+import {
+  createOnce,
+  findPriorUse,
+  IDEMPOTENCY_CONFLICT_BODY,
+  INVALID_IDEMPOTENCY_KEY_BODY,
+  readIdempotencyKey,
+} from '../../lib/idempotency';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 
 function shiftIstYmd(ymd: string, deltaDays: number): string {
@@ -44,8 +51,6 @@ function isAttendanceEditableBySupervisor(attDate: string): boolean {
   const yesterday = shiftIstYmd(today, -1);
   return attDate === today || attDate === yesterday;
 }
-
-const MAX_PHOTO_BYTES = 2 * 1024 * 1024;
 
 function monthBounds(ym: string): { start: string; end: string } {
   const [yStr, mStr] = ym.split('-');
@@ -162,8 +167,9 @@ opsRoutes.get('/bootstrap', async (c) => {
       .where(and(eq(materialEntries.siteId, activeSiteId), isNull(materialEntries.cancelledAt)))
       .groupBy(materialEntries.materialType),
   ]);
+  // One latest reading per machine (not every log the site has ever had)
   const lastReadings = await db
-    .select({
+    .selectDistinctOn([machineLogs.machineId], {
       machineId: machineLogs.machineId,
       closingTenths: machineLogs.closingTenths,
       logDate: machineLogs.logDate,
@@ -178,7 +184,7 @@ opsRoutes.get('/bootstrap', async (c) => {
         sql`${machineLogs.closingTenths} IS NOT NULL`
       )
     )
-    .orderBy(desc(machineLogs.logDate), desc(machineLogs.createdAt));
+    .orderBy(machineLogs.machineId, desc(machineLogs.logDate), desc(machineLogs.createdAt));
 
   const latestByMachine = new Map<string, number>();
   for (const r of lastReadings) {
@@ -353,6 +359,16 @@ opsRoutes.get('/machine-logs', async (c) => {
 opsRoutes.post('/machine-logs', async (c) => {
   const user = c.get('user')!;
   const db = c.get('db');
+  const keyRes = readIdempotencyKey(c);
+  if (!keyRes.ok) return c.json(INVALID_IDEMPOTENCY_KEY_BODY, 400);
+  const replayLog = async (logId: string) => {
+    const saved = (await db.select().from(machineLogs).where(eq(machineLogs.id, logId)).limit(1))[0];
+    return saved ? c.json({ log: saved, idempotent: true }, 200) : c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  };
+  const prior = await findPriorUse(db, keyRes.key, user.id, 'machine_log.create');
+  if (prior.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (prior.kind === 'replay') return replayLog(prior.entityId);
+
   const parsed = CreateMachineLogSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
 
@@ -440,42 +456,47 @@ opsRoutes.post('/machine-logs', async (c) => {
     updatedAt: now,
   };
 
-  let fuelEntryId: string | null = null;
-  await db.transaction(async (trx) => {
-    await trx.insert(machineLogs).values(logRow);
-    // Single entry: diesel logged on a machine automatically updates fuel stock (& supplier ledger if chosen)
-    if (input.dieselMl > 0) {
-      fuelEntryId = `fl_${crypto.randomUUID()}`;
-      await trx.insert(fuelLedgerEntries).values({
-        id: fuelEntryId,
-        siteId: input.siteId,
-        supplierId: input.fuelSupplierId ?? null,
-        machineLogId: logId,
-        supervisorId: user.id,
-        entryDate: logDate,
-        fuelType: 'diesel',
-        entryKind: 'used',
-        qtyMl: input.dieselMl,
-        ratePaise: supplierRatePaise,
-        amountPaise: calcFuelAmountPaise(input.dieselMl, supplierRatePaise),
-        mode: null,
-        vehicleNote: machine.name,
-        note: input.workNote || 'Auto from machine log',
-        createdAt: now,
+  // Single entry: diesel logged on a machine automatically updates fuel stock (& supplier ledger if chosen)
+  const fuelEntryId: string | null = input.dieselMl > 0 ? `fl_${crypto.randomUUID()}` : null;
+  const outcome = await createOnce(
+    db,
+    { key: keyRes.key, actorId: user.id, scope: 'machine_log.create', entityId: logId, now },
+    async (trx) => {
+      await trx.insert(machineLogs).values(logRow);
+      if (fuelEntryId) {
+        await trx.insert(fuelLedgerEntries).values({
+          id: fuelEntryId,
+          siteId: input.siteId,
+          supplierId: input.fuelSupplierId ?? null,
+          machineLogId: logId,
+          supervisorId: user.id,
+          entryDate: logDate,
+          fuelType: 'diesel',
+          entryKind: 'used',
+          qtyMl: input.dieselMl,
+          ratePaise: supplierRatePaise,
+          amountPaise: calcFuelAmountPaise(input.dieselMl, supplierRatePaise),
+          mode: null,
+          vehicleNote: machine.name,
+          note: input.workNote || 'Auto from machine log',
+          createdAt: now,
+        });
+      }
+      await recordAudit(trx, {
+        entityType: 'machine_log',
+        entityId: logId,
+        actorId: user.id,
+        action: 'create',
+        after: {
+          ...logRow,
+          linkedFuelEntryId: fuelEntryId,
+          ...(dateResult.adjusted ? { claimedDate: dateResult.claimedTxnDate } : {}),
+        },
       });
     }
-    await recordAudit(trx, {
-      entityType: 'machine_log',
-      entityId: logId,
-      actorId: user.id,
-      action: 'create',
-      after: {
-        ...logRow,
-        linkedFuelEntryId: fuelEntryId,
-        ...(dateResult.adjusted ? { claimedDate: dateResult.claimedTxnDate } : {}),
-      },
-    });
-  });
+  );
+  if (outcome.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (outcome.kind === 'replay') return replayLog(outcome.entityId);
 
   const workingTenths =
     !input.isStopped && openingTenths !== null && closingTenths !== null && closingTenths >= openingTenths
@@ -501,7 +522,7 @@ opsRoutes.post('/machine-logs/:id/cancel', requireOwner, async (c) => {
     await trx
       .update(machineLogs)
       .set({ cancelledAt: now, cancelledBy: user.id, cancelReason: parsed.data.reason, updatedAt: now })
-      .where(eq(machineLogs.id, id));
+      .where(and(eq(machineLogs.id, id), isNull(machineLogs.cancelledAt)));
     await trx
       .update(fuelLedgerEntries)
       .set({ cancelledAt: now, cancelledBy: user.id, cancelReason: `Machine log cancelled: ${parsed.data.reason}` })
@@ -680,6 +701,16 @@ opsRoutes.get('/fuel', async (c) => {
 opsRoutes.post('/fuel', async (c) => {
   const user = c.get('user')!;
   const db = c.get('db');
+  const keyRes = readIdempotencyKey(c);
+  if (!keyRes.ok) return c.json(INVALID_IDEMPOTENCY_KEY_BODY, 400);
+  const replayFuel = async (entryId: string) => {
+    const saved = (await db.select().from(fuelLedgerEntries).where(eq(fuelLedgerEntries.id, entryId)).limit(1))[0];
+    return saved ? c.json({ entry: saved, idempotent: true }, 200) : c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  };
+  const prior = await findPriorUse(db, keyRes.key, user.id, 'fuel_entry.create');
+  if (prior.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (prior.kind === 'replay') return replayFuel(prior.entityId);
+
   const parsed = CreateFuelEntrySchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
 
@@ -751,17 +782,25 @@ opsRoutes.post('/fuel', async (c) => {
     note: input.note,
     createdAt: Date.now(),
   };
-  await db.insert(fuelLedgerEntries).values(row);
-  await recordAudit(db, {
-    entityType: 'fuel_entry',
-    entityId: id,
-    actorId: user.id,
-    action: 'create',
-    after: {
-      ...row,
-      ...(dateResult.adjusted ? { claimedDate: dateResult.claimedTxnDate } : {}),
-    },
-  });
+  const outcome = await createOnce(
+    db,
+    { key: keyRes.key, actorId: user.id, scope: 'fuel_entry.create', entityId: id, now: row.createdAt },
+    async (trx) => {
+      await trx.insert(fuelLedgerEntries).values(row);
+      await recordAudit(trx, {
+        entityType: 'fuel_entry',
+        entityId: id,
+        actorId: user.id,
+        action: 'create',
+        after: {
+          ...row,
+          ...(dateResult.adjusted ? { claimedDate: dateResult.claimedTxnDate } : {}),
+        },
+      });
+    }
+  );
+  if (outcome.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (outcome.kind === 'replay') return replayFuel(outcome.entityId);
   return c.json({ entry: row }, 201);
 });
 
@@ -776,6 +815,13 @@ opsRoutes.post('/fuel/:id/cancel', requireOwner, async (c) => {
   const existing = (await db.select().from(fuelLedgerEntries).where(eq(fuelLedgerEntries.id, id)).limit(1))[0];
   if (!existing) return c.json({ error: 'Fuel entry not found' }, 404);
   if (existing.cancelledAt) return c.json({ ok: true });
+  if (existing.machineLogId) {
+    // Otherwise the machine log would still show diesel that fuel stock no longer counts
+    return c.json(
+      { error: 'This diesel was logged with a machine entry. Cancel the machine log instead.', code: 'LINKED_TO_MACHINE_LOG' },
+      409
+    );
+  }
 
   const now = Date.now();
   await db
@@ -872,6 +918,18 @@ opsRoutes.get('/materials', async (c) => {
 opsRoutes.post('/materials', async (c) => {
   const user = c.get('user')!;
   const db = c.get('db');
+  const keyRes = readIdempotencyKey(c);
+  if (!keyRes.ok) return c.json(INVALID_IDEMPOTENCY_KEY_BODY, 400);
+  const replayMaterial = async (entryId: string) => {
+    const saved = (await db.select().from(materialEntries).where(eq(materialEntries.id, entryId)).limit(1))[0];
+    return saved
+      ? c.json({ entry: saved, duplicateChallan: false, idempotent: true }, 200)
+      : c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  };
+  const prior = await findPriorUse(db, keyRes.key, user.id, 'material_entry.create');
+  if (prior.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (prior.kind === 'replay') return replayMaterial(prior.entityId);
+
   const parsed = CreateMaterialEntrySchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid input' }, 400);
 
@@ -919,18 +977,26 @@ opsRoutes.post('/materials', async (c) => {
     remark: input.remark,
     createdAt: Date.now(),
   };
-  await db.insert(materialEntries).values(row);
-  await recordAudit(db, {
-    entityType: 'material_entry',
-    entityId: id,
-    actorId: user.id,
-    action: 'create',
-    after: {
-      ...row,
-      duplicateChallan,
-      ...(dateResult.adjusted ? { claimedDate: dateResult.claimedTxnDate } : {}),
-    },
-  });
+  const outcome = await createOnce(
+    db,
+    { key: keyRes.key, actorId: user.id, scope: 'material_entry.create', entityId: id, now: row.createdAt },
+    async (trx) => {
+      await trx.insert(materialEntries).values(row);
+      await recordAudit(trx, {
+        entityType: 'material_entry',
+        entityId: id,
+        actorId: user.id,
+        action: 'create',
+        after: {
+          ...row,
+          duplicateChallan,
+          ...(dateResult.adjusted ? { claimedDate: dateResult.claimedTxnDate } : {}),
+        },
+      });
+    }
+  );
+  if (outcome.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (outcome.kind === 'replay') return replayMaterial(outcome.entityId);
   return c.json({ entry: row, duplicateChallan }, 201);
 });
 
@@ -942,27 +1008,24 @@ opsRoutes.put('/materials/:id/photo', async (c) => {
   const existing = (await db.select().from(materialEntries).where(eq(materialEntries.id, id)).limit(1))[0];
   if (!existing) return c.json({ error: 'Material entry not found' }, 404);
   if (!(await canWriteSite(db, user, existing.siteId))) return c.json({ error: 'Forbidden' }, 403);
+
+  const image = await readImageFromRequest(c, 'Photo');
+  if (!image.ok) return c.json({ error: image.error }, 400);
+
+  // Content-addressed key: a retry of the same photo is recognised, and a replacement
+  // gets a new key so the old photo stays intact in storage (upsert: false)
+  const photoKey = await contentAddressedKey(
+    `ops/materials/${existing.entryDate}/${existing.id}`,
+    image.bytes,
+    image.ext
+  );
+  if (existing.photoKey === photoKey) {
+    return c.json({ photoKey, idempotent: true });
+  }
   if (user.role === 'supervisor' && existing.photoKey) {
     return c.json({ error: 'Photo already uploaded' }, 403);
   }
-
-  const declaredType = normalizeDeclaredImageType(c.req.header('content-type') ?? '');
-  if (!declaredType) return c.json({ error: 'Only JPEG, PNG, or WebP images are allowed' }, 400);
-
-  const bytes = await c.req.arrayBuffer();
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_PHOTO_BYTES) {
-    return c.json({ error: 'Image must be under 2 MB' }, 400);
-  }
-
-  const sniffed = sniffImageType(bytes);
-  if (!sniffed || sniffed.contentType !== declaredType) {
-    return c.json({ error: 'Invalid image file content; only real JPEG, PNG, or WebP images are allowed' }, 400);
-  }
-
-  // Always write a unique key when replacing so the old photo stays intact in storage (upsert: false)
-  const suffix = existing.photoKey ? `-${crypto.randomUUID().slice(0, 8)}` : '';
-  const photoKey = `ops/materials/${existing.entryDate}/${existing.id}${suffix}.${sniffed.ext}`;
-  await c.get('storage').put(photoKey, bytes, sniffed.contentType);
+  await putObjectOnce(c.get('storage'), photoKey, image.bytes, image.contentType);
   await db.update(materialEntries).set({ photoKey }).where(eq(materialEntries.id, id));
   await recordAudit(db, {
     entityType: 'material_entry',

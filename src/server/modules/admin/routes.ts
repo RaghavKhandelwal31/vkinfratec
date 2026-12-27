@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
-import type { AppEnv } from '../../types';
+import type { AppEnv, DbOrTx } from '../../types';
 import {
   appSettings,
   auditLogs,
@@ -40,12 +40,21 @@ import {
   ResetPinSchema,
   ReviewCorrectionRequestSchema,
   UpdateSettingsSchema,
+  UpdateSiteSchema,
   UpdateUserSchema,
   VoidCashCountSchema,
 } from '../../../shared/schemas';
 import { hashPin } from '../../lib/crypto';
 import { insertAuditOnce, recordAudit } from '../../lib/audit';
 import { csvCell } from '../../lib/csv';
+import { isForeignKeyViolation, isUniqueViolation } from '../../lib/pgErrors';
+import {
+  createOnce,
+  findPriorUse,
+  IDEMPOTENCY_CONFLICT_BODY,
+  INVALID_IDEMPOTENCY_KEY_BODY,
+  readIdempotencyKey,
+} from '../../lib/idempotency';
 import {
   cancelPendingOrDisputedHandover,
   cancelTransactionAndHandoverAtomically,
@@ -69,6 +78,25 @@ const REVIEWER_ALLOWED_ADMIN_GET_PATHS = new Set([
 
 const OWN_COUNT_PENDING_EXPORT_MESSAGE =
   'Finish your own cash count first, then download Excel. / पहले अपनी कैश गिनती पूरी करें, फिर Excel डाउनलोड करें।';
+
+/** Cash counts only run for people whose own Cash access is on. */
+function effectiveCountStart(
+  row: { cashCountStartAt: number | null; hasCashAccess: boolean } | undefined
+): number | null {
+  if (!row || row.hasCashAccess === false) return null;
+  return row.cashCountStartAt ?? null;
+}
+
+async function allSitesExist(db: DbOrTx, siteIds: readonly string[]): Promise<boolean> {
+  if (siteIds.length === 0) return true;
+  const found = await db.select({ id: sites.id }).from(sites).where(inArray(sites.id, [...siteIds]));
+  return found.length === new Set(siteIds).size;
+}
+
+const HISTORY_PROTECTED_USER_MESSAGE =
+  'Cannot permanently delete this person because other records refer to them (for example cash handovers, salary, or site work). Disable instead. / इस व्यक्ति से जुड़ा रिकॉर्ड मौजूद है, इसलिए स्थायी रूप से नहीं हटाया जा सकता। कृपया खाता बंद (Disable) करें।';
+const HISTORY_PROTECTED_SITE_MESSAGE =
+  'Cannot permanently delete this site because other records refer to it (for example handovers, salary, or site work). Disable instead. / इस साइट से जुड़ा रिकॉर्ड मौजूद है, इसलिए स्थायी रूप से नहीं हटाया जा सकता। कृपया साइट बंद (Disable) करें।';
 
 export const adminRoutes = new Hono<AppEnv>();
 adminRoutes.use('*', async (c, next) => {
@@ -223,47 +251,60 @@ adminRoutes.post('/users', async (c) => {
     return c.json({ error: 'A user with this mobile number already exists' }, 409);
   }
 
+  const siteIds = [...new Set(input.siteIds)];
+  if (!(await allSitesExist(db, siteIds))) {
+    return c.json({ error: 'One or more selected sites were not found. Refresh and try again.' }, 400);
+  }
+
   const { hash, salt } = await hashPin(input.pin);
   const id = `usr_${crypto.randomUUID()}`;
   const now = Date.now();
 
-  await db.insert(users).values({
-    id,
-    name: input.name,
-    phone: input.phone,
-    pinHash: hash,
-    pinSalt: salt,
-    role: input.role,
-    workRole: input.workRole?.trim() || (input.role === 'supervisor' ? 'Supervisor' : null),
-    hasOpsAccess: input.role === 'owner' ? true : input.hasOpsAccess,
-    hasCashAccess: input.role === 'owner' ? true : input.hasCashAccess,
-    failedAttempts: 0,
-    isActive: true,
-    createdAt: now,
-  });
+  try {
+    // User, site assignments, and audit row commit together (no half-created users).
+    await db.transaction(async (trx) => {
+      await trx.insert(users).values({
+        id,
+        name: input.name,
+        phone: input.phone,
+        pinHash: hash,
+        pinSalt: salt,
+        role: input.role,
+        workRole: input.workRole?.trim() || (input.role === 'supervisor' ? 'Supervisor' : null),
+        hasOpsAccess: input.role === 'owner' ? true : input.hasOpsAccess,
+        hasCashAccess: input.role === 'owner' ? true : input.hasCashAccess,
+        failedAttempts: 0,
+        isActive: true,
+        createdAt: now,
+      });
 
-  if (input.siteIds.length > 0) {
-    await db.insert(supervisorSites).values(
-      input.siteIds.map((siteId) => ({ supervisorId: id, siteId }))
-    );
+      if (siteIds.length > 0) {
+        await trx.insert(supervisorSites).values(siteIds.map((siteId) => ({ supervisorId: id, siteId })));
+      }
+
+      await recordAudit(trx, {
+        entityType: 'user',
+        entityId: id,
+        actorId: actor.id,
+        action: 'create',
+        after: {
+          id,
+          name: input.name,
+          phone: input.phone,
+          role: input.role,
+          workRole: input.workRole ?? null,
+          hasOpsAccess: input.hasOpsAccess,
+          hasCashAccess: input.hasCashAccess,
+          siteIds,
+        },
+      });
+    });
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return c.json({ error: 'A user with this mobile number already exists' }, 409);
+    }
+    throw err;
   }
-
-  await recordAudit(db, {
-    entityType: 'user',
-    entityId: id,
-    actorId: actor.id,
-    action: 'create',
-    after: {
-      id,
-      name: input.name,
-      phone: input.phone,
-      role: input.role,
-      workRole: input.workRole ?? null,
-      hasOpsAccess: input.hasOpsAccess,
-      hasCashAccess: input.hasCashAccess,
-      siteIds: input.siteIds,
-    },
-  });
 
   return c.json({ id }, 201);
 });
@@ -322,8 +363,33 @@ adminRoutes.patch('/users/:id', async (c) => {
   if (input.cashCountsEnabled !== undefined && existing[0].role !== 'supervisor') {
     return c.json({ error: 'Cash counts can only be toggled for supervisors' }, 400);
   }
-  const nextCashCountStartAt =
-    input.cashCountsEnabled === undefined
+  if (input.isActive === false && (existing[0].role === 'owner' || id === actor.id)) {
+    return c.json({ error: 'Vikram sir account cannot be disabled' }, 400);
+  }
+
+  // Viewer access, Salary View, and cash counts all depend on the person's own Cash access.
+  const isSupervisor = existing[0].role === 'supervisor';
+  const nextHasCashAccess = (input.hasCashAccess ?? existing[0].hasCashAccess) !== false;
+  if (isSupervisor && !nextHasCashAccess) {
+    if (input.canReviewOthers === true || input.canReviewSalary === true) {
+      return c.json({ error: 'Turn on Cash access before giving Viewer access' }, 400);
+    }
+    if (input.cashCountsEnabled === true) {
+      return c.json({ error: 'Turn on Cash access before turning on cash counts' }, 400);
+    }
+  }
+  const cashOff = isSupervisor && !nextHasCashAccess;
+  const clearsViewer = cashOff && (Boolean(existing[0].canReviewOthers) || Boolean(existing[0].canReviewSalary));
+  const clearsCounts = cashOff && existing[0].cashCountStartAt !== null && existing[0].cashCountStartAt !== undefined;
+
+  const siteIds = input.siteIds === undefined ? undefined : [...new Set(input.siteIds)];
+  if (siteIds && !(await allSitesExist(db, siteIds))) {
+    return c.json({ error: 'One or more selected sites were not found. Refresh and try again.' }, 400);
+  }
+
+  const nextCashCountStartAt = clearsCounts
+    ? null
+    : input.cashCountsEnabled === undefined
       ? undefined
       : input.cashCountsEnabled
         ? (existing[0].cashCountStartAt ?? Date.now())
@@ -346,42 +412,48 @@ adminRoutes.patch('/users/:id', async (c) => {
     ...(input.hasOpsAccess !== undefined && existing[0].role !== 'owner' ? { hasOpsAccess: input.hasOpsAccess } : {}),
     ...(input.hasCashAccess !== undefined && existing[0].role !== 'owner' ? { hasCashAccess: input.hasCashAccess } : {}),
     ...(nextCashCountStartAt !== undefined ? { cashCountStartAt: nextCashCountStartAt } : {}),
+    ...(clearsViewer ? { canReviewOthers: false, canReviewSalary: false } : {}),
     ...(input.reportsTo !== undefined ? { reportsTo: input.reportsTo } : {}),
     ...(input.unlock ? { failedAttempts: 0, lockedUntil: null, lockoutCount: 0 } : {}),
   };
-  if (Object.keys(userUpdates).length > 0) {
-    await db.update(users).set(userUpdates).where(eq(users.id, id));
-  }
 
-  if (input.siteIds !== undefined) {
-    await db.delete(supervisorSites).where(eq(supervisorSites.supervisorId, id));
-    if (input.siteIds.length > 0) {
-      await db.insert(supervisorSites).values(
-        input.siteIds.map((siteId) => ({ supervisorId: id, siteId }))
-      );
+  // Profile changes, site assignments, and the audit row commit together, so a failed
+  // site insert can never leave the person with their old assignments deleted.
+  await db.transaction(async (trx) => {
+    if (Object.keys(userUpdates).length > 0) {
+      await trx.update(users).set(userUpdates).where(eq(users.id, id));
     }
-  }
 
-  await recordAudit(db, {
-    entityType: 'user',
-    entityId: id,
-    actorId: actor.id,
-    action: input.unlock ? 'unlock' : 'update',
-    before: {
-      name: existing[0].name,
-      isActive: existing[0].isActive,
-      canReviewOthers: Boolean(existing[0].canReviewOthers),
-      canReviewSalary: Boolean(existing[0].canReviewSalary),
-      workRole: existing[0].workRole ?? null,
-      hasOpsAccess: Boolean(existing[0].hasOpsAccess),
-      hasCashAccess: Boolean(existing[0].hasCashAccess),
-      cashCountStartAt: existing[0].cashCountStartAt ?? null,
-      reportsTo: existing[0].reportsTo ?? null,
-    },
-    after: {
-      ...input,
-      ...(nextCashCountStartAt !== undefined ? { cashCountStartAt: nextCashCountStartAt } : {}),
-    },
+    if (siteIds !== undefined) {
+      await trx.delete(supervisorSites).where(eq(supervisorSites.supervisorId, id));
+      if (siteIds.length > 0) {
+        await trx.insert(supervisorSites).values(siteIds.map((siteId) => ({ supervisorId: id, siteId })));
+      }
+    }
+
+    await recordAudit(trx, {
+      entityType: 'user',
+      entityId: id,
+      actorId: actor.id,
+      action: input.unlock ? 'unlock' : 'update',
+      before: {
+        name: existing[0]!.name,
+        isActive: existing[0]!.isActive,
+        canReviewOthers: Boolean(existing[0]!.canReviewOthers),
+        canReviewSalary: Boolean(existing[0]!.canReviewSalary),
+        workRole: existing[0]!.workRole ?? null,
+        hasOpsAccess: Boolean(existing[0]!.hasOpsAccess),
+        hasCashAccess: Boolean(existing[0]!.hasCashAccess),
+        cashCountStartAt: existing[0]!.cashCountStartAt ?? null,
+        reportsTo: existing[0]!.reportsTo ?? null,
+      },
+      after: {
+        ...input,
+        ...(siteIds !== undefined ? { siteIds } : {}),
+        ...(nextCashCountStartAt !== undefined ? { cashCountStartAt: nextCashCountStartAt } : {}),
+        ...(clearsViewer ? { canReviewOthers: false, canReviewSalary: false } : {}),
+      },
+    });
   });
 
   return c.json({ ok: true });
@@ -517,21 +589,47 @@ adminRoutes.delete('/users/:id', async (c) => {
     );
   }
 
-  await db.delete(supervisorSites).where(eq(supervisorSites.supervisorId, id));
-  await db.delete(users).where(eq(users.id, id));
+  const reporteeRow = await db
+    .select({ count: sql<number>`COUNT(*)` })
+    .from(users)
+    .where(eq(users.reportsTo, id));
+  const reporteeCount = Number(reporteeRow[0]?.count ?? 0);
+  if (reporteeCount > 0) {
+    return c.json(
+      {
+        error: `${reporteeCount} team member(s) report to this person. Change their manager first, or disable instead. / ${reporteeCount} सदस्य इनको रिपोर्ट करते हैं। पहले उनका मैनेजर बदलें, या खाता बंद (Disable) करें।`,
+        code: 'HAS_REPORTEES',
+        canDisable: true,
+        reporteeCount,
+      },
+      409
+    );
+  }
 
-  await recordAudit(db, {
-    entityType: 'user',
-    entityId: id,
-    actorId: actor.id,
-    action: 'delete',
-    before: {
-      id: existing.id,
-      name: existing.name,
-      phone: existing.phone,
-      role: existing.role,
-    },
-  });
+  try {
+    // All-or-nothing: if any other record still points at this person, nothing is removed.
+    await db.transaction(async (trx) => {
+      await trx.delete(supervisorSites).where(eq(supervisorSites.supervisorId, id));
+      await trx.delete(users).where(eq(users.id, id));
+      await recordAudit(trx, {
+        entityType: 'user',
+        entityId: id,
+        actorId: actor.id,
+        action: 'delete',
+        before: {
+          id: existing.id,
+          name: existing.name,
+          phone: existing.phone,
+          role: existing.role,
+        },
+      });
+    });
+  } catch (err) {
+    if (isForeignKeyViolation(err)) {
+      return c.json({ error: HISTORY_PROTECTED_USER_MESSAGE, code: 'HISTORY_PROTECTED', canDisable: true }, 409);
+    }
+    throw err;
+  }
 
   return c.json({ ok: true });
 });
@@ -572,31 +670,35 @@ adminRoutes.patch('/sites/:id', async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
   const id = c.req.param('id');
-  const body = (await c.req.json().catch(() => null)) as {
-    isActive?: boolean;
-    name?: string;
-    code?: string;
-  } | null;
-  if (!body) return c.json({ error: 'Invalid body' }, 400);
+  const parsed = UpdateSiteSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid site update' }, 400);
+  }
+  const body = parsed.data;
 
   const existing = await db.select().from(sites).where(eq(sites.id, id)).limit(1);
   if (!existing[0]) return c.json({ error: 'Site not found' }, 404);
 
-  const nextCode = typeof body.code === 'string' && body.code.trim() ? body.code.trim().toUpperCase() : undefined;
+  const nextCode = body.code;
   if (nextCode && nextCode !== existing[0].code) {
     const dup = await db.select({ id: sites.id }).from(sites).where(eq(sites.code, nextCode)).limit(1);
     if (dup[0]) return c.json({ error: 'Site code already exists' }, 409);
   }
 
   const siteUpdates = {
-    ...(typeof body.isActive === 'boolean' ? { isActive: body.isActive } : {}),
-    ...(typeof body.name === 'string' && body.name.trim() ? { name: body.name.trim() } : {}),
+    ...(body.isActive !== undefined ? { isActive: body.isActive } : {}),
+    ...(body.name !== undefined ? { name: body.name } : {}),
     ...(nextCode ? { code: nextCode } : {}),
   };
   if (Object.keys(siteUpdates).length === 0) {
     return c.json({ error: 'No fields to update' }, 400);
   }
-  await db.update(sites).set(siteUpdates).where(eq(sites.id, id));
+  try {
+    await db.update(sites).set(siteUpdates).where(eq(sites.id, id));
+  } catch (err) {
+    if (isUniqueViolation(err)) return c.json({ error: 'Site code already exists' }, 409);
+    throw err;
+  }
 
   await recordAudit(db, {
     entityType: 'site',
@@ -637,16 +739,25 @@ adminRoutes.delete('/sites/:id', async (c) => {
     );
   }
 
-  await db.delete(supervisorSites).where(eq(supervisorSites.siteId, id));
-  await db.delete(sites).where(eq(sites.id, id));
-
-  await recordAudit(db, {
-    entityType: 'site',
-    entityId: id,
-    actorId: actor.id,
-    action: 'delete',
-    before: { id: existing.id, name: existing.name, code: existing.code },
-  });
+  try {
+    // All-or-nothing: assignments are only removed if the site itself can be removed.
+    await db.transaction(async (trx) => {
+      await trx.delete(supervisorSites).where(eq(supervisorSites.siteId, id));
+      await trx.delete(sites).where(eq(sites.id, id));
+      await recordAudit(trx, {
+        entityType: 'site',
+        entityId: id,
+        actorId: actor.id,
+        action: 'delete',
+        before: { id: existing.id, name: existing.name, code: existing.code },
+      });
+    });
+  } catch (err) {
+    if (isForeignKeyViolation(err)) {
+      return c.json({ error: HISTORY_PROTECTED_SITE_MESSAGE, code: 'HISTORY_PROTECTED', canDisable: true }, 409);
+    }
+    throw err;
+  }
 
   return c.json({ ok: true });
 });
@@ -692,13 +803,14 @@ adminRoutes.delete('/heads/:id', async (c) => {
     .limit(1);
 
   if (used[0]) {
+    // Heads used by entries are kept for history and only hidden from new entries
     await db.update(heads).set({ isActive: false }).where(eq(heads.id, id));
-    await recordAudit(db, { entityType: 'head', entityId: id, actorId: actor.id, action: 'disable' });
-  } else {
-    await db.delete(heads).where(eq(heads.id, id));
-    await recordAudit(db, { entityType: 'head', entityId: id, actorId: actor.id, action: 'delete', before: existing[0] });
+    await recordAudit(db, { entityType: 'head', entityId: id, actorId: actor.id, action: 'disable', before: existing[0] });
+    return c.json({ ok: true, disabled: true });
   }
-  return c.json({ ok: true });
+  await db.delete(heads).where(eq(heads.id, id));
+  await recordAudit(db, { entityType: 'head', entityId: id, actorId: actor.id, action: 'delete', before: existing[0] });
+  return c.json({ ok: true, disabled: false });
 });
 
 adminRoutes.get('/export.csv', async (c) => {
@@ -946,6 +1058,18 @@ adminRoutes.post('/correction-requests/:id/reject', async (c) => {
 adminRoutes.post('/handovers', async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
+  const keyRes = readIdempotencyKey(c);
+  if (!keyRes.ok) return c.json(INVALID_IDEMPOTENCY_KEY_BODY, 400);
+  const replayHandover = async (handoverId: string) => {
+    const saved = (await db.select().from(cashHandovers).where(eq(cashHandovers.id, handoverId)).limit(1))[0];
+    return saved
+      ? c.json({ handover: saved, idempotent: true }, 200)
+      : c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  };
+  const prior = await findPriorUse(db, keyRes.key, actor.id, 'cash_handover.create');
+  if (prior.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (prior.kind === 'replay') return replayHandover(prior.entityId);
+
   const body = await c.req.json().catch(() => null);
   const parsed = CreateHandoverSchema.safeParse(body);
   if (!parsed.success) {
@@ -955,7 +1079,7 @@ adminRoutes.post('/handovers', async (c) => {
   const input = parsed.data;
   const [supRow, siteRow] = await Promise.all([
     db
-      .select({ id: users.id, role: users.role, isActive: users.isActive })
+      .select({ id: users.id, role: users.role, isActive: users.isActive, hasCashAccess: users.hasCashAccess })
       .from(users)
       .where(eq(users.id, input.supervisorId))
       .limit(1),
@@ -968,6 +1092,12 @@ adminRoutes.post('/handovers', async (c) => {
 
   if (!supRow[0] || !supRow[0].isActive || supRow[0].role !== 'supervisor') {
     return c.json({ error: 'Selected active supervisor not found' }, 400);
+  }
+  if (supRow[0].hasCashAccess === false) {
+    return c.json(
+      { error: 'Cash access is off for this person, so they cannot confirm money. Turn on Cash access first.' },
+      400
+    );
   }
   if (!siteRow[0] || !siteRow[0].isActive) {
     return c.json({ error: 'Selected site is inactive or missing' }, 400);
@@ -991,14 +1121,22 @@ adminRoutes.post('/handovers', async (c) => {
     createdAt: now,
   };
 
-  await db.insert(cashHandovers).values(handover);
-  await recordAudit(db, {
-    entityType: 'cash_handover',
-    entityId: id,
-    actorId: actor.id,
-    action: 'create',
-    after: handover,
-  });
+  const outcome = await createOnce(
+    db,
+    { key: keyRes.key, actorId: actor.id, scope: 'cash_handover.create', entityId: id, now },
+    async (trx) => {
+      await trx.insert(cashHandovers).values(handover);
+      await recordAudit(trx, {
+        entityType: 'cash_handover',
+        entityId: id,
+        actorId: actor.id,
+        action: 'create',
+        after: handover,
+      });
+    }
+  );
+  if (outcome.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (outcome.kind === 'replay') return replayHandover(outcome.entityId);
 
   return c.json({ handover }, 201);
 });
@@ -1081,6 +1219,9 @@ adminRoutes.post('/transactions/:id/verify', async (c) => {
   if (existing.type !== 'received') {
     return c.json({ error: 'Only received entries can be verified' }, 400);
   }
+  if (existing.verificationStatus === 'verified') {
+    return c.json({ ok: true, idempotent: true });
+  }
 
   const now = Date.now();
   await db
@@ -1120,6 +1261,7 @@ adminRoutes.get('/cash-counts', async (c) => {
         phone: users.phone,
         isActive: users.isActive,
         cashCountStartAt: users.cashCountStartAt,
+        hasCashAccess: users.hasCashAccess,
         createdAt: users.createdAt,
       })
       .from(users)
@@ -1132,7 +1274,7 @@ adminRoutes.get('/cash-counts', async (c) => {
   const supNameMap = new Map(supRows.map((s) => [s.id, s.name]));
   const countById = new Map(allCounts.map((cnt) => [cnt.id, cnt]));
 
-  const actorCashCountStartAt = supRows.find((s) => s.id === actor.id)?.cashCountStartAt ?? null;
+  const actorCashCountStartAt = effectiveCountStart(supRows.find((s) => s.id === actor.id));
   const reviewerMeta =
     actor.role === 'supervisor'
       ? await getSupervisorCashCountMeta(db, actor.id, actorCashCountStartAt, now)
@@ -1143,7 +1285,7 @@ adminRoutes.get('/cash-counts', async (c) => {
     supRows.map(async (s) => {
       const [exp, meta] = await Promise.all([
         computeExpectedCashBalance(db, s.id),
-        getSupervisorCashCountMeta(db, s.id, s.cashCountStartAt ?? null, now),
+        getSupervisorCashCountMeta(db, s.id, effectiveCountStart(s), now),
       ]);
       const redactSelf = hideSelf && s.id === actor.id;
       return {
@@ -1222,6 +1364,7 @@ adminRoutes.post('/cash-counts/request', async (c) => {
         role: users.role,
         isActive: users.isActive,
         cashCountStartAt: users.cashCountStartAt,
+        hasCashAccess: users.hasCashAccess,
       })
       .from(users)
       .where(eq(users.id, parsed.data.supervisorId))
@@ -1230,7 +1373,7 @@ adminRoutes.post('/cash-counts/request', async (c) => {
   if (!supRow || supRow.role !== 'supervisor' || !supRow.isActive) {
     return c.json({ error: 'Selected active supervisor not found' }, 400);
   }
-  if (supRow.cashCountStartAt === null || supRow.cashCountStartAt === undefined) {
+  if (effectiveCountStart(supRow) === null) {
     return c.json({ error: 'Cash counts are turned off for this supervisor. Enable them in Manage first.' }, 400);
   }
 
@@ -1263,14 +1406,23 @@ adminRoutes.post('/cash-counts/request', async (c) => {
     submittedAt: null,
   };
 
-  await db.insert(cashCountRequests).values(reqRecord);
-  await recordAudit(db, {
-    entityType: 'cash_count_request',
-    entityId: id,
-    actorId: actor.id,
-    action: 'create',
-    after: reqRecord,
-  });
+  try {
+    await db.transaction(async (trx) => {
+      await trx.insert(cashCountRequests).values(reqRecord);
+      await recordAudit(trx, {
+        entityType: 'cash_count_request',
+        entityId: id,
+        actorId: actor.id,
+        action: 'create',
+        after: reqRecord,
+      });
+    });
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return c.json({ error: 'A surprise cash count request is already pending for this supervisor' }, 409);
+    }
+    throw err;
+  }
 
   return c.json({ request: reqRecord }, 201);
 });
@@ -1485,24 +1637,17 @@ adminRoutes.get('/reviews', async (c) => {
     .leftJoin(categories, eq(transactions.categoryId, categories.id))
     .leftJoin(heads, eq(transactions.headId, heads.id));
 
-  let noteTxnIds: string[] = [];
-  if (!includeChecked) {
-    const noteRows = await db
-      .select({ transactionId: reviewerNotes.transactionId })
-      .from(reviewerNotes);
-    noteTxnIds = [...new Set(noteRows.map((r) => r.transactionId))];
-  }
+  // An entry stays in the queue while it is unreviewed/queried, or while a reviewer note is
+  // newer than the Owner's last review of it. Marking it Checked acknowledges the note.
+  const hasUnseenReviewerNote = sql`EXISTS (
+    SELECT 1 FROM reviewer_notes rn
+    WHERE rn.transaction_id = ${transactions.id}
+      AND rn.created_at > COALESCE(${transactions.reviewedAt}, 0)
+  )`;
 
   const rows = await (includeChecked
     ? base
-    : noteTxnIds.length > 0
-      ? base.where(
-          or(
-            inArray(transactions.reviewStatus, ['unreviewed', 'queried']),
-            inArray(transactions.id, noteTxnIds)
-          )
-        )
-      : base.where(inArray(transactions.reviewStatus, ['unreviewed', 'queried']))
+    : base.where(or(inArray(transactions.reviewStatus, ['unreviewed', 'queried']), hasUnseenReviewerNote))
   )
     .orderBy(desc(transactions.isLargeFlagged), desc(transactions.createdAt))
     .limit(200);
@@ -1604,6 +1749,7 @@ adminRoutes.get('/daily-summary', async (c) => {
         phone: users.phone,
         isActive: users.isActive,
         cashCountStartAt: users.cashCountStartAt,
+        hasCashAccess: users.hasCashAccess,
         createdAt: users.createdAt,
       })
       .from(users)
@@ -1675,7 +1821,7 @@ adminRoutes.get('/daily-summary', async (c) => {
   let overdueCountsCount = 0;
   let pendingSurpriseCountsCount = 0;
 
-  const actorCashCountStartAt = supRows.find((s) => s.id === actor.id)?.cashCountStartAt ?? null;
+  const actorCashCountStartAt = effectiveCountStart(supRows.find((s) => s.id === actor.id));
   const reviewerMeta =
     actor.role === 'supervisor'
       ? await getSupervisorCashCountMeta(db, actor.id, actorCashCountStartAt, now)
@@ -1688,7 +1834,7 @@ adminRoutes.get('/daily-summary', async (c) => {
       supRows.map(async (s) => {
         const [exp, meta] = await Promise.all([
           computeExpectedCashBalance(db, s.id),
-          getSupervisorCashCountMeta(db, s.id, s.cashCountStartAt ?? null, now),
+          getSupervisorCashCountMeta(db, s.id, effectiveCountStart(s), now),
         ]);
         const redactSelf = hideSelf && s.id === actor.id;
         const td = totalsMap.get(s.id) ?? {
@@ -1734,9 +1880,12 @@ adminRoutes.get('/daily-summary', async (c) => {
     ),
   ]);
 
+  // Entries whose reviewer notes the Owner has not yet seen (a later review acknowledges them)
   const reviewerNotesCountRow = await db
     .select({ count: sql<number>`COUNT(DISTINCT ${reviewerNotes.transactionId})` })
-    .from(reviewerNotes);
+    .from(reviewerNotes)
+    .innerJoin(transactions, eq(reviewerNotes.transactionId, transactions.id))
+    .where(sql`${reviewerNotes.createdAt} > COALESCE(${transactions.reviewedAt}, 0)`);
   const reviewerNotesCount = Number(reviewerNotesCountRow[0]?.count ?? 0);
 
   const fuelMismatchRow = await db

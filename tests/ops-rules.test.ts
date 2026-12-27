@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../src/server/index';
 import type { AppDatabase, EnvBindings, ObjectStorage } from '../src/server/types';
 import { hashPin } from '../src/server/lib/crypto';
+import { ObjectExistsError } from '../src/server/lib/uploads';
 import { fuelLedgerEntries, sites, supervisorSites, users } from '../src/server/db/schema';
 import { createMemoryPg } from './pg-shim';
 import { seedTestFixtures, TEST_OWNER, TEST_SITE, TEST_SUPERVISOR } from './fixtures';
@@ -24,7 +25,7 @@ function createNoOverwriteStorage(): { storage: ObjectStorage; keys: () => strin
     keys: () => Array.from(map.keys()),
     storage: {
       async put(key, data, contentType) {
-        if (map.has(key)) throw new Error(`Storage upload failed: The resource already exists (${key})`);
+        if (map.has(key)) throw new ObjectExistsError(key);
         map.set(key, { data: new Uint8Array(data.slice(0)), contentType });
       },
       async get(key) {

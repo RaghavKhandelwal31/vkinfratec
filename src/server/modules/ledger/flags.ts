@@ -1,5 +1,5 @@
 import { and, eq, isNull } from 'drizzle-orm';
-import type { AppDatabase } from '../../types';
+import type { AppDatabase, DbOrTx } from '../../types';
 import { appSettings, transactions } from '../../db/schema';
 
 export const DEFAULT_LARGE_EXPENSE_LIMIT_PAISE = 500_000; // ₹5,000
@@ -20,7 +20,7 @@ export async function getLargeExpenseLimitPaise(db: AppDatabase): Promise<number
  * using each transaction's stored limit_at_save_paise so historical limit changes stay intact.
  */
 export async function refreshDailyHeadFlags(
-  db: AppDatabase,
+  db: DbOrTx,
   supervisorId: string,
   headId: string,
   txnDate: string

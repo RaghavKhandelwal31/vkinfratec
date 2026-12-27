@@ -11,10 +11,20 @@ import {
 import { canViewSalary, requireAuth, requireOwner, requireOwnerOrSalaryReviewer } from '../../middleware/auth';
 import { insertAuditOnce, recordAudit, recordReviewerAccessOnce } from '../../lib/audit';
 import { csvCell } from '../../lib/csv';
-import { normalizeDeclaredImageType, sniffImageType } from '../../lib/imageMagic';
+import {
+  contentAddressedKey,
+  putObjectOnce,
+  readImageFromRequest,
+  validateImageBytes,
+} from '../../lib/uploads';
+import {
+  createOnce,
+  findPriorUse,
+  IDEMPOTENCY_CONFLICT_BODY,
+  INVALID_IDEMPOTENCY_KEY_BODY,
+  readIdempotencyKey,
+} from '../../lib/idempotency';
 import { computeSalarySummaries } from './helpers';
-
-const MAX_SALARY_PHOTO_BYTES = 2 * 1024 * 1024;
 
 export const salaryRoutes = new Hono<AppEnv>();
 salaryRoutes.use('*', requireAuth);
@@ -68,6 +78,16 @@ salaryRoutes.get('/payees', requireOwnerOrSalaryReviewer, async (c) => {
 salaryRoutes.post('/payees', requireOwner, async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
+  const keyRes = readIdempotencyKey(c);
+  if (!keyRes.ok) return c.json(INVALID_IDEMPOTENCY_KEY_BODY, 400);
+  const replayPayee = async (payeeId: string) => {
+    const saved = (await db.select().from(salaryPayees).where(eq(salaryPayees.id, payeeId)).limit(1))[0];
+    return saved ? c.json({ payee: saved, idempotent: true }, 200) : c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  };
+  const prior = await findPriorUse(db, keyRes.key, actor.id, 'salary_payee.create');
+  if (prior.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (prior.kind === 'replay') return replayPayee(prior.entityId);
+
   const body = await c.req.json().catch(() => null);
   const parsed = CreateSalaryPayeeSchema.safeParse(body);
   if (!parsed.success) {
@@ -110,14 +130,22 @@ salaryRoutes.post('/payees', requireOwner, async (c) => {
     updatedAt: now,
   };
 
-  await db.insert(salaryPayees).values(record);
-  await recordAudit(db, {
-    entityType: 'salary_payee',
-    entityId: id,
-    actorId: actor.id,
-    action: 'create',
-    after: record,
-  });
+  const outcome = await createOnce(
+    db,
+    { key: keyRes.key, actorId: actor.id, scope: 'salary_payee.create', entityId: id, now },
+    async (trx) => {
+      await trx.insert(salaryPayees).values(record);
+      await recordAudit(trx, {
+        entityType: 'salary_payee',
+        entityId: id,
+        actorId: actor.id,
+        action: 'create',
+        after: record,
+      });
+    }
+  );
+  if (outcome.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (outcome.kind === 'replay') return replayPayee(outcome.entityId);
 
   return c.json({ payee: record }, 201);
 });
@@ -258,6 +286,16 @@ salaryRoutes.get('/payments', requireOwnerOrSalaryReviewer, async (c) => {
 salaryRoutes.post('/payments', requireOwner, async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
+  const keyRes = readIdempotencyKey(c);
+  if (!keyRes.ok) return c.json(INVALID_IDEMPOTENCY_KEY_BODY, 400);
+  const replayPayment = async (paymentId: string) => {
+    const saved = (await db.select().from(salaryPayments).where(eq(salaryPayments.id, paymentId)).limit(1))[0];
+    return saved ? c.json({ payment: saved, idempotent: true }, 200) : c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  };
+  const prior = await findPriorUse(db, keyRes.key, actor.id, 'salary_payment.create');
+  if (prior.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (prior.kind === 'replay') return replayPayment(prior.entityId);
+
   const body = await c.req.json().catch(() => null);
   const parsed = CreateSalaryPaymentSchema.safeParse(body);
   if (!parsed.success) {
@@ -327,14 +365,22 @@ salaryRoutes.post('/payments', requireOwner, async (c) => {
     updatedAt: now,
   };
 
-  await db.insert(salaryPayments).values(record);
-  await recordAudit(db, {
-    entityType: 'salary_payment',
-    entityId: id,
-    actorId: actor.id,
-    action: 'create',
-    after: record,
-  });
+  const outcome = await createOnce(
+    db,
+    { key: keyRes.key, actorId: actor.id, scope: 'salary_payment.create', entityId: id, now },
+    async (trx) => {
+      await trx.insert(salaryPayments).values(record);
+      await recordAudit(trx, {
+        entityType: 'salary_payment',
+        entityId: id,
+        actorId: actor.id,
+        action: 'create',
+        after: record,
+      });
+    }
+  );
+  if (outcome.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (outcome.kind === 'replay') return replayPayment(outcome.entityId);
 
   return c.json({ payment: record }, 201);
 });
@@ -347,33 +393,35 @@ salaryRoutes.put('/payments/:id/proof', requireOwner, async (c) => {
   const existing = (await db.select().from(salaryPayments).where(eq(salaryPayments.id, id)).limit(1))[0];
   if (!existing) return c.json({ error: 'Salary payment not found' }, 404);
   if (existing.cancelledAt) return c.json({ error: 'Cancelled salary payment cannot be modified' }, 409);
+
+  // Accepts a raw image body or a multipart form with a `file` field (the current Salary screen sends a form)
+  const image = await readImageFromRequest(c, 'Proof');
+  if (!image.ok) {
+    return c.json({ error: image.error }, 400);
+  }
+
+  const proofPhotoKey = await contentAddressedKey(
+    `salary-proofs/${existing.month}/${existing.id}`,
+    image.bytes,
+    image.ext
+  );
+  if (existing.proofPhotoKey === proofPhotoKey) {
+    return c.json({ proofPhotoKey, idempotent: true });
+  }
   if (existing.proofPhotoKey) {
     return c.json({ error: 'Proof photo already attached' }, 409);
   }
-
-  const declaredType = normalizeDeclaredImageType(c.req.header('content-type') ?? '');
-  if (!declaredType) {
-    return c.json({ error: 'Only JPEG, PNG, or WebP proof images are allowed' }, 400);
-  }
-
-  const bytes = await c.req.arrayBuffer();
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_SALARY_PHOTO_BYTES) {
-    return c.json({ error: 'Proof image must be under 2 MB' }, 400);
-  }
-
-  const sniffed = sniffImageType(bytes);
-  if (!sniffed || sniffed.contentType !== declaredType) {
-    return c.json({ error: 'Invalid image file content; only real JPEG, PNG, or WebP images are allowed' }, 400);
-  }
-
-  const proofPhotoKey = `salary-proofs/${existing.month}/${existing.id}.${sniffed.ext}`;
-  await c.get('storage').put(proofPhotoKey, bytes, sniffed.contentType);
+  await putObjectOnce(c.get('storage'), proofPhotoKey, image.bytes, image.contentType);
 
   const now = Date.now();
-  await db
+  const updated = await db
     .update(salaryPayments)
     .set({ proofPhotoKey, updatedAt: now })
-    .where(eq(salaryPayments.id, id));
+    .where(and(eq(salaryPayments.id, id), isNull(salaryPayments.proofPhotoKey)))
+    .returning({ id: salaryPayments.id });
+  if (!updated[0]) {
+    return c.json({ error: 'Proof photo already attached' }, 409);
+  }
 
   await recordAudit(db, {
     entityType: 'salary_payment',
@@ -557,7 +605,8 @@ salaryRoutes.get('/export.csv', requireOwnerOrSalaryReviewer, async (c) => {
     );
   }
 
-  return new Response(lines.join('\r\n'), {
+  // UTF-8 BOM so Excel shows Hindi payee names correctly (same as the ledger export)
+  return new Response(`\uFEFF${lines.join('\r\n')}`, {
     status: 200,
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
@@ -691,9 +740,6 @@ salaryRoutes.post('/payments/:id/courier-deposit', async (c) => {
   if (!existing.courierConfirmedAt) {
     return c.json({ error: 'Confirm receipt of salary cash before marking deposited' }, 409);
   }
-  if (existing.courierDepositedAt) {
-    return c.json({ error: 'Deposit already recorded' }, 409);
-  }
 
   const formData = await c.req.formData().catch(() => null);
   if (!formData) {
@@ -711,23 +757,24 @@ salaryRoutes.post('/payments/:id/courier-deposit', async (c) => {
     return c.json({ error: 'Deposit slip photo is required' }, 400);
   }
 
-  const declaredType = normalizeDeclaredImageType(fileEntry.type || '');
-  if (!declaredType) {
-    return c.json({ error: 'Deposit slip must be JPEG, PNG, or WebP image' }, 400);
+  const image = validateImageBytes(fileEntry.type || '', await fileEntry.arrayBuffer(), 'Deposit slip');
+  if (!image.ok) {
+    return c.json({ error: image.error }, 400);
   }
 
-  const bytes = await fileEntry.arrayBuffer();
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_SALARY_PHOTO_BYTES) {
-    return c.json({ error: 'Deposit slip photo must be under 2 MB' }, 400);
+  const depositSlipKey = await contentAddressedKey(
+    `salary-slips/${existing.month}/${existing.id}`,
+    image.bytes,
+    image.ext
+  );
+  if (existing.courierDepositedAt) {
+    // A retry of the same deposit (same slip and amount) succeeds without changing anything
+    if (existing.depositSlipKey === depositSlipKey && existing.depositedAmountPaise === depositedAmountPaise) {
+      return c.json({ ok: true, idempotent: true, payment: existing });
+    }
+    return c.json({ error: 'Deposit already recorded' }, 409);
   }
-
-  const sniffed = sniffImageType(bytes);
-  if (!sniffed || sniffed.contentType !== declaredType) {
-    return c.json({ error: 'Invalid deposit slip content; only real JPEG, PNG, or WebP images are allowed' }, 400);
-  }
-
-  const depositSlipKey = `salary-slips/${existing.month}/${existing.id}.${sniffed.ext}`;
-  await c.get('storage').put(depositSlipKey, bytes, sniffed.contentType);
+  await putObjectOnce(c.get('storage'), depositSlipKey, image.bytes, image.contentType);
 
   const now = Date.now();
   const isMismatch = depositedAmountPaise !== existing.amountPaise;
@@ -861,13 +908,23 @@ salaryRoutes.post('/payments/:id/payee-confirm', async (c) => {
   const payee = (await db.select().from(salaryPayees).where(eq(salaryPayees.id, existing.payeeId)).limit(1))[0];
   if (!payee) return c.json({ error: 'Salary payee not found' }, 404);
 
-  // Payees with app accounts confirm their own; Owner confirms only when payee has no app account
-  if (payee.linkedUserId) {
-    if (user.id !== payee.linkedUserId) {
-      return c.json({ error: 'Only the payee can confirm receipt on this account' }, 403);
-    }
-  } else if (user.role !== 'owner') {
-    return c.json({ error: 'Only Vikram sir can mark receipt confirmed for payees without an account' }, 403);
+  // Payees with an active app account confirm their own. Vikram sir confirms when the payee has
+  // no account, or when the linked account was disabled (that person can no longer sign in).
+  const linkedUser = payee.linkedUserId
+    ? (await db.select({ isActive: users.isActive }).from(users).where(eq(users.id, payee.linkedUserId)).limit(1))[0]
+    : undefined;
+  const linkedAccountActive = Boolean(linkedUser?.isActive);
+  const isLinkedPayee = Boolean(payee.linkedUserId) && user.id === payee.linkedUserId;
+  const ownerMayConfirm = user.role === 'owner' && (!payee.linkedUserId || !linkedAccountActive);
+  if (!isLinkedPayee && !ownerMayConfirm) {
+    return c.json(
+      {
+        error: payee.linkedUserId
+          ? 'Only the payee can confirm receipt on this account'
+          : 'Only Vikram sir can mark receipt confirmed for payees without an account',
+      },
+      403
+    );
   }
 
   if (existing.method !== 'cash_courier' || existing.cancelledAt) {
