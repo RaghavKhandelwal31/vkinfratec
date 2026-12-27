@@ -1,0 +1,267 @@
+@import "tailwindcss" source("./");
+
+/* "Bahi-Khata" design tokens: ledger paper, ink, safety amber, money green/red */
+@theme {
+  --color-paper: #f6f1e7;
+  --color-paper-2: #ede4d2;
+  --color-card: #ffffff;
+  --color-ink: #1b2434;
+  --color-ink-2: #3c4657;
+  --color-ink-3: #6b7484;
+  --color-line: #e3d9c6;
+  --color-amber: #f2a900;
+  --color-amber-ink: #7a4f00;
+  --color-amber-soft: #fff1cc;
+  --color-in: #0e7a4b;
+  --color-in-dark: #0a5c38;
+  --color-in-soft: #ddf3e6;
+  --color-out: #c8362b;
+  --color-out-dark: #9e2a21;
+  --color-out-soft: #fbe3df;
+  --color-info: #1f5fbf;
+  --color-info-soft: #e3edfb;
+
+  --font-display: 'Baloo 2', 'Noto Sans Devanagari', system-ui, sans-serif;
+  --font-body: 'Noto Sans Devanagari', 'Roboto', system-ui, sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    margin: 0;
+    font-family: var(--font-body);
+    color: var(--color-ink);
+    background: #dcd3c1;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+  }
+  button {
+    font: inherit;
+    color: inherit;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-amber);
+    outline-offset: 2px;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+.num {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+/* Tap feedback */
+.press {
+  transition: transform 80ms ease, filter 80ms ease, background-color 120ms ease;
+}
+.press:active {
+  transform: scale(0.97);
+  filter: brightness(0.96);
+}
+
+.scroll-area {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.scroll-area::-webkit-scrollbar {
+  display: none;
+}
+
+/* Paper grain for the ledger background */
+.paper {
+  background-color: var(--color-paper);
+  background-image: radial-gradient(rgba(27, 36, 52, 0.035) 1px, transparent 1px);
+  background-size: 6px 6px;
+}
+
+/* Ruled ledger lines behind amounts */
+.ruled {
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 31px,
+    rgba(200, 54, 43, 0.14) 31px,
+    rgba(200, 54, 43, 0.14) 32px
+  );
+}
+
+/* Torn receipt bottom edge: white teeth hanging below the slip */
+.zigzag {
+  height: 10px;
+  background:
+    linear-gradient(-135deg, #fff 7px, transparent 0) 0 0 / 14px 14px repeat-x,
+    linear-gradient(135deg, #fff 7px, transparent 0) 0 0 / 14px 14px repeat-x;
+}
+.receipt-shadow {
+  filter: drop-shadow(0 6px 10px rgba(27, 36, 52, 0.12));
+}
+
+/* Cheque-style amount in words */
+.cheque-line {
+  border-bottom: 2px dotted rgba(27, 36, 52, 0.25);
+  padding-bottom: 4px;
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(26px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes toast-in {
+  from {
+    transform: translateY(14px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes heads-up {
+  from {
+    transform: translateY(-130%);
+  }
+  to {
+    transform: none;
+  }
+}
+@keyframes pop {
+  0% {
+    transform: scale(0.4);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+@keyframes ring {
+  from {
+    transform: scale(0.85);
+    opacity: 0.55;
+  }
+  to {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+}
+@keyframes draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes print-down {
+  from {
+    clip-path: inset(0 0 100% 0);
+    transform: translateY(-10px);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+    transform: none;
+  }
+}
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(242, 169, 0, 0.75);
+  }
+  100% {
+    box-shadow: 0 0 0 20px rgba(242, 169, 0, 0);
+  }
+}
+@keyframes card-out {
+  to {
+    transform: translateX(60%);
+    opacity: 0;
+  }
+}
+@keyframes bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.anim-screen {
+  animation: slide-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.anim-sheet {
+  animation: sheet-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.anim-fade {
+  animation: fade-in 180ms ease-out both;
+}
+.anim-toast {
+  animation: toast-in 200ms ease-out both;
+}
+.anim-heads-up {
+  animation: heads-up 320ms cubic-bezier(0.2, 0.9, 0.2, 1) both;
+}
+.anim-pop {
+  animation: pop 420ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
+}
+.anim-ring {
+  animation: ring 900ms ease-out 200ms both;
+}
+.anim-print {
+  animation: print-down 520ms cubic-bezier(0.2, 0.8, 0.2, 1) 120ms both;
+}
+.anim-pulse {
+  animation: pulse-ring 1.4s ease-out infinite;
+}
+.anim-card-out {
+  animation: card-out 260ms ease-in forwards;
+}
+.anim-bob {
+  animation: bob 1.6s ease-in-out infinite;
+}
+.check-path {
+  stroke-dasharray: 60;
+  stroke-dashoffset: 60;
+  animation: draw 420ms ease-out 260ms forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
