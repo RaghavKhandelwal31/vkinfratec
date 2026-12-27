@@ -89,6 +89,8 @@ export function SalaryOwnerPanel({
     amountPaise: number;
     siteId: string | null;
     note: string;
+    /** One key per confirm dialog: retrying Save after a timeout never records a payment twice */
+    requestKey: string;
   } | null>(null);
 
   // Cancel modal
@@ -148,6 +150,7 @@ export function SalaryOwnerPanel({
       amountPaise: paise,
       siteId: siteId || null,
       note: note.trim(),
+      requestKey: crypto.randomUUID(),
     });
   };
 
@@ -158,6 +161,7 @@ export function SalaryOwnerPanel({
     try {
       const created = await apiJson<{ payment: SalaryPaymentItem }>('/api/salary/payments', {
         method: 'POST',
+        headers: { 'Idempotency-Key': pendingConfirm.requestKey },
         body: JSON.stringify({
           payeeId: pendingConfirm.payeeId,
           month: pendingConfirm.month,

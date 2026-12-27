@@ -41,9 +41,12 @@ export function CashCountPanel({
   const [lastResult, setLastResult] = useState<CashCountItem | null>(null);
   const [voidTarget, setVoidTarget] = useState<CashCountItem | null>(null);
   const [voidReason, setVoidReason] = useState('');
-  const [pendingConfirm, setPendingConfirm] = useState<{ countedPaise: number; note: string } | null>(
-    null
-  );
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    countedPaise: number;
+    note: string;
+    /** One key per confirm dialog: retrying Save after a timeout never saves two counts */
+    requestKey: string;
+  } | null>(null);
   const [surpriseTarget, setSurpriseTarget] = useState<{ id: string; name: string } | null>(null);
   const [surpriseNote, setSurpriseNote] = useState('');
 
@@ -73,7 +76,7 @@ export function CashCountPanel({
       setError(lang === 'hi' ? 'सही नकद रकम लिखें (0 या अधिक)' : 'Enter valid cash amount (0 or more)');
       return;
     }
-    setPendingConfirm({ countedPaise: paise, note: note.trim() });
+    setPendingConfirm({ countedPaise: paise, note: note.trim(), requestKey: crypto.randomUUID() });
   };
 
   const handleConfirmSubmit = async () => {
@@ -83,6 +86,7 @@ export function CashCountPanel({
     try {
       const res = await apiJson<{ count: CashCountItem }>('/api/ledger/cash-counts', {
         method: 'POST',
+        headers: { 'Idempotency-Key': pendingConfirm.requestKey },
         body: JSON.stringify({
           countedPaise: pendingConfirm.countedPaise,
           note: pendingConfirm.note,
