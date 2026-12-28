@@ -26,6 +26,8 @@ export interface ApiUser {
   hasOpsAccess?: boolean;
   hasCashAccess?: boolean;
   cashCountStartAt?: number | null;
+  /** Vikram sir turned on the new simple screens for this supervisor (sent by /api/ledger/bootstrap) */
+  newUi?: boolean;
 }
 
 export interface ReviewDirectoryResponse {
@@ -457,6 +459,7 @@ export interface AdminOverview {
     lockedUntil: number | null;
     isActive: boolean;
     siteIds: string[];
+    newUi?: boolean;
   }>;
   workRoles?: Array<{ id: string; name: string; isActive: boolean }>;
   sites: SiteItem[];
