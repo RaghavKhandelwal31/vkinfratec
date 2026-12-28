@@ -111,11 +111,11 @@ Screenshots are in [`screenshots/`](screenshots/).
 - **Not designed yet:** the owner's add-person form, reports and Excel export, salary screens, the sites list and expense-type settings, the change history, the material entry form, and a large photo zoom with pinch.
 - The permission rules shown in the person sheet copy the server rules on branch `fix/backend-hardening`. Turning "money" off also turns off "see everyone" and cash counts.
 
-## Open questions
+## Decisions (answered by the owner)
 
-1. Should Hindi stay the default for everyone, with English as an option?
-2. Which phones does the team use (model and Android version)? This decides the smallest screen to design for.
-3. For notifications: phone push only, or also WhatsApp/SMS for people who rarely open the app?
-4. Are the short expense names and icons right (डीज़ल, मज़दूरी, खाना…)? Are any missing or confusing?
-5. Which owner tasks happen on the phone, and which on a computer (reports, salary, settings)?
-6. Should the notification show the app name "VK Ledger" or a Hindi name such as "VK हिसाब"?
+1. **Language:** Hindi stays the default for everyone; English is one tap away.
+2. **Phones:** mostly recent Android phones (current version or 2–3 years old), with mixed models. Layouts are designed for 412 px and checked down to 360 px.
+3. **Notifications:** phone push notifications are enough. No WhatsApp or SMS for now.
+4. **Expense names and icons:** the short names and icons are OK.
+5. **Phone or computer for owner tasks:** no fixed answer. Every owner task is designed phone-first; reports, salary, and settings will also get a wider layout for a computer.
+6. **Notification name:** keep "VK Ledger".
