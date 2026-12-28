@@ -152,7 +152,9 @@ opsRoutes.get('/bootstrap', async (c) => {
       .select({
         fuelType: fuelLedgerEntries.fuelType,
         inwardMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.entryKind} = 'inward' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
-        usedMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.entryKind} = 'used' THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
+        // Stock is what is in the site's barrel. A machine filled directly at the pump never took
+        // diesel from the barrel, so it does not lower the stock (it still counts in the pump bill).
+        usedMl: sql<string>`COALESCE(SUM(CASE WHEN ${fuelLedgerEntries.entryKind} = 'used' AND NOT (${fuelLedgerEntries.machineLogId} IS NOT NULL AND ${fuelLedgerEntries.supplierId} IS NOT NULL) THEN ${fuelLedgerEntries.qtyMl} ELSE 0 END), 0)::text`,
       })
       .from(fuelLedgerEntries)
       .where(and(eq(fuelLedgerEntries.siteId, activeSiteId), isNull(fuelLedgerEntries.cancelledAt)))
