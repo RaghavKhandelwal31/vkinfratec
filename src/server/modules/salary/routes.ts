@@ -491,7 +491,8 @@ salaryRoutes.post('/payments/:id/resolve-mismatch', requireOwner, async (c) => {
   return c.json({ ok: true, idempotent: false, payment: updated });
 });
 
-salaryRoutes.get('/export.csv', requireOwner, async (c) => {
+// Same people who can open the salary register (Vikram sir, or a Viewer with Salary view on)
+salaryRoutes.get('/export.csv', requireOwnerOrSalaryReviewer, async (c) => {
   const db = c.get('db');
   const monthFilter = c.req.query('month')?.trim() || '';
   const payeeFilter = c.req.query('payeeId')?.trim() || '';

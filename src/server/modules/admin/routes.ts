@@ -50,7 +50,7 @@ import {
   cancelPendingOrDisputedHandover,
   cancelTransactionAndHandoverAtomically,
 } from '../ledger/cancellations';
-import { canViewSalary, requireOwner, requireOwnerOrReviewer } from '../../middleware/auth';
+import { canViewAll, canViewSalary, requireOwner, requireOwnerOrReviewer } from '../../middleware/auth';
 import {
   buildLedgerFilter,
   fetchReviewerNotesMap,
@@ -63,7 +63,12 @@ const REVIEWER_ALLOWED_ADMIN_GET_PATHS = new Set([
   '/api/admin/reviews',
   '/api/admin/cash-counts',
   '/api/admin/org-chart',
+  // Viewers download the same entries they can already see in "All Entries"
+  '/api/admin/export.csv',
 ]);
+
+const OWN_COUNT_PENDING_EXPORT_MESSAGE =
+  'Finish your own cash count first, then download Excel. / पहले अपनी कैश गिनती पूरी करें, फिर Excel डाउनलोड करें।';
 
 export const adminRoutes = new Hono<AppEnv>();
 adminRoutes.use('*', async (c, next) => {
@@ -699,7 +704,28 @@ adminRoutes.delete('/heads/:id', async (c) => {
 adminRoutes.get('/export.csv', async (c) => {
   const actor = c.get('user')!;
   const db = c.get('db');
-  const { whereClause } = buildLedgerFilter(c.req.query(), actor);
+
+  if (actor.role !== 'owner') {
+    // Same rule as the cash ledger screens: no Cash access, no ledger data
+    if (actor.hasCashAccess === false) {
+      return c.json({ error: 'Cash ledger access is not enabled for this account' }, 403);
+    }
+    // Blind count: while the viewer's own count is due, her entries would show the total she has to count
+    const ownRow = (
+      await db.select({ cashCountStartAt: users.cashCountStartAt }).from(users).where(eq(users.id, actor.id)).limit(1)
+    )[0];
+    const ownCount = await getSupervisorCashCountMeta(db, actor.id, ownRow?.cashCountStartAt ?? null);
+    if (ownCount.balanceHidden) {
+      return c.json({ error: OWN_COUNT_PENDING_EXPORT_MESSAGE, code: 'OWN_COUNT_PENDING' }, 409);
+    }
+  }
+
+  // Viewers get everyone's entries (like "All Entries"); the filters from the screen still apply
+  const { whereClause } = buildLedgerFilter(c.req.query(), {
+    id: actor.id,
+    role: actor.role,
+    canViewAll: canViewAll(actor),
+  });
   const rows = await queryFilteredTransactions(db, whereClause);
 
   const headers = [
@@ -760,6 +786,7 @@ adminRoutes.get('/export.csv', async (c) => {
     headers: {
       'Content-Type': 'text/csv; charset=utf-8',
       'Content-Disposition': 'attachment; filename="vkinfratec-ledger.csv"',
+      'Cache-Control': 'no-store',
     },
   });
 });

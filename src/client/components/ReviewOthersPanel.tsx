@@ -189,6 +189,8 @@ export function ReviewOthersPanel({
   };
 
   const salaryAllowed = canReviewSalary && summary?.salaryVisible !== false;
+  // The server marks only the viewer's own row as hidden, and only while her own cash count is due
+  const ownCountPending = Boolean(counts?.supervisors.some((s) => s.balanceHidden));
   const navItems: Array<[ReviewSubTab, string, typeof LayoutDashboard]> = [
     ['summary', t.tabDailySummary, LayoutDashboard],
     ['audit', lang === 'hi' ? 'सभी एंट्री' : 'All Entries', ClipboardList],
@@ -245,6 +247,8 @@ export function ReviewOthersPanel({
           lang={lang}
           t={t}
           readOnly
+          canExport
+          exportBlockedNote={ownCountPending ? t.exportOwnCountPending : ''}
           data={txData}
           correctionRequests={corrections}
           loading={txLoading}
@@ -309,6 +313,7 @@ export function ReviewOthersPanel({
           lang={lang}
           t={t}
           readOnly
+          canExport
           payees={payees}
           data={salaryData}
           sites={sites}
