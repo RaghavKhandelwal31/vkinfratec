@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* The design prototype has its own build; keep its classes out of the live app's CSS */
+@source not "../../prototype";
 
 :root {
   --bg-canvas: #F7F5F0;
