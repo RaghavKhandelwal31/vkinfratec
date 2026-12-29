@@ -12,6 +12,7 @@ import {
 import type { Dict, Lang } from '@shared/i18n';
 import { formatINR } from '@shared/money';
 import type { DailySummaryResponse } from '../lib/api';
+import { OwnerMoneyChecks } from './OwnerMoneyChecks';
 
 export type SummaryTargetScreen =
   | { tab: 'review' }
@@ -28,6 +29,9 @@ interface DailySummaryPanelProps {
   loading: boolean;
   onRefresh: () => void;
   onNavigate: (target: SummaryTargetScreen) => void;
+  /** Vikram sir ticks money that supervisors wrote as received from him (Owner only) */
+  canCheckOwnerMoney?: boolean;
+  onPreviewUrl?: (url: string) => void;
 }
 
 export function DailySummaryPanel({
@@ -37,6 +41,8 @@ export function DailySummaryPanel({
   loading,
   onRefresh,
   onNavigate,
+  canCheckOwnerMoney = false,
+  onPreviewUrl,
 }: DailySummaryPanelProps) {
   const pending = summary?.pending;
   const handoverPendingTotal =
@@ -192,6 +198,16 @@ export function DailySummaryPanel({
           <span>{lang === 'hi' ? 'रिफ्रेश' : 'Refresh'}</span>
         </button>
       </div>
+
+      {canCheckOwnerMoney && summary?.ownerMoneyToCheck?.length ? (
+        <OwnerMoneyChecks
+          lang={lang}
+          items={summary.ownerMoneyToCheck}
+          total={summary.pending.ownerMoneyToCheckCount ?? summary.ownerMoneyToCheck.length}
+          onChanged={onRefresh}
+          onPreviewUrl={onPreviewUrl}
+        />
+      ) : null}
 
       {/* Pending Action Items */}
       <section className="space-y-2.5">

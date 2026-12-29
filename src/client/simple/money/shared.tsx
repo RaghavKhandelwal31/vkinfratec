@@ -2,7 +2,7 @@ import { Ban, Camera, CheckCheck, Clock, MessageCircleQuestion, MessageSquareTex
 import type { Lang } from '@shared/i18n';
 import type { CorrectionRequestItem, TransactionItem } from '../../lib/api';
 import type { OutboxEntry } from '../../lib/offlineQueue';
-import { timeLabel, useSimple } from '../context';
+import { plainServerMessage, timeLabel, useSimple } from '../context';
 import { headLook, headName, IN_COLOR } from '../heads';
 import { Chip, IconTile, inr } from '../kit';
 
@@ -21,6 +21,11 @@ export function entryTitle(tx: Pick<TransactionItem, 'type' | 'payerName' | 'hea
   return headName({ id: tx.headId, nameHi: tx.headNameHi, nameEn: tx.headNameEn }, lang);
 }
 
+/** Money from Vikram sir that the supervisor wrote (entries from his own handovers have ids "txn_hnd_…") */
+export function isOwnerMoneyWrittenByMe(tx: Pick<TransactionItem, 'id' | 'type' | 'receivedSource'>): boolean {
+  return tx.type === 'received' && tx.receivedSource === 'owner_handover' && !tx.id.startsWith('txn_hnd_');
+}
+
 export function modeLabel(mode: string, lang: Lang): string {
   if (mode === 'upi') return 'UPI';
   if (mode === 'bank') return lang === 'hi' ? 'बैंक' : 'Bank';
@@ -35,6 +40,9 @@ export function EntryChips({ tx, correction }: { tx: TransactionItem; correction
     if (tx.reviewStatus === 'queried' && !hasReplied(tx)) chips.push(<Chip key="q" tone="out" icon={MessageCircleQuestion}>{tr('सवाल है', 'Question')}</Chip>);
     if (tx.reviewStatus === 'queried' && hasReplied(tx)) chips.push(<Chip key="r" tone="info" icon={MessageSquareText}>{tr('जवाब भेजा', 'Replied')}</Chip>);
     if (tx.reviewStatus === 'checked') chips.push(<Chip key="c" tone="in" icon={CheckCheck}>{tr('जाँच हो गई', 'Checked')}</Chip>);
+    if (isOwnerMoneyWrittenByMe(tx) && tx.verificationStatus === 'unverified') {
+      chips.push(<Chip key="o" tone="amber" icon={Clock}>{tr('विक्रम सर देखेंगे', 'Vikram sir will check')}</Chip>);
+    }
     if (!tx.receiptKey && tx.type === 'paid') chips.push(<Chip key="p" tone="soft" icon={Camera}>{tr('बिल नहीं', 'No bill')}</Chip>);
     if (correction?.status === 'pending') chips.push(<Chip key="f" tone="amber" icon={Wrench}>{tr('ठीक करने को भेजा', 'Fix requested')}</Chip>);
   }
@@ -98,7 +106,9 @@ export function QueuedRow({ entry }: { entry: OutboxEntry }) {
             </Chip>
           )}
         </div>
-        {entry.status === 'rejected' && entry.lastError ? <p className="text-[14px] font-semibold text-out-dark mt-1.5">{entry.lastError}</p> : null}
+        {entry.status === 'rejected' && entry.lastError ? (
+          <p className="text-[14px] font-semibold text-out-dark mt-1.5">{plainServerMessage(entry.lastError, lang)}</p>
+        ) : null}
       </div>
     </div>
   );

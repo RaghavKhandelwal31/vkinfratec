@@ -49,6 +49,7 @@ import { insertAuditOnce, recordAudit } from '../../lib/audit';
 import { csvCell } from '../../lib/csv';
 import { isForeignKeyViolation, isUniqueViolation } from '../../lib/pgErrors';
 import { getNewUiUserIds, setNewUiForUser } from '../../lib/newUi';
+import { findSimilarWrittenOwnerMoney, listOwnerMoneyToCheck, writtenBySupervisor } from '../../lib/ownerMoney';
 import {
   createOnce,
   findPriorUse,
@@ -1115,6 +1116,22 @@ adminRoutes.post('/handovers', async (c) => {
     return c.json({ error: 'Selected site is inactive or missing' }, 400);
   }
 
+  // The supervisor may already have written this money themselves (Money In → From Vikram sir).
+  // Ask before counting the same money twice.
+  if (!input.allowPossibleDuplicate) {
+    const matches = await findSimilarWrittenOwnerMoney(db, input);
+    if (matches.length > 0) {
+      return c.json(
+        {
+          error: 'The supervisor already wrote money from you with this amount within 7 days of this date.',
+          code: 'POSSIBLE_DUPLICATE',
+          matches: matches.map((m) => ({ ...m, amountPaise: Number(m.amountPaise) })),
+        },
+        409
+      );
+    }
+  }
+
   const now = Date.now();
   const id = `hnd_${crypto.randomUUID()}`;
   const handover = {
@@ -1811,9 +1828,26 @@ adminRoutes.get('/daily-summary', async (c) => {
         and(
           eq(transactions.type, 'received'),
           eq(transactions.verificationStatus, 'unverified'),
-          isNull(transactions.cancelledAt)
+          isNull(transactions.cancelledAt),
+          // Money from Vikram sir has its own list below
+          sql`${transactions.receivedSource} IS DISTINCT FROM 'owner_handover'`
         )
       ),
+  ]);
+
+  const [ownerMoneyCountRows, ownerMoneyToCheck] = await Promise.all([
+    db
+      .select({ count: sql<number>`COUNT(*)` })
+      .from(transactions)
+      .where(
+        and(
+          eq(transactions.type, 'received'),
+          eq(transactions.verificationStatus, 'unverified'),
+          isNull(transactions.cancelledAt),
+          writtenBySupervisor
+        )
+      ),
+    listOwnerMoneyToCheck(db),
   ]);
 
   const totalsMap = new Map(
@@ -1910,7 +1944,9 @@ adminRoutes.get('/daily-summary', async (c) => {
     today,
     salaryVisible,
     supervisors,
+    ownerMoneyToCheck,
     pending: {
+      ownerMoneyToCheckCount: Number(ownerMoneyCountRows[0]?.count ?? 0),
       unreviewedCount: Number(unrevRows[0]?.count ?? 0),
       flaggedCount: Number(flaggedRows[0]?.count ?? 0),
       correctionRequestsCount: Number(corrRows[0]?.count ?? 0),

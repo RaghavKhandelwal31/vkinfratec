@@ -7,7 +7,9 @@ import {
   Camera,
   Check,
   CircleAlert,
+  Clock,
   CloudOff,
+  HandCoins,
   Image as ImageIcon,
   Landmark,
   Pencil,
@@ -16,6 +18,7 @@ import {
   Tag,
   UserRound,
   WalletCards,
+  type LucideIcon,
 } from 'lucide-react';
 import { todayIST } from '@shared/money';
 import type { CreateTransactionInput, PaymentMode } from '@shared/schemas';
@@ -27,7 +30,7 @@ import {
   submitTransactionToServer,
   type OutboxEntry,
 } from '../../lib/offlineQueue';
-import { dayLabel, newRequestKey, useBackHandler, useSimple, vibrate } from '../context';
+import { dayLabel, newRequestKey, plainServerMessage, useBackHandler, useSimple, vibrate } from '../context';
 import { FREQUENT_HEADS, headLook, headName, IN_COLOR, RECEIVED_HEADS } from '../heads';
 import { Btn, Busy, Chip, IconTile, inr, Keypad, Note, PhotoButton, ReceiptSlip, Seg, StepBar, SuccessMark, TopBar, typeNumber, words } from '../kit';
 import { modeLabel } from './shared';
@@ -62,6 +65,8 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
   });
   const [headId, setHeadId] = useState<string | null>(isIn ? (bootstrap.heads.find((h) => h.id === 'hd_party_payment')?.id ?? null) : null);
   const [payer, setPayer] = useState('');
+  /** Money In only: from Vikram sir (he ticks it later) or from a party / client */
+  const [fromOwner, setFromOwner] = useState<boolean | null>(null);
   const [photo, setPhoto] = useState<Photo | null>(null);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
@@ -72,7 +77,11 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
   useEffect(() => () => (photo ? URL.revokeObjectURL(photo.previewUrl) : undefined), [photo]);
 
   const paise = Number(digits || '0') * 100;
-  const head = bootstrap.heads.find((h) => h.id === headId) ?? null;
+  const ownerMoney = isIn && fromOwner === true;
+  const transferHead = bootstrap.heads.find((h) => h.id === 'hd_transfer') ?? null;
+  const head = ownerMoney ? transferHead : (bootstrap.heads.find((h) => h.id === headId) ?? null);
+  // Vikram sir already wrote this money himself: it is waiting on Home for a "Yes, got it"
+  const waitingHandover = ownerMoney ? session.handovers.find((h) => h.status === 'pending' && h.amountPaise === paise) : undefined;
   const site = bootstrap.sites.find((s) => s.id === siteId) ?? null;
   const title = isIn ? tr('पैसा आया', 'Money In') : tr('पैसा गया', 'Money Out');
   const stepIndex = ORDER.indexOf(step);
@@ -129,7 +138,11 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
       categoryId: head.categoryId,
       headId: head.id,
       details: note.trim().slice(0, 200),
-      ...(isIn ? { receivedSource: 'party_client' as const, payerName: payer.trim() } : {}),
+      ...(ownerMoney
+        ? { receivedSource: 'owner_handover' as const }
+        : isIn
+          ? { receivedSource: 'party_client' as const, payerName: payer.trim() }
+          : {}),
     };
     const entry: OutboxEntry = {
       clientMutationId: payload.clientMutationId,
@@ -175,6 +188,7 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
     setDigits('');
     setHeadId(isIn ? (bootstrap.heads.find((h) => h.id === 'hd_party_payment')?.id ?? null) : null);
     setPayer('');
+    setFromOwner(null);
     setPhoto(null);
     setNote('');
     setResult(null);
@@ -204,10 +218,14 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
             {isIn ? '+' : '−'}
             {inr(paise)}
           </p>
-          <p className="text-[17px] font-semibold text-ink-2">{isIn ? payer : head ? headName(head, lang) : ''}</p>
+          <p className="text-[17px] font-semibold text-ink-2">{ownerMoney ? tr('विक्रम सर से', 'From Vikram sir') : isIn ? payer : head ? headName(head, lang) : ''}</p>
           <div className="mt-5 max-w-sm w-full text-left">
             {result.kind === 'online' ? (
-              <p className="text-center text-[15px] text-ink-3 font-semibold">{tr('विक्रम सर को दिख जाएगी', 'Vikram sir can see it now')}</p>
+              <p className="text-center text-[15px] text-ink-3 font-semibold">
+                {ownerMoney
+                  ? tr('हिसाब में जुड़ गया। विक्रम सर देखकर ✓ करेंगे।', 'Added to your account. Vikram sir will check and tick it.')
+                  : tr('विक्रम सर को दिख जाएगी', 'Vikram sir can see it now')}
+              </p>
             ) : result.kind === 'offline' ? (
               <Note tone="warn">
                 <span className="inline-flex items-start gap-2">
@@ -222,7 +240,7 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
                 {result.photoOnly
                   ? tr('एंट्री चली गई, पर फोटो नहीं गई:', 'The entry was sent, but the photo was not accepted:')
                   : tr('यह एंट्री सर्वर ने नहीं ली:', 'The server did not accept this entry:')}{' '}
-                {result.message}
+                {plainServerMessage(result.message, lang)}
               </Note>
             )}
           </div>
@@ -324,34 +342,59 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
         <>
           <div className="flex-1 scroll-area px-4 pb-4">
             <p className="font-head text-[22px] font-bold text-ink-2 mt-1">{tr('किससे मिला?', 'Who gave it?')}</p>
-            <label className="block mt-3">
-              <span className="sr-only">{tr('देने वाले का नाम', 'Payer name')}</span>
-              <span className="flex items-center gap-2 bg-white border-2 border-line focus-within:border-amber rounded-2xl px-4">
-                <UserRound className="w-6 h-6 text-ink-3" aria-hidden />
-                <input
-                  value={payer}
-                  maxLength={120}
-                  onChange={(e) => setPayer(e.target.value)}
-                  placeholder={tr('नाम लिखें', 'Type a name')}
-                  className="flex-1 min-h-[60px] bg-transparent text-[19px] font-semibold outline-none"
-                />
-              </span>
-            </label>
-            {recentPayers.length ? (
-              <>
-                <p className="text-[15px] font-bold text-ink-3 mt-4 mb-2">{tr('पहले वाले', 'Recent')}</p>
-                <div className="flex flex-wrap gap-2">
-                  {recentPayers.map((name) => (
-                    <button
-                      key={name}
-                      type="button"
-                      onClick={() => setPayer(name)}
-                      className={`press min-h-[48px] px-4 rounded-2xl border-2 text-[16px] font-bold ${payer === name ? 'bg-ink text-white border-ink' : 'bg-white border-line'}`}
-                    >
-                      {name}
-                    </button>
-                  ))}
+            <div className="grid grid-cols-2 gap-3 mt-3" role="radiogroup" aria-label={tr('किससे मिला?', 'Who gave it?')}>
+              <SourceTile on={fromOwner === true} Icon={HandCoins} label={tr('विक्रम सर से', 'From Vikram sir')} onClick={() => setFromOwner(true)} />
+              <SourceTile on={fromOwner === false} Icon={UserRound} label={tr('किसी और से', 'From someone else')} sub={tr('पार्टी / ग्राहक', 'Party / client')} onClick={() => setFromOwner(false)} />
+            </div>
+            {fromOwner === true ? (
+              waitingHandover ? (
+                <div className="mt-4 space-y-3">
+                  <Note tone="warn">
+                    {tr(
+                      `विक्रम सर ने ${inr(paise)} पहले ही लिख दिया है। दोबारा न लिखें — होम पर "हाँ, मिल गए" दबाएं।`,
+                      `Vikram sir already wrote ${inr(paise)}. Do not write it again — tap "Yes, got it" on Home.`
+                    )}
+                  </Note>
+                  <Btn tone="ink" size="md" className="w-full" onClick={() => app.goTab('home')}>
+                    {tr('होम पर जाएं', 'Go home')}
+                  </Btn>
                 </div>
+              ) : (
+                <div className="mt-4">
+                  <Note>{tr('पैसा अभी से आपके हिसाब में जुड़ जाएगा। विक्रम सर बाद में देखकर ✓ करेंगे।', 'The money is added to your account now. Vikram sir will check it and tick it later.')}</Note>
+                </div>
+              )
+            ) : null}
+            {fromOwner === false ? (
+              <>
+                <label className="block mt-4">
+                  <span className="sr-only">{tr('देने वाले का नाम', 'Payer name')}</span>
+                  <span className="flex items-center gap-2 bg-white border-2 border-line focus-within:border-amber rounded-2xl px-4">
+                    <UserRound className="w-6 h-6 text-ink-3" aria-hidden />
+                    <input
+                      value={payer}
+                      maxLength={120}
+                      onChange={(e) => setPayer(e.target.value)}
+                      placeholder={tr('नाम लिखें', 'Type a name')}
+                      className="flex-1 min-h-[60px] bg-transparent text-[19px] font-semibold outline-none"
+                    />
+                  </span>
+                </label>
+                {recentPayers.length ? (
+                  <>
+                    <p className="text-[15px] font-bold text-ink-3 mt-4 mb-2">{tr('पहले वाले', 'Recent')}</p>
+                    <div className="flex flex-wrap gap-2">
+                      {recentPayers.map((name) => (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => setPayer(name)}
+                          className={`press min-h-[48px] px-4 rounded-2xl border-2 text-[16px] font-bold ${payer === name ? 'bg-ink text-white border-ink' : 'bg-white border-line'}`}
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </div>
               </>
             ) : null}
             <p className="text-[15px] font-bold text-ink-3 mt-5 mb-2">{tr('किस बात का?', 'For what?')}</p>
@@ -373,12 +416,17 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
                 );
               })}
             </div>
-            <div className="mt-4">
-              <Note>{tr('विक्रम सर से मिला पैसा यहाँ न लिखें — वह "ज़रूरी काम" में अपने आप आता है।', 'Do not enter money from Vikram sir here — it appears in "To do" by itself.')}</Note>
-            </div>
+              </>
+            ) : null}
           </div>
           <div className="shrink-0 p-4 pt-2">
-            <Btn tone="in" className="w-full" disabled={payer.trim().length < 2 || !headId} onClick={() => setStep('photo')} icon={ArrowRight}>
+            <Btn
+              tone="in"
+              className="w-full"
+              disabled={fromOwner === null || (fromOwner ? Boolean(waitingHandover) || !transferHead : payer.trim().length < 2 || !headId)}
+              onClick={() => setStep('photo')}
+              icon={ArrowRight}
+            >
               {tr('आगे', 'Next')}
             </Btn>
           </div>
@@ -388,7 +436,18 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
       {step === 'photo' ? (
         <>
           <div className="flex-1 scroll-area px-4 pb-4">
-            <p className="font-head text-[22px] font-bold text-ink-2 mt-1">{isIn ? tr('रसीद या UPI की फोटो', 'Receipt or UPI photo') : tr('बिल की फोटो', 'Bill photo')}</p>
+            <p className="font-head text-[22px] font-bold text-ink-2 mt-1">
+              {ownerMoney
+                ? mode === 'cash'
+                  ? tr('फोटो (ज़रूरी नहीं)', 'Photo (optional)')
+                  : tr('UPI या बैंक की पर्ची की फोटो', 'Photo of the UPI or bank slip')
+                : isIn
+                  ? tr('रसीद या UPI की फोटो', 'Receipt or UPI photo')
+                  : tr('बिल की फोटो', 'Bill photo')}
+            </p>
+            {ownerMoney && mode !== 'cash' ? (
+              <p className="text-[14px] font-semibold text-ink-3">{tr('फोटो से विक्रम सर को ✓ करना आसान होगा', 'A photo makes it easy for Vikram sir to tick it')}</p>
+            ) : null}
             <div className="bg-white rounded-[22px] border border-line mt-3 p-5 flex flex-col items-center text-center">
               {photo ? (
                 <div className="flex items-center gap-4 w-full anim-pop">
@@ -443,18 +502,28 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
               big={inr(paise)}
               bigSub={words(paise, lang)}
               rows={[
-                ...(isIn ? [{ k: tr('किससे', 'From'), v: payer, Icon: UserRound, onEdit: () => setStep('what') }] : []),
-                {
-                  k: isIn ? tr('किस बात का', 'For') : tr('किस पर', 'For'),
-                  v: (
-                    <span className="inline-flex items-center gap-2">
-                      <IconTile Icon={headLook(head.id).Icon} color={isIn ? IN_COLOR : headLook(head.id).color} size={30} />
-                      {headName(head, lang)}
-                    </span>
-                  ),
-                  Icon: Tag,
-                  onEdit: () => setStep('what'),
-                },
+                ...(isIn ? [{ k: tr('किससे', 'From'), v: ownerMoney ? tr('विक्रम सर', 'Vikram sir') : payer, Icon: UserRound, onEdit: () => setStep('what') }] : []),
+                ...(ownerMoney
+                  ? [
+                      {
+                        k: tr('जाँच', 'Check'),
+                        v: <Chip tone="amber" icon={Clock}>{tr('विक्रम सर देखेंगे', 'Vikram sir will check')}</Chip>,
+                        Icon: HandCoins,
+                      },
+                    ]
+                  : [
+                      {
+                        k: isIn ? tr('किस बात का', 'For') : tr('किस पर', 'For'),
+                        v: (
+                          <span className="inline-flex items-center gap-2">
+                            <IconTile Icon={headLook(head.id).Icon} color={isIn ? IN_COLOR : headLook(head.id).color} size={30} />
+                            {headName(head, lang)}
+                          </span>
+                        ),
+                        Icon: Tag,
+                        onEdit: () => setStep('what'),
+                      },
+                    ]),
                 { k: tr('कैसे', 'How'), v: modeLabel(mode, lang), Icon: WalletCards, onEdit: () => setStep('amount') },
                 { k: tr('साइट', 'Site'), v: site.name, Icon: Building2, ...(bootstrap.sites.length > 1 ? { onEdit: () => setStep('amount') } : {}) },
                 { k: tr('तारीख', 'Date'), v: `${tr('आज', 'Today')}, ${dayLabel(today, lang)}`, Icon: CalendarDays },
@@ -476,5 +545,25 @@ export function EntryFlow({ kind }: { kind: 'in' | 'out' }) {
         </>
       ) : null}
     </div>
+  );
+}
+
+/** One of the two big "who gave it?" choices in Money In */
+function SourceTile({ on, Icon, label, sub, onClick }: { on: boolean; Icon: LucideIcon; label: string; sub?: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={on}
+      onClick={() => {
+        vibrate(10);
+        onClick();
+      }}
+      className={`press min-h-[112px] rounded-[22px] border-2 bg-white flex flex-col items-center justify-center gap-2 px-2 py-3 ${on ? 'border-in ring-4 ring-in/25' : 'border-line'}`}
+    >
+      <IconTile Icon={Icon} color={IN_COLOR} size={52} />
+      <span className="font-head text-[18px] font-bold leading-tight text-center">{label}</span>
+      {sub ? <span className="text-[13px] font-semibold text-ink-3 -mt-1">{sub}</span> : null}
+    </button>
   );
 }

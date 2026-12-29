@@ -8,10 +8,13 @@ export interface OrgChartResponse {
 export class ApiError extends Error {
   status: number;
   code?: string;
-  constructor(message: string, status: number, code?: string) {
+  /** The parsed error body, for errors that carry more than a message (e.g. POSSIBLE_DUPLICATE matches) */
+  details?: unknown;
+  constructor(message: string, status: number, code?: string, details?: unknown) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -252,6 +255,23 @@ export interface AdminCashCountsResponse {
   surpriseRequests: SurpriseCountRequestItem[];
 }
 
+export interface OwnerMoneyToCheckItem {
+  id: string;
+  supervisorId: string;
+  supervisorName: string;
+  siteName: string;
+  amountPaise: number;
+  mode: PaymentMode;
+  txnDate: string;
+  details: string;
+  hasPhoto: boolean;
+  reviewStatus: string | null;
+  lastQuestion: string | null;
+  createdAt: number;
+  /** A handover entered by Vikram sir for the same person and amount within 7 days */
+  similarHandoverDate: string | null;
+}
+
 export interface DailySummaryResponse {
   today: string;
   salaryVisible?: boolean;
@@ -275,7 +295,10 @@ export interface DailySummaryResponse {
     isOverdue: boolean;
     hasPendingSurprise: boolean;
   }>;
+  /** Money from Vikram sir that supervisors wrote themselves, waiting for his tick (oldest first) */
+  ownerMoneyToCheck?: OwnerMoneyToCheckItem[];
   pending: {
+    ownerMoneyToCheckCount?: number;
     unreviewedCount: number;
     flaggedCount: number;
     correctionRequestsCount: number;
@@ -509,7 +532,7 @@ export async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   if (!res.ok) {
-    throw new ApiError(parsed?.error ?? `Request failed (${res.status})`, res.status, parsed?.code);
+    throw new ApiError(parsed?.error ?? `Request failed (${res.status})`, res.status, parsed?.code, parsed ?? undefined);
   }
   if (!parsed) {
     throw new ApiError('Empty response from server', res.status);

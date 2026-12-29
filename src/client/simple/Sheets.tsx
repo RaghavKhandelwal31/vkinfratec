@@ -109,7 +109,12 @@ function HandoverSheet({ id, startWithProblem }: { id: string; startWithProblem?
         <>
           <p className="font-head text-[20px] font-bold mt-4">{tr('क्या हुआ?', 'What happened?')}</p>
           <div className="grid gap-2 mt-2" role="radiogroup">
-            {[tr('कम पैसे मिले', 'Got less money'), tr('बिल्कुल नहीं मिले', 'Did not get any'), tr('कुछ और बात है', 'Something else')].map((r) => (
+            {[
+              tr('कम पैसे मिले', 'Got less money'),
+              tr('बिल्कुल नहीं मिले', 'Did not get any'),
+              tr('पहले ही लिख दिया था', 'I already wrote it'),
+              tr('कुछ और बात है', 'Something else'),
+            ].map((r) => (
               <button
                 key={r}
                 type="button"

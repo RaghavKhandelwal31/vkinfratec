@@ -154,6 +154,8 @@ export async function seedDemo(app: HonoLike, env: EnvBindings, db: AppDatabase)
   const diesel = await entry({ type: 'paid', amountPaise: 320_000, categoryId: 'cat_fuel', headId: 'hd_diesel', details: 'JCB 3DX' });
   await entry({ type: 'paid', amountPaise: 45_000, categoryId: 'cat_site', headId: 'hd_food', details: 'मज़दूरों का नाश्ता' });
   await entry({ type: 'received', amountPaise: 200_000, mode: 'upi', categoryId: 'cat_party', headId: 'hd_party_payment', receivedSource: 'party_client', payerName: 'शर्मा ट्रेडर्स' });
+  // Money from Vikram sir that Ramesh wrote himself, waiting for Vikram sir's tick
+  await entry({ type: 'received', amountPaise: 1_000_000, mode: 'upi', txnDate: yesterday, categoryId: 'cat_party', headId: 'hd_transfer', receivedSource: 'owner_handover' });
   const labour = await entry({ type: 'paid', amountPaise: 280_000, categoryId: 'cat_labor', headId: 'hd_labour', details: '7 मज़दूर' });
   await call(owner, 'POST', `/api/admin/transactions/${diesel}/review`, { action: 'checked' });
   await call(owner, 'POST', `/api/admin/transactions/${labour}/review`, { action: 'query', note: 'कल भी 7 मज़दूर थे? हाज़िरी में 5 हैं।' });

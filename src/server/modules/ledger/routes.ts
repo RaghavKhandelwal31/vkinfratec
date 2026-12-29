@@ -297,16 +297,42 @@ ledgerRoutes.post('/transactions', async (c) => {
   const now = Date.now();
 
   if (input.type === 'received') {
-    if (user.role === 'supervisor') {
-      if (input.receivedSource === 'owner' || input.receivedSource === 'owner_handover') {
+    if (user.role === 'supervisor' && (input.receivedSource === 'owner' || input.receivedSource === 'owner_handover')) {
+      // Money from Vikram sir, written by the supervisor because he is too busy to enter a handover.
+      // It counts in the balance at once and waits for his tick (verify) in the Daily Summary.
+      const waiting = await db
+        .select({ id: cashHandovers.id, handoverDate: cashHandovers.handoverDate })
+        .from(cashHandovers)
+        .where(
+          and(
+            eq(cashHandovers.supervisorId, user.id),
+            eq(cashHandovers.status, 'pending'),
+            eq(cashHandovers.amountPaise, input.amountPaise)
+          )
+        )
+        .limit(1);
+      if (waiting[0]) {
         return c.json(
           {
             error:
-              'Supervisors cannot manually record money received from Vikram sir. Vikram sir must record a cash handover.',
+              'Vikram sir already recorded this money. Confirm it on Home ("Yes, got it") instead of writing it again.',
+            code: 'HANDOVER_WAITING',
           },
-          403
+          409
         );
       }
+      const ownerRow = (
+        await db
+          .select({ name: users.name })
+          .from(users)
+          .where(and(eq(users.role, 'owner'), eq(users.isActive, true)))
+          .orderBy(asc(users.createdAt))
+          .limit(1)
+      )[0];
+      receivedSource = 'owner_handover';
+      payerName = ownerRow?.name ?? 'Vikram sir';
+      verificationStatus = 'unverified';
+    } else if (user.role === 'supervisor') {
       const trimmedPayer = (input.payerName ?? '').trim();
       if (trimmedPayer.length < 2) {
         return c.json(
