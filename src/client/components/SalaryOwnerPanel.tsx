@@ -37,6 +37,8 @@ interface SalaryOwnerPanelProps {
   supervisors: Array<{ id: string; name: string; isActive: boolean }>;
   allUsers: Array<{ id: string; name: string; role: 'owner' | 'supervisor'; isActive: boolean }>;
   readOnly?: boolean;
+  /** Show "Download Salary CSV". Defaults to the Owner's full view; salary Viewers pass it explicitly. */
+  canExport?: boolean;
   onChanged: () => void;
   onPreviewUrl: (url: string) => void;
 }
@@ -50,6 +52,7 @@ export function SalaryOwnerPanel({
   supervisors,
   allUsers,
   readOnly = false,
+  canExport = !readOnly,
   onChanged,
   onPreviewUrl,
 }: SalaryOwnerPanelProps) {
@@ -337,7 +340,7 @@ export function SalaryOwnerPanel({
           <Banknote className="w-5 h-5 text-amber-600" />
           <span>{t.salaryModuleTitle}</span>
         </h1>
-        {!readOnly ? (
+        {canExport ? (
           <a
             href={exportHref}
             download

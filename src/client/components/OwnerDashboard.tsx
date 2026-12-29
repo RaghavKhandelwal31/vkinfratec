@@ -43,6 +43,10 @@ interface OwnerDashboardProps {
   loading?: boolean;
   error?: string;
   readOnly?: boolean;
+  /** Show "Download Excel". Defaults to the Owner's full view; Viewers pass it explicitly. */
+  canExport?: boolean;
+  /** When set, the download is paused and this note explains why. */
+  exportBlockedNote?: string;
   sites: SiteItem[];
   categories: CategoryItem[];
   heads: HeadItem[];
@@ -61,6 +65,8 @@ export function OwnerDashboard({
   loading = false,
   error = '',
   readOnly = false,
+  canExport = !readOnly,
+  exportBlockedNote = '',
   sites,
   categories,
   heads,
@@ -425,7 +431,7 @@ export function OwnerDashboard({
             </button>
           </div>
 
-          {!readOnly ? (
+          {canExport && !exportBlockedNote ? (
             <a
               href={exportHref}
               download="vkinfratec-ledger.csv"
@@ -435,7 +441,21 @@ export function OwnerDashboard({
               <span>{t.exportCsv}</span>
             </a>
           ) : null}
+          {canExport && exportBlockedNote ? (
+            <span
+              aria-disabled="true"
+              className="min-h-11 px-4 rounded-xl bg-slate-200 text-slate-500 text-sm font-bold flex items-center gap-2"
+            >
+              <Download className="w-4 h-4" />
+              <span>{t.exportCsv}</span>
+            </span>
+          ) : null}
         </div>
+        {canExport && exportBlockedNote ? (
+          <p role="note" className="text-xs font-bold text-amber-900 bg-amber-50 border border-amber-300 rounded-xl px-3 py-2">
+            {exportBlockedNote}
+          </p>
+        ) : null}
 
         {showFilters ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 pt-1">

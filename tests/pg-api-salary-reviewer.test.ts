@@ -9,7 +9,7 @@ import { seedTestFixtures, TEST_OWNER, TEST_SITE, TEST_SUPERVISOR } from './fixt
 
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
 
-describe('Salary courier flow, privacy, and 39-route reviewer permission matrix on Postgres 17', () => {
+describe('Salary courier flow, privacy, and 38-route reviewer permission matrix on Postgres 17', () => {
   let pg: PGlite;
   let db: AppDatabase;
   let env: EnvBindings;
@@ -123,7 +123,7 @@ describe('Salary courier flow, privacy, and 39-route reviewer permission matrix 
     expect(salList.advanceBalances.find((a) => a.payeeId === payeeId)?.currentAdvanceBalancePaise).toBe(300_000);
   });
 
-  it('blocks all 39 forbidden reviewer routes and prevents normal supervisor ?scope=all escalation', async () => {
+  it('blocks all 38 forbidden reviewer routes and prevents normal supervisor ?scope=all escalation', async () => {
     await createSupervisor('usr_mtx_other', 'Other Sup', '9876543211', '2222');
     const ownerCookie = await loginCookie(TEST_OWNER.phone, TEST_OWNER.pin);
     const revCookie = await loginCookie(TEST_SUPERVISOR.phone, TEST_SUPERVISOR.pin);
@@ -172,10 +172,12 @@ describe('Salary courier flow, privacy, and 39-route reviewer permission matrix 
     const revScopeAll = (await (await app.request('/api/ledger/transactions?scope=all', { headers: { Cookie: revCookie } }, env)).json()) as { summary: { count: number } };
     expect(revScopeAll.summary.count).toBe(1);
 
-    // All 39 forbidden requests must return 403
+    // A Viewer may download the same entries as Excel (salary Excel still needs Salary view)
+    expect((await app.request('/api/admin/export.csv', { headers: { Cookie: revCookie } }, env)).status).toBe(200);
+
+    // All 38 forbidden requests must return 403
     const allForbiddenWrites: Array<[string, string, unknown?]> = [
       ['GET', '/api/admin/overview'],
-      ['GET', '/api/admin/export.csv'],
       ['GET', '/api/salary/export.csv'],
       ['PATCH', '/api/admin/settings', { largeExpenseLimitPaise: 999999 }],
       ['POST', '/api/admin/users', { name: 'Bad', phone: '9000000009', pin: '1234' }],
@@ -214,7 +216,7 @@ describe('Salary courier flow, privacy, and 39-route reviewer permission matrix 
       ['POST', `/api/salary/payments/${salId}/cancel`, { reason: 'No perm' }],
       ['POST', `/api/salary/payments/${salId}/resolve-mismatch`],
     ];
-    expect(allForbiddenWrites).toHaveLength(39);
+    expect(allForbiddenWrites).toHaveLength(38);
     for (const [method, url, body] of allForbiddenWrites) {
       const res = await app.request(
         url,
