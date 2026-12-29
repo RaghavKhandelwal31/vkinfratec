@@ -35,6 +35,17 @@ npm run dev
 
 Automated tests run completely offline against an isolated in-memory Postgres 17 instance (`@electric-sql/pglite`) and never contact live Supabase or Vercel.
 
+### Try the app on demo data (`npm run dev:local`)
+
+`npm run dev:local` starts the real app and the real API on an in-memory database filled with demo sites, machines, workers and entries (`scripts/dev-local/`). It never touches Supabase, and everything resets when you stop it. It listens on all network addresses, so a phone on the same Wi-Fi can open `http://<this-PC's-IP>:5173`.
+
+| Login | PIN | Who |
+|---|---|---|
+| 9999999999 | 1234 | Vikram sir (Owner) |
+| 9876543210 | 1111 | Ramesh: new design, cash + site work, cash counts on |
+| 9876543212 | 3333 | Mahesh (मुंशी): new design, site work only |
+| 9876543211 | 2222 | Suresh: current design |
+
 ## Postgres Migrations (`drizzle-pg/`)
 
 Never edit an already-applied migration file. Add a new numbered SQL file in `drizzle-pg/`.
@@ -84,6 +95,7 @@ npm run owner:reset-pin -- --confirm-target=<database-host>
 - **Optional Cash Counts (`users.cash_count_start_at`):** Cash counts are **off by default** (`NULL`) for every supervisor so new or existing supervisors are never marked overdue or shown hidden balances unless the Owner explicitly turns **Cash Counts: ON** in **Manage**. Enabling it sets `cash_count_start_at` to that moment, making the first weekly count due **7 days later** (unless a surprise count is requested). Turning it back off keeps all existing counts and history visible to the Owner while removing reminders, handover blocks, and Daily Summary pending items.
 - **Minimal Supervisor Menu:** By default, a supervisor with no special flags or history sees only **New Entry** and **My Entries**. **Handovers** appears once they have any pending or past handover, **Daily Work** only with Daily Work access, **Salary** only for a linked payee, **Salary Cash** only when a courier job is waiting, **Review Others** only for a reviewer, and **Cash Count** only when enabled by the Owner.
 - **Viewer Excel downloads:** a supervisor with Viewer access sees the **Download Excel** button in the read-only All Entries screen and gets everyone's entries with the screen's filters (`GET /api/admin/export.csv`). With **Salary View** on, they can also download the salary Excel (`GET /api/salary/export.csv`). Blind count rule: while the Viewer's own cash count is due, the ledger download pauses (`409 OWN_COUNT_PENDING`) until they submit the count.
+- **New design for supervisors (`app_settings` key `new_ui_user_ids`):** the Owner turns **New design: ON** per supervisor in **Manage** (audited). That person then gets the simple Hindi-first screens in `src/client/simple/`: Home with the money buttons and a to-do list, My Entries, Site Work as a daily checklist (attendance, each machine, diesel/material arrived or used, stock left, past 7 days), and Me. The choice is read once at app start or login, so a background refresh never swaps screens in the middle of a form. Salary, salary-cash delivery and Review Others still open in the current design, and **Me → Use the current design** switches for the rest of the session (a banner leads back). No migration is needed; the list lives in the existing `app_settings` table.
 - **Last Active (`users.last_seen_at`):** Updated non-blockingly at most once every 10 minutes per authenticated user via a conditional `UPDATE`, and visible **only** to the Owner inside **Manage** in India time (`Asia/Kolkata`) or `Never`.
 
 ## Production Deployment (Vercel)
