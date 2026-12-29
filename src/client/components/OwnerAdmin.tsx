@@ -140,7 +140,14 @@ export function OwnerAdmin({
 
   const handleUpdateUserAccess = async (
     userId: string,
-    patch: { workRole?: string | null; hasOpsAccess?: boolean; hasCashAccess?: boolean; cashCountsEnabled?: boolean; reportsTo?: string | null },
+    patch: {
+      workRole?: string | null;
+      hasOpsAccess?: boolean;
+      hasCashAccess?: boolean;
+      cashCountsEnabled?: boolean;
+      reportsTo?: string | null;
+      newUi?: boolean;
+    },
     msg: string
   ) => {
     setActionError('');
@@ -907,6 +914,23 @@ export function OwnerAdmin({
                             {u.cashCountStartAt !== null && u.cashCountStartAt !== undefined
                               ? t.cashCountsOn
                               : t.cashCountsOff}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleUpdateUserAccess(
+                                u.id,
+                                { newUi: !u.newUi },
+                                u.newUi ? `${t.newUiUpdatedOff}: ${u.name}` : `${t.newUiUpdatedOn}: ${u.name}`
+                              )
+                            }
+                            className={`min-h-11 px-3 rounded-xl text-xs font-bold border cursor-pointer ${
+                              u.newUi
+                                ? 'bg-indigo-100 border-indigo-300 text-indigo-950'
+                                : 'bg-white border-slate-300 text-slate-500'
+                            }`}
+                          >
+                            {u.newUi ? t.newUiOn : t.newUiOff}
                           </button>
                         </>
                       ) : null}

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import {
   Banknote,
   Calculator,
@@ -72,6 +72,7 @@ import { SupervisorTodoCard } from './components/SupervisorTodoCard';
 import { NavDrawer, type NavDrawerItem } from './components/NavDrawer';
 import { getWaitingCourierJobs } from './lib/salaryView';
 import { buildSupervisorTodoItems } from './lib/uiHelpers';
+import type { ClassicScreen } from './simple/context';
 
 const OwnerDashboard = lazy(() =>
   import('./components/OwnerDashboard').then((m) => ({ default: m.OwnerDashboard }))
@@ -91,6 +92,65 @@ const SiteOpsPanel = lazy(() =>
 const TeamChartPanel = lazy(() =>
   import('./components/TeamChartPanel').then((m) => ({ default: m.TeamChartPanel }))
 );
+
+/** The new simple design for supervisors (turned on per person in Manage → "New design") */
+const SimpleApp = lazy(() =>
+  import('./simple/SimpleApp').then((m) => ({ default: m.SimpleApp }))
+);
+
+function SimpleFallback({ lang }: { lang: Lang }) {
+  return (
+    <div className="min-h-dvh flex items-center justify-center bg-[#F6F1E7] text-[#3C4657] text-lg font-bold">
+      {lang === 'hi' ? 'खुल रहा है…' : 'Opening…'}
+    </div>
+  );
+}
+
+/**
+ * If the new design breaks, or its code cannot load right after an update, show a way forward
+ * instead of a blank screen.
+ */
+class SimpleUiBoundary extends Component<
+  { lang: Lang; onUseClassic: () => void; children: ReactNode },
+  { failed: boolean }
+> {
+  state: { failed: boolean } = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    console.error('New design failed', error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    const hi = this.props.lang === 'hi';
+    return (
+      <div className="min-h-dvh flex flex-col items-center justify-center gap-4 p-6 bg-[#F6F1E7] text-center">
+        <p className="text-2xl font-bold text-[#1B2434]">{hi ? 'स्क्रीन नहीं खुल पाई' : 'The screen could not open'}</p>
+        <p className="text-base font-semibold text-[#3C4657] max-w-xs">
+          {hi ? 'जो एंट्री सेव हो चुकी हैं, वे सुरक्षित हैं।' : 'Entries that were already saved are safe.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="min-h-14 w-full max-w-xs rounded-2xl bg-[#1B2434] text-white text-lg font-bold cursor-pointer"
+        >
+          {hi ? 'फिर से खोलें' : 'Open again'}
+        </button>
+        <button
+          type="button"
+          onClick={this.props.onUseClassic}
+          className="min-h-14 w-full max-w-xs rounded-2xl border-2 border-[#1B2434] text-[#1B2434] text-lg font-bold cursor-pointer"
+        >
+          {hi ? 'पुराना डिज़ाइन खोलें' : 'Use the current design'}
+        </button>
+      </div>
+    );
+  }
+}
 
 function TabFallback({ lang }: { lang: Lang }) {
   return (
@@ -166,6 +226,21 @@ export function App() {
   bootstrapUserIdRef.current = bootstrap?.user.id ?? null;
   const filtersRef = useRef(filters);
   filtersRef.current = filters;
+
+  // Which design to show is decided once per signed-in person, at app start or login. Background
+  // refreshes (for example after coming back from the camera) never swap screens under a half-filled form.
+  const [uiChoice, setUiChoice] = useState<{ userId: string; simple: boolean } | null>(null);
+  const bootUser = bootstrap?.user ?? null;
+  if ((uiChoice?.userId ?? null) !== (bootUser?.id ?? null)) {
+    setUiChoice(
+      bootUser ? { userId: bootUser.id, simple: bootUser.role === 'supervisor' && Boolean(bootUser.newUi) } : null
+    );
+  }
+
+  const setLangPersist = useCallback((next: Lang) => {
+    localStorage.setItem('vk_lang', next);
+    setLang(next);
+  }, []);
 
   const toggleLang = () => {
     setLang((prev) => {
@@ -567,6 +642,15 @@ export function App() {
     await refreshOutbox();
   };
 
+  const switchToClassic = (open?: ClassicScreen) => {
+    setUiChoice((prev) => (prev ? { ...prev, simple: false } : prev));
+    if (open) setActiveTab(open);
+  };
+
+  const switchToSimple = () => {
+    setUiChoice((prev) => (prev ? { ...prev, simple: true } : prev));
+  };
+
   const handleSummaryNavigate = (target: SummaryTargetScreen) => {
     if (target.tab === 'audit') {
       setFilters((prev) => ({
@@ -610,6 +694,53 @@ export function App() {
     ...outboxParts.rejected,
     ...outboxParts.untaggedLegacy,
   ];
+
+  if (uiChoice?.simple && uiChoice.userId === bootstrap.user.id) {
+    const userId = bootstrap.user.id;
+    return (
+      <SimpleUiBoundary lang={lang} onUseClassic={() => switchToClassic()}>
+        <Suspense fallback={<SimpleFallback lang={lang} />}>
+          <SimpleApp
+            lang={lang}
+            setLang={setLangPersist}
+            bootstrap={bootstrap}
+            online={online}
+            serverReachable={serverReachable}
+            outbox={visibleOutbox}
+            syncing={syncing}
+            ledger={ledgerData}
+            ledgerLoading={ledgerLoading}
+            corrections={correctionRequests}
+            handovers={handovers}
+            countStatus={supCountStatus}
+            courierJobs={courierJobs}
+            mySalary={mySalaryData}
+            runSync={() => runSync(userId)}
+            refreshOutbox={refreshOutbox}
+            retryOutbox={handleRetryRejected}
+            discardOutbox={handleDiscardOutbox}
+            claimOutbox={handleClaimLegacy}
+            reloadLedger={() => loadTransactions(filtersRef.current)}
+            reloadCorrections={loadCorrectionRequests}
+            reloadHandovers={loadHandovers}
+            reloadCountStatus={() => loadCashCounts('supervisor')}
+            onEntrySaved={async () => {
+              await refreshOutbox();
+              await loadTransactions(filtersRef.current);
+            }}
+            onAuthExpired={() => {
+              performLogoutCleanup({ clearBootstrapCache });
+              setBootstrap(null);
+            }}
+            onLogout={handleLogout}
+            onUseClassic={switchToClassic}
+          />
+        </Suspense>
+      </SimpleUiBoundary>
+    );
+  }
+
+  const canGoBackToSimple = !isOwner && Boolean(bootstrap.user.newUi) && uiChoice?.simple === false;
   const supervisorCashCountsEnabled =
     isOwner ||
     (supCountStatus ? supCountStatus.enabled !== false : Boolean(bootstrap.user.cashCountStartAt));
@@ -801,6 +932,16 @@ export function App() {
         <div className="bg-amber-100 border-b border-amber-300 text-amber-950 text-[11px] font-bold px-3 py-1.5 text-center leading-tight">
           {t.serverUnreachableBanner}
         </div>
+      ) : null}
+
+      {canGoBackToSimple ? (
+        <button
+          type="button"
+          onClick={switchToSimple}
+          className="w-full min-h-11 px-3 bg-indigo-50 hover:bg-indigo-100 border-b border-indigo-200 text-indigo-950 text-sm font-bold cursor-pointer"
+        >
+          {lang === 'hi' ? 'नया आसान डिज़ाइन खोलें →' : 'Open the new simple design →'}
+        </button>
       ) : null}
 
       <main className={`mx-auto px-3 sm:px-5 pt-2.5 ${(isOwner && activeTab !== 'entry') || activeTab === 'review-others' ? 'max-w-5xl' : 'max-w-xl'}`}>

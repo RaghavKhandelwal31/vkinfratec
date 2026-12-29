@@ -48,6 +48,7 @@ import { hashPin } from '../../lib/crypto';
 import { insertAuditOnce, recordAudit } from '../../lib/audit';
 import { csvCell } from '../../lib/csv';
 import { isForeignKeyViolation, isUniqueViolation } from '../../lib/pgErrors';
+import { getNewUiUserIds, setNewUiForUser } from '../../lib/newUi';
 import {
   createOnce,
   findPriorUse,
@@ -109,7 +110,7 @@ adminRoutes.use('*', async (c, next) => {
 adminRoutes.get('/overview', async (c) => {
   const db = c.get('db');
 
-  const [userRows, assignmentRows, siteRows, catRows, headRows, logs, largeExpenseLimitPaise, workRoleRows] =
+  const [userRows, assignmentRows, siteRows, catRows, headRows, logs, largeExpenseLimitPaise, workRoleRows, newUiIds] =
     await Promise.all([
       db
         .select({
@@ -139,6 +140,7 @@ adminRoutes.get('/overview', async (c) => {
       db.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(100),
       getLargeExpenseLimitPaise(db),
       db.select().from(workRoles).orderBy(asc(workRoles.name)),
+      getNewUiUserIds(db),
     ]);
 
   const userNameMap = new Map(userRows.map((u) => [u.id, u.name]));
@@ -153,6 +155,7 @@ adminRoutes.get('/overview', async (c) => {
     users: userRows.map((u) => ({
       ...u,
       siteIds: siteMap.get(u.id) ?? [],
+      newUi: u.role === 'supervisor' && newUiIds.has(u.id),
     })),
     sites: siteRows,
     categories: catRows,
@@ -363,6 +366,10 @@ adminRoutes.patch('/users/:id', async (c) => {
   if (input.cashCountsEnabled !== undefined && existing[0].role !== 'supervisor') {
     return c.json({ error: 'Cash counts can only be toggled for supervisors' }, 400);
   }
+  if (input.newUi !== undefined && existing[0].role !== 'supervisor') {
+    return c.json({ error: 'The new design can only be turned on for supervisors' }, 400);
+  }
+  const newUiBefore = input.newUi !== undefined ? (await getNewUiUserIds(db)).has(id) : undefined;
   if (input.isActive === false && (existing[0].role === 'owner' || id === actor.id)) {
     return c.json({ error: 'Vikram sir account cannot be disabled' }, 400);
   }
@@ -431,12 +438,17 @@ adminRoutes.patch('/users/:id', async (c) => {
       }
     }
 
+    if (input.newUi !== undefined) {
+      await setNewUiForUser(trx, id, input.newUi, actor.id);
+    }
+
     await recordAudit(trx, {
       entityType: 'user',
       entityId: id,
       actorId: actor.id,
       action: input.unlock ? 'unlock' : 'update',
       before: {
+        ...(newUiBefore !== undefined ? { newUi: newUiBefore } : {}),
         name: existing[0]!.name,
         isActive: existing[0]!.isActive,
         canReviewOthers: Boolean(existing[0]!.canReviewOthers),

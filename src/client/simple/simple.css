@@ -1,0 +1,131 @@
+/*
+ * New simple design: shared look for src/client/simple (loaded only with that screen set).
+ * Element defaults sit in Tailwind's base layer and the shared classes in its components layer,
+ * so utility classes on an element (text-white, font-bold, bg-white ...) always win over them.
+ */
+@layer base {
+  .sui-root {
+    font-family: 'Noto Sans Devanagari', 'Roboto', system-ui, sans-serif;
+    color: var(--color-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  /* The current screens set Poppins on h1-h3; use the new heading font here */
+  .sui-root h1,
+  .sui-root h2,
+  .sui-root h3 {
+    font-family: var(--font-head);
+  }
+  .sui-root :focus-visible {
+    outline: 3px solid var(--color-amber);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .num {
+    font-family: var(--font-head);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+  /* Tap feedback */
+  .press {
+    transition: transform 80ms ease, filter 80ms ease, background-color 120ms ease;
+  }
+  .press:active {
+    transform: scale(0.97);
+    filter: brightness(0.96);
+  }
+  .scroll-area {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+  .scroll-area::-webkit-scrollbar {
+    display: none;
+  }
+  /* Paper grain for the ledger background */
+  .paper {
+    background-color: var(--color-paper);
+    background-image: radial-gradient(rgba(27, 36, 52, 0.035) 1px, transparent 1px);
+    background-size: 6px 6px;
+  }
+  /* Ruled ledger lines behind amounts */
+  .ruled {
+    background-image: repeating-linear-gradient(
+      to bottom,
+      transparent 0,
+      transparent 31px,
+      rgba(200, 54, 43, 0.14) 31px,
+      rgba(200, 54, 43, 0.14) 32px
+    );
+  }
+  /* Torn receipt bottom edge */
+  .zigzag {
+    height: 10px;
+    background:
+      linear-gradient(-135deg, #fff 7px, transparent 0) 0 0 / 14px 14px repeat-x,
+      linear-gradient(135deg, #fff 7px, transparent 0) 0 0 / 14px 14px repeat-x;
+  }
+  .receipt-shadow {
+    filter: drop-shadow(0 6px 10px rgba(27, 36, 52, 0.12));
+  }
+  .cheque-line {
+    border-bottom: 2px dotted rgba(27, 36, 52, 0.25);
+    padding-bottom: 4px;
+  }
+  .anim-screen { animation: sui-slide-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  .anim-sheet { animation: sui-sheet-up 260ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  .anim-fade { animation: sui-fade-in 180ms ease-out both; }
+  .anim-toast { animation: sui-toast-in 200ms ease-out both; }
+  .anim-pop { animation: sui-pop 420ms cubic-bezier(0.2, 0.9, 0.3, 1.2) both; }
+  .anim-ring { animation: sui-ring 900ms ease-out 200ms both; }
+  .anim-print { animation: sui-print-down 520ms cubic-bezier(0.2, 0.8, 0.2, 1) 120ms both; }
+  .anim-pulse { animation: sui-pulse-ring 1.4s ease-out infinite; }
+  .anim-bob { animation: sui-bob 1.6s ease-in-out infinite; }
+  .check-path {
+    stroke-dasharray: 60;
+    stroke-dashoffset: 60;
+    animation: sui-draw 420ms ease-out 260ms forwards;
+  }
+}
+
+@keyframes sui-slide-in {
+  from { transform: translateX(26px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes sui-sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: none; }
+}
+@keyframes sui-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes sui-toast-in {
+  from { transform: translateY(14px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes sui-pop {
+  0% { transform: scale(0.4); opacity: 0; }
+  60% { transform: scale(1.08); opacity: 1; }
+  100% { transform: scale(1); }
+}
+@keyframes sui-ring {
+  from { transform: scale(0.85); opacity: 0.55; }
+  to { transform: scale(1.9); opacity: 0; }
+}
+@keyframes sui-draw {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes sui-print-down {
+  from { clip-path: inset(0 0 100% 0); transform: translateY(-10px); }
+  to { clip-path: inset(0 0 0 0); transform: none; }
+}
+@keyframes sui-pulse-ring {
+  0% { box-shadow: 0 0 0 0 rgba(242, 169, 0, 0.75); }
+  100% { box-shadow: 0 0 0 20px rgba(242, 169, 0, 0); }
+}
+@keyframes sui-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}

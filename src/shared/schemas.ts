@@ -154,6 +154,8 @@ export const UpdateUserSchema = z.object({
   hasCashAccess: z.boolean().optional(),
   cashCountsEnabled: z.boolean().optional(),
   reportsTo: z.string().trim().min(1).nullable().optional(),
+  /** Rollout switch for the new simple screens (supervisors only) */
+  newUi: z.boolean().optional(),
 });
 
 export const ResetPinSchema = z.object({

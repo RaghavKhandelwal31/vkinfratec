@@ -2,6 +2,32 @@
 /* The design prototype has its own build; keep its classes out of the live app's CSS */
 @source not "../../prototype";
 
+/*
+ * New simple design ("Bahi-Khata" ledger look, src/client/simple). These only add new utility
+ * names (bg-paper, text-ink, bg-in, text-out, font-head ...). The heading font is called
+ * "head" so the current screens' .font-display class keeps Poppins.
+ */
+@theme {
+  --color-paper: #f6f1e7;
+  --color-paper-2: #ede4d2;
+  --color-ink: #1b2434;
+  --color-ink-2: #3c4657;
+  --color-ink-3: #6b7484;
+  --color-line: #e3d9c6;
+  --color-amber: #f2a900;
+  --color-amber-ink: #7a4f00;
+  --color-amber-soft: #fff1cc;
+  --color-in: #0e7a4b;
+  --color-in-dark: #0a5c38;
+  --color-in-soft: #ddf3e6;
+  --color-out: #c8362b;
+  --color-out-dark: #9e2a21;
+  --color-out-soft: #fbe3df;
+  --color-info: #1f5fbf;
+  --color-info-soft: #e3edfb;
+  --font-head: 'Baloo 2', 'Noto Sans Devanagari', system-ui, sans-serif;
+}
+
 :root {
   --bg-canvas: #F7F5F0;
   --bg-surface: #FFFFFF;

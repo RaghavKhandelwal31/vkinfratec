@@ -40,6 +40,7 @@ import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 import { canViewAll, requireAuth, requireOwnerOrReviewer } from '../../middleware/auth';
 import { recordAudit, recordReviewerAccessOnce } from '../../lib/audit';
 import { isUniqueViolation } from '../../lib/pgErrors';
+import { getNewUiUserIds } from '../../lib/newUi';
 import { contentAddressedKey, putObjectOnce, readImageFromRequest } from '../../lib/uploads';
 import {
   createOnce,
@@ -89,18 +90,20 @@ ledgerRoutes.get('/bootstrap', async (c) => {
   const user = c.get('user')!;
   const db = c.get('db');
 
-  const [allowedIds, allSites, allCategories, allHeads] = await Promise.all([
+  const [allowedIds, allSites, allCategories, allHeads, newUiIds] = await Promise.all([
     getAllowedSiteIds(db, user.id, user.role),
     db.select().from(sites).where(eq(sites.isActive, true)).orderBy(asc(sites.name)),
     db.select().from(categories).where(eq(categories.isActive, true)).orderBy(asc(categories.sortOrder)),
     db.select().from(heads).where(eq(heads.isActive, true)).orderBy(asc(heads.sortOrder)),
+    user.role === 'supervisor' ? getNewUiUserIds(db) : Promise.resolve(new Set<string>()),
   ]);
 
   const visibleSites =
     allowedIds === null ? allSites : allSites.filter((s) => allowedIds.includes(s.id));
 
   return c.json({
-    user,
+    // newUi: the owner turned on the new simple screens for this supervisor
+    user: { ...user, newUi: user.role === 'supervisor' && newUiIds.has(user.id) },
     sites: visibleSites,
     categories: allCategories,
     heads: allHeads,
