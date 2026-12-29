@@ -99,7 +99,10 @@ export async function attachAuth(c: Context<AppEnv>, next: Next): Promise<Respon
 
       const tokenVersion = payload.sv ?? 0;
       if (found && found.isActive && tokenVersion === found.sessionVersion) {
-        const canReviewOthers = found.role === 'supervisor' && Boolean(found.canReviewOthers);
+        // Viewer access covers everyone's cash, so it only applies while the person's own Cash access is on
+        // (the Manage screen hides the Viewer switch when Cash is off).
+        const canReviewOthers =
+          found.role === 'supervisor' && Boolean(found.canReviewOthers) && found.hasCashAccess !== false;
         const canReviewSalary = canReviewOthers && Boolean(found.canReviewSalary);
         c.set('user', {
           id: found.id,

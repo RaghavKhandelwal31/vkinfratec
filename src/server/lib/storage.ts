@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { EnvBindings, ObjectStorage } from '../types';
+import { ObjectExistsError } from './uploads';
 
 export const DEFAULT_STORAGE_BUCKET = 'vkinfratec-receipts';
 
@@ -15,6 +16,15 @@ function getSupabaseClient(url: string, serviceRoleKey: string): SupabaseClient 
     cachedKey = key;
   }
   return cachedClient;
+}
+
+/** Supabase Storage reports an existing object (upsert:false) as HTTP 409 / "Duplicate". */
+export function isStorageDuplicateError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const e = error as { status?: unknown; statusCode?: unknown; error?: unknown; message?: unknown };
+  if (e.status === 409 || String(e.statusCode ?? '') === '409') return true;
+  if (typeof e.error === 'string' && e.error.toLowerCase() === 'duplicate') return true;
+  return typeof e.message === 'string' && e.message.toLowerCase().includes('already exists');
 }
 
 export function createSupabaseStorage(env: EnvBindings): ObjectStorage {
@@ -48,6 +58,9 @@ export function createSupabaseStorage(env: EnvBindings): ObjectStorage {
         cacheControl: '3600',
       });
       if (error) {
+        if (isStorageDuplicateError(error)) {
+          throw new ObjectExistsError(key);
+        }
         throw new Error(`Storage upload failed: ${error.message}`);
       }
     },

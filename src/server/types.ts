@@ -12,6 +12,7 @@ export interface ObjectGetResult {
 }
 
 export interface ObjectStorage {
+  /** Must never overwrite: throws ObjectExistsError (lib/uploads.ts) when the key already exists. */
   put(key: string, data: ArrayBuffer, contentType: string): Promise<void>;
   get(key: string): Promise<ObjectGetResult | null>;
 }

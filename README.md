@@ -51,18 +51,33 @@ Apply migrations only when you explicitly confirm the exact database hostname fr
 npm run db:migrate:pg -- --confirm-target=<database-host>
 ```
 
-Applied filenames are recorded in `public.schema_migrations` (with Row Level Security enabled), so re-running is safe and idempotent.
+Applied filenames are recorded in `public.schema_migrations` (with Row Level Security enabled) in the same transaction that applies each file, so re-running is safe and idempotent. `--dry-run` is read-only: it never creates `schema_migrations`.
+
+`npm run db:generate` (drizzle-kit) only writes a reference diff into the gitignored `drizzle-kit-out/` folder; copy what you need into a new numbered `drizzle-pg/*.sql` file.
+
+### `0007_idempotency_and_indexes.sql`
+
+Adds the `idempotency_keys` table and a few partial indexes. Code from this release keeps working if it is deployed before this migration (creates simply aren't de-duplicated until the table exists), but apply the migration first as usual.
 
 For **production** migrations when `DATABASE_URL` is not set locally, apply the exact SQL of the new file through the Supabase MCP `apply_migration` tool **before** deploying the code, then insert the matching `.sql` filename row into `public.schema_migrations` (and confirm RLS is enabled on all public tables) so `npm run db:migrate:pg` stays accurate.
 
 ## First Owner Account
 
-No default login accounts or PINs are seeded automatically. Create or reset an Owner account using the interactive script (`scripts/create-owner.ts`), which prompts for the 4-digit PIN securely without storing it in git or shell history:
+No default login accounts or PINs are seeded automatically. Create or reset an Owner account in the Postgres database named by `DATABASE_URL` using the interactive script (`scripts/create-owner.ts`). It prompts for the 4-digit PIN securely without storing it in git or shell history, and, like the migration runner, refuses to run unless you confirm the exact database host:
 
 ```bash
-npm run owner:create
-npm run owner:reset-pin
+npm run owner:create -- --confirm-target=<database-host>
+npm run owner:reset-pin -- --confirm-target=<database-host>
 ```
+
+`owner:create` only works while no Owner exists. `owner:reset-pin` also clears PIN lockouts and signs out that Owner's existing sessions.
+
+## Data Safety Rules (API)
+
+- **Safe retries (`Idempotency-Key` header):** `POST /api/admin/handovers`, `/api/ledger/cash-counts`, `/api/salary/payees`, `/api/salary/payments`, `/api/ops/machine-logs`, `/api/ops/fuel`, and `/api/ops/materials` accept an optional `Idempotency-Key` (8–80 letters, digits, `-` or `_`). Send a fresh random key for each new record and reuse it when retrying; a retry returns the saved record (`200`, `idempotent: true`) instead of creating a duplicate. Reusing a key for a different request or person returns `409 IDEMPOTENCY_CONFLICT`. Cash entries keep using `clientMutationId`.
+- **Photos never overwrite:** storage keys include a hash of the photo, so re-sending the same photo succeeds without change, the Owner can replace a photo (the old file is kept), and supervisors still cannot replace one. Photo uploads accept a raw image body or a multipart form with a `file` field.
+- **All-or-nothing changes:** creating or editing a person (with their sites), creating money records with their audit row, and deleting people or sites each run in one database transaction. Deletes that other records still depend on return `409 HISTORY_PROTECTED` (or `HAS_REPORTEES`) and change nothing.
+- **Viewer needs Cash access:** a supervisor's Viewer access (and Salary View and Cash Counts) only applies while their own Cash access is on; turning Cash off clears them. Owner accounts cannot be disabled.
 
 ## Simplification Switches & Last Active
 

@@ -64,9 +64,11 @@ export function listMigrationFiles(dirPath) {
 
 /**
  * Run pending drizzle-pg/*.sql migrations through an executor interface:
- *   exec(sqlText): executes a multi-statement SQL script
- *   getApplied(): returns string[] of filenames already in schema_migrations
- *   recordApplied(filename, appliedAt): inserts filename into schema_migrations
+ *   getApplied({ readOnly }): returns string[] of filenames already in schema_migrations
+ *     (with readOnly: true it must not create anything)
+ *   applyMigration(filename, sqlText, appliedAt): runs the file AND records it in one transaction
+ *   exec(sqlText) + recordApplied(filename, appliedAt): older two-step form, used when
+ *     applyMigration is missing
  */
 export async function runPgMigrations({
   dirPath = resolve(process.cwd(), 'drizzle-pg'),
@@ -75,7 +77,7 @@ export async function runPgMigrations({
   log = (msg) => console.log(msg),
 }) {
   const files = listMigrationFiles(dirPath);
-  const applied = new Set(await executor.getApplied());
+  const applied = new Set(await executor.getApplied({ readOnly: dryRun }));
   const pending = files.filter((f) => !applied.has(f));
 
   if (pending.length === 0) {
@@ -96,8 +98,14 @@ export async function runPgMigrations({
   const appliedNow = [];
   for (const file of pending) {
     const sqlText = readFileSync(resolve(dirPath, file), 'utf8');
-    await executor.exec(sqlText);
-    await executor.recordApplied(file, Date.now());
+    if (typeof executor.applyMigration === 'function') {
+      // The file and its schema_migrations row commit together: a crash can never leave an
+      // applied file unrecorded (which would make the next run fail on CREATE TABLE).
+      await executor.applyMigration(file, sqlText, Date.now());
+    } else {
+      await executor.exec(sqlText);
+      await executor.recordApplied(file, Date.now());
+    }
     appliedNow.push(file);
     log(`Applied: ${file}`);
   }
@@ -119,21 +127,25 @@ async function main() {
   const sqlClient = postgres(databaseUrl, { max: 1, prepare: false });
   try {
     const executor = {
-      async getApplied() {
-        await sqlClient.unsafe(SCHEMA_MIGRATIONS_DDL);
+      async getApplied({ readOnly = false } = {}) {
+        if (readOnly) {
+          // Dry run: never create schema_migrations; a missing table means nothing is applied yet
+          const exists = await sqlClient.unsafe("SELECT to_regclass('public.schema_migrations') IS NOT NULL AS ok");
+          if (!exists[0]?.ok) return [];
+        } else {
+          await sqlClient.unsafe(SCHEMA_MIGRATIONS_DDL);
+        }
         const rows = await sqlClient.unsafe('SELECT filename FROM schema_migrations ORDER BY filename');
         return rows.map((r) => String(r.filename));
       },
-      async exec(sqlText) {
+      async applyMigration(filename, sqlText, appliedAt) {
         await sqlClient.begin(async (tx) => {
           await tx.unsafe(sqlText);
+          await tx.unsafe(
+            'INSERT INTO schema_migrations (filename, applied_at) VALUES ($1, $2) ON CONFLICT (filename) DO NOTHING',
+            [filename, appliedAt]
+          );
         });
-      },
-      async recordApplied(filename, appliedAt) {
-        await sqlClient.unsafe(
-          'INSERT INTO schema_migrations (filename, applied_at) VALUES ($1, $2) ON CONFLICT (filename) DO NOTHING',
-          [filename, appliedAt]
-        );
       },
     };
     await runPgMigrations({ dryRun, executor });

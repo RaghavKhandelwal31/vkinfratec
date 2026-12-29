@@ -84,7 +84,7 @@ describe('Postgres API integration (Vercel + Supabase)', () => {
     const rlsRes = await pg.query<{ tablename: string; rowsecurity: boolean }>(
       "SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public'"
     );
-    expect(rlsRes.rows.length).toBe(25);
+    expect(rlsRes.rows.length).toBe(26);
     expect(rlsRes.rows.every((r) => r.rowsecurity)).toBe(true);
 
     const catRes = await pg.query<{ cnt: string }>('SELECT COUNT(*)::text AS cnt FROM categories');
@@ -239,11 +239,20 @@ describe('Postgres API integration (Vercel + Supabase)', () => {
     );
     expect(fetched.status).toBe(200);
     expect(new Uint8Array(await fetched.arrayBuffer())).toEqual(pngBytes);
+    // Re-sending the same photo (lost response retry) succeeds without changing anything
+    const retryUpload = await app.request(
+      `/api/ledger/transactions/${tx.id}/receipt`,
+      { method: 'PUT', headers: { Cookie: sup1Cookie, 'Content-Type': 'image/png' }, body: pngBytes },
+      env
+    );
+    expect(retryUpload.status).toBe(200);
+    expect(((await retryUpload.json()) as { idempotent?: boolean }).idempotent).toBe(true);
+    // A different photo is a replacement, which supervisors cannot do
     expect(
       (
         await app.request(
           `/api/ledger/transactions/${tx.id}/receipt`,
-          { method: 'PUT', headers: { Cookie: sup1Cookie, 'Content-Type': 'image/png' }, body: pngBytes },
+          { method: 'PUT', headers: { Cookie: sup1Cookie, 'Content-Type': 'image/png' }, body: new Uint8Array([...pngBytes, 0x01]) },
           env
         )
       ).status

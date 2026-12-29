@@ -223,10 +223,16 @@ describe('Ledger controls, handovers, cash counts, and auth rules on Postgres 17
     expect(txAfter.reviewStatus).toBe('unreviewed');
     expect(txAfter.isLargeFlagged).toBe(true);
 
-    // Supervisor cannot replace photo (403)
-    const up2 = await app.request(
+    // Same photo again (retry) is accepted without change; a different photo is a replacement (403)
+    const retry = await app.request(
       `/api/ledger/transactions/${tx.id}/receipt`,
       { method: 'PUT', headers: { Cookie: supCookie, 'Content-Type': 'image/png' }, body: PNG_BYTES },
+      env
+    );
+    expect(retry.status).toBe(200);
+    const up2 = await app.request(
+      `/api/ledger/transactions/${tx.id}/receipt`,
+      { method: 'PUT', headers: { Cookie: supCookie, 'Content-Type': 'image/png' }, body: new Uint8Array([...PNG_BYTES, 0x02]) },
       env
     );
     expect(up2.status).toBe(403);

@@ -50,6 +50,8 @@ export function HandoversPanel({
     mode: PaymentMode;
     handoverDate: string;
     note: string;
+    /** One key per confirm dialog: retrying Save after a timeout never records the money twice */
+    requestKey: string;
   } | null>(null);
 
   const activeSites = sites.filter((s) => s.isActive);
@@ -82,6 +84,7 @@ export function HandoversPanel({
       mode,
       handoverDate,
       note: note.trim(),
+      requestKey: crypto.randomUUID(),
     });
   };
 
@@ -93,6 +96,7 @@ export function HandoversPanel({
     try {
       await apiJson('/api/admin/handovers', {
         method: 'POST',
+        headers: { 'Idempotency-Key': pendingConfirm.requestKey },
         body: JSON.stringify({
           supervisorId: pendingConfirm.supervisorId,
           siteId: pendingConfirm.siteId,

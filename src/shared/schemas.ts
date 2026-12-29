@@ -170,6 +170,18 @@ export const CreateSiteSchema = z.object({
     .transform((v) => v.toUpperCase()),
 });
 
+export const UpdateSiteSchema = z.object({
+  name: z.string().trim().min(2).max(100).optional(),
+  code: z
+    .string()
+    .trim()
+    .min(2)
+    .max(20)
+    .transform((v) => v.toUpperCase())
+    .optional(),
+  isActive: z.boolean().optional(),
+});
+
 export const CreateCategorySchema = z.object({
   nameEn: z.string().trim().min(1).max(60),
   nameHi: z.string().trim().min(1).max(60),

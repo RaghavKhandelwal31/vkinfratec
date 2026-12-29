@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { and, asc, desc, eq, ne, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, ne, or } from 'drizzle-orm';
 import type { AppEnv, AppDatabase } from '../../types';
 import {
   cashCountRequests,
@@ -39,7 +39,15 @@ import { getLargeExpenseLimitPaise, refreshDailyHeadFlags } from './flags';
 import { resolveSupervisorTxnDate, todayIST } from '../../../shared/money';
 import { canViewAll, requireAuth, requireOwnerOrReviewer } from '../../middleware/auth';
 import { recordAudit, recordReviewerAccessOnce } from '../../lib/audit';
-import { normalizeDeclaredImageType, sniffImageType } from '../../lib/imageMagic';
+import { isUniqueViolation } from '../../lib/pgErrors';
+import { contentAddressedKey, putObjectOnce, readImageFromRequest } from '../../lib/uploads';
+import {
+  createOnce,
+  findPriorUse,
+  IDEMPOTENCY_CONFLICT_BODY,
+  INVALID_IDEMPOTENCY_KEY_BODY,
+  readIdempotencyKey,
+} from '../../lib/idempotency';
 import {
   buildLedgerFilter,
   fetchReviewerNotesMap,
@@ -52,7 +60,6 @@ import {
 } from './filters';
 
 export const SUPERVISOR_EDIT_WINDOW_MS = 30 * 60 * 1000;
-const MAX_RECEIPT_BYTES = 2 * 1024 * 1024;
 
 export const ledgerRoutes = new Hono<AppEnv>();
 ledgerRoutes.use('*', requireAuth);
@@ -254,6 +261,9 @@ ledgerRoutes.post('/transactions', async (c) => {
     .where(eq(transactions.clientMutationId, input.clientMutationId))
     .limit(1);
   if (existing[0]) {
+    if (existing[0].supervisorId !== user.id) {
+      return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+    }
     return c.json({ transaction: existing[0], idempotent: true }, 200);
   }
 
@@ -349,22 +359,47 @@ ledgerRoutes.post('/transactions', async (c) => {
     updatedAt: now,
   };
 
-  await db.insert(transactions).values(record);
-  if (record.type === 'paid') {
-    await refreshDailyHeadFlags(db, record.supervisorId, record.headId, record.txnDate);
+  // Entry, flag refresh, and audit row commit together so a dropped connection never leaves
+  // a money entry without its audit record.
+  let fresh: typeof transactions.$inferSelect | undefined;
+  try {
+    fresh = await db.transaction(async (trx) => {
+      await trx.insert(transactions).values(record);
+      if (record.type === 'paid') {
+        await refreshDailyHeadFlags(trx, record.supervisorId, record.headId, record.txnDate);
+      }
+      const saved = (await trx.select().from(transactions).where(eq(transactions.id, id)).limit(1))[0];
+      await recordAudit(trx, {
+        entityType: 'transaction',
+        entityId: id,
+        actorId: user.id,
+        action: 'create',
+        after: dateResolution.adjusted
+          ? { ...saved, claimedTxnDate: dateResolution.claimedTxnDate, dateAdjusted: true }
+          : saved,
+      });
+      return saved;
+    });
+  } catch (err) {
+    if (!isUniqueViolation(err)) throw err;
+    // A concurrent retry with the same clientMutationId saved the entry first.
+    const winner = (
+      await db
+        .select()
+        .from(transactions)
+        .where(eq(transactions.clientMutationId, input.clientMutationId))
+        .limit(1)
+    )[0];
+    if (!winner || winner.supervisorId !== user.id) {
+      return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+    }
+    return c.json({ transaction: winner, idempotent: true }, 200);
   }
-  const fresh = (await db.select().from(transactions).where(eq(transactions.id, id)).limit(1))[0] ?? record;
-  await recordAudit(db, {
-    entityType: 'transaction',
-    entityId: id,
-    actorId: user.id,
-    action: 'create',
-    after: dateResolution.adjusted
-      ? { ...fresh, claimedTxnDate: dateResolution.claimedTxnDate, dateAdjusted: true }
-      : fresh,
-  });
 
-  return c.json({ transaction: fresh, idempotent: false, dateAdjusted: dateResolution.adjusted }, 201);
+  return c.json(
+    { transaction: fresh ?? record, idempotent: false, dateAdjusted: dateResolution.adjusted },
+    201
+  );
 });
 
 ledgerRoutes.patch('/transactions/:id', async (c) => {
@@ -413,6 +448,12 @@ ledgerRoutes.patch('/transactions/:id', async (c) => {
   const allowedIds = await getAllowedSiteIds(db, user.id, user.role);
   if (allowedIds !== null && !allowedIds.includes(input.siteId)) {
     return c.json({ error: 'You are not assigned to this site' }, 403);
+  }
+  if (input.siteId !== existing.siteId) {
+    const siteRow = await db.select({ id: sites.id }).from(sites).where(eq(sites.id, input.siteId)).limit(1);
+    if (!siteRow[0]) {
+      return c.json({ error: 'Selected site not found' }, 400);
+    }
   }
 
   const headRow = await db
@@ -575,35 +616,32 @@ ledgerRoutes.put('/transactions/:id/receipt', async (c) => {
   if (existing.cancelledAt) {
     return c.json({ error: 'Cancelled entries cannot be modified' }, 409);
   }
-  if (user.role === 'supervisor') {
-    if (existing.supervisorId !== user.id) {
-      return c.json({ error: 'Forbidden' }, 403);
-    }
-    if (existing.receiptKey) {
-      return c.json(
-        { error: 'Receipt photo already exists; supervisors cannot replace or remove it' },
-        403
-      );
-    }
+  if (user.role === 'supervisor' && existing.supervisorId !== user.id) {
+    return c.json({ error: 'Forbidden' }, 403);
   }
 
-  const declaredType = normalizeDeclaredImageType(c.req.header('content-type') ?? '');
-  if (!declaredType) {
-    return c.json({ error: 'Only JPEG, PNG, or WebP receipt images are allowed' }, 400);
+  const image = await readImageFromRequest(c, 'Receipt');
+  if (!image.ok) {
+    return c.json({ error: image.error }, 400);
   }
 
-  const bytes = await c.req.arrayBuffer();
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_RECEIPT_BYTES) {
-    return c.json({ error: 'Receipt image must be under 2 MB' }, 400);
+  const receiptKey = await contentAddressedKey(
+    `receipts/${existing.txnDate}/${existing.id}`,
+    image.bytes,
+    image.ext
+  );
+  if (existing.receiptKey === receiptKey) {
+    // Same photo already attached (e.g. a retry after the first response was lost)
+    return c.json({ receiptKey, idempotent: true });
+  }
+  if (user.role === 'supervisor' && existing.receiptKey) {
+    return c.json(
+      { error: 'Receipt photo already exists; supervisors cannot replace or remove it' },
+      403
+    );
   }
 
-  const sniffed = sniffImageType(bytes);
-  if (!sniffed || sniffed.contentType !== declaredType) {
-    return c.json({ error: 'Invalid image file content; only real JPEG, PNG, or WebP images are allowed' }, 400);
-  }
-
-  const receiptKey = `receipts/${existing.txnDate}/${existing.id}.${sniffed.ext}`;
-  await c.get('storage').put(receiptKey, bytes, sniffed.contentType);
+  await putObjectOnce(c.get('storage'), receiptKey, image.bytes, image.contentType);
 
   const now = Date.now();
   const isSupervisorUpload = user.role === 'supervisor';
@@ -737,8 +775,7 @@ ledgerRoutes.post('/transactions/:id/correction-requests', async (c) => {
   try {
     await db.insert(correctionRequests).values(record);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes('UNIQUE') || msg.includes('idx_corr_one_pending')) {
+    if (isUniqueViolation(err)) {
       return c.json({ error: 'An open correction request already exists for this entry' }, 409);
     }
     throw err;
@@ -794,9 +831,12 @@ ledgerRoutes.get('/correction-requests', async (c) => {
   const siteNames = new Map(allSites.map((s) => [s.id, s.name]));
   const headMap = new Map(allHeads.map((h) => [h.id, h]));
 
+  // Only the entries these requests refer to (never the whole transactions table)
+  const txnIds = [...new Set(rows.map((r) => r.transactionId))];
   const txnRows = await db
     .select({ id: transactions.id, txnDate: transactions.txnDate, headId: transactions.headId })
-    .from(transactions);
+    .from(transactions)
+    .where(inArray(transactions.id, txnIds));
   const txnMap = new Map(txnRows.map((tx) => [tx.id, tx]));
 
   const enriched = rows.map((r) => {
@@ -1136,6 +1176,18 @@ ledgerRoutes.get('/cash-counts/status', async (c) => {
 ledgerRoutes.post('/cash-counts', async (c) => {
   const user = c.get('user')!;
   const db = c.get('db');
+  const keyRes = readIdempotencyKey(c);
+  if (!keyRes.ok) return c.json(INVALID_IDEMPOTENCY_KEY_BODY, 400);
+  const replayCount = async (countId: string) => {
+    const saved = (await db.select().from(cashCounts).where(eq(cashCounts.id, countId)).limit(1))[0];
+    return saved
+      ? c.json({ count: saved, idempotent: true }, 200)
+      : c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  };
+  const prior = await findPriorUse(db, keyRes.key, user.id, 'cash_count.create');
+  if (prior.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (prior.kind === 'replay') return replayCount(prior.entityId);
+
   const userRow = (
     await db
       .select({ cashCountStartAt: users.cashCountStartAt })
@@ -1202,25 +1254,28 @@ ledgerRoutes.post('/cash-counts', async (c) => {
     createdAt: now,
   };
 
-  if (pendingReq) {
-    await db.transaction(async (trx) => {
+  const outcome = await createOnce(
+    db,
+    { key: keyRes.key, actorId: user.id, scope: 'cash_count.create', entityId: id, now },
+    async (trx) => {
       await trx.insert(cashCounts).values(record);
-      await trx
-        .update(cashCountRequests)
-        .set({ status: 'submitted', cashCountId: id, submittedAt: now })
-        .where(and(eq(cashCountRequests.id, pendingReq.id), eq(cashCountRequests.status, 'pending')));
-    });
-  } else {
-    await db.insert(cashCounts).values(record);
-  }
-
-  await recordAudit(db, {
-    entityType: 'cash_count',
-    entityId: id,
-    actorId: user.id,
-    action: pendingReq ? 'create_surprise' : 'create',
-    after: record,
-  });
+      if (pendingReq) {
+        await trx
+          .update(cashCountRequests)
+          .set({ status: 'submitted', cashCountId: id, submittedAt: now })
+          .where(and(eq(cashCountRequests.id, pendingReq.id), eq(cashCountRequests.status, 'pending')));
+      }
+      await recordAudit(trx, {
+        entityType: 'cash_count',
+        entityId: id,
+        actorId: user.id,
+        action: pendingReq ? 'create_surprise' : 'create',
+        after: record,
+      });
+    }
+  );
+  if (outcome.kind === 'conflict') return c.json(IDEMPOTENCY_CONFLICT_BODY, 409);
+  if (outcome.kind === 'replay') return replayCount(outcome.entityId);
 
   return c.json({ count: record }, 201);
 });
@@ -1355,23 +1410,20 @@ ledgerRoutes.put('/reviews/:reviewId/photo', async (c) => {
     return c.json({ error: 'Forbidden' }, 403);
   }
 
-  const declaredType = normalizeDeclaredImageType(c.req.header('content-type') ?? '');
-  if (!declaredType) {
-    return c.json({ error: 'Only JPEG, PNG, or WebP images are allowed' }, 400);
+  const image = await readImageFromRequest(c, 'Reply');
+  if (!image.ok) {
+    return c.json({ error: image.error }, 400);
   }
 
-  const bytes = await c.req.arrayBuffer();
-  if (bytes.byteLength === 0 || bytes.byteLength > MAX_RECEIPT_BYTES) {
-    return c.json({ error: 'Image must be under 2 MB' }, 400);
+  const photoKey = await contentAddressedKey(
+    `review-replies/${review.transactionId}/${reviewId}`,
+    image.bytes,
+    image.ext
+  );
+  if (review.photoKey === photoKey) {
+    return c.json({ photoKey, idempotent: true });
   }
-
-  const sniffed = sniffImageType(bytes);
-  if (!sniffed || sniffed.contentType !== declaredType) {
-    return c.json({ error: 'Invalid image file content; only real JPEG, PNG, or WebP images are allowed' }, 400);
-  }
-
-  const photoKey = `review-replies/${review.transactionId}/${reviewId}.${sniffed.ext}`;
-  await c.get('storage').put(photoKey, bytes, sniffed.contentType);
+  await putObjectOnce(c.get('storage'), photoKey, image.bytes, image.contentType);
   await db
     .update(transactionReviews)
     .set({ photoKey })
