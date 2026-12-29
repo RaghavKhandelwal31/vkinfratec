@@ -784,7 +784,7 @@ export function App() {
 
   const drawerItems: NavDrawerItem[] = isOwner
     ? [
-        { id: 'summary', label: t.tabDailySummary, Icon: LayoutDashboard, section: 'main' as const },
+        { id: 'summary', label: t.tabDailySummary, Icon: LayoutDashboard, badge: dailySummary?.pending.ownerMoneyToCheckCount ?? 0, section: 'main' as const },
         { id: 'audit', label: t.tabOwnerAudit, Icon: ClipboardList, section: 'main' as const },
         { id: 'review', label: t.tabDailyReview, Icon: ClipboardCheck, badge: reviewEntries.length, section: 'main' as const },
         { id: 'handovers', label: t.tabHandovers, Icon: HandCoins, badge: pendingHandoverBadge, section: 'main' as const },
@@ -1063,8 +1063,11 @@ export function App() {
               void loadHandovers();
               void loadCashCounts('owner');
               void loadAdminSalary();
+              void loadTransactions(filtersRef.current);
             }}
             onNavigate={handleSummaryNavigate}
+            canCheckOwnerMoney
+            onPreviewUrl={(url) => setPreviewReceiptUrl(url)}
           />
         ) : null}
 

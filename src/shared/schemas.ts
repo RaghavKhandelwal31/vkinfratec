@@ -79,6 +79,8 @@ export const CreateHandoverSchema = z.object({
   mode: z.enum(PAYMENT_MODES),
   handoverDate: DateYmdSchema,
   note: z.string().trim().max(200).default(''),
+  /** Vikram sir confirmed this is different money from what the supervisor already wrote */
+  allowPossibleDuplicate: z.boolean().optional(),
 });
 
 export const DisputeHandoverSchema = z.object({

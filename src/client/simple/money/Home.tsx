@@ -18,8 +18,8 @@ import {
 import { todayIST } from '@shared/money';
 import { getWaitingCourierJobs } from '../../lib/salaryView';
 import { dayLabel, useSimple } from '../context';
-import { Btn, Card, inr, NetPill, SectionTitle } from '../kit';
-import { EntryRow, latestQuestion, hasReplied } from './shared';
+import { Btn, Card, inr, NetPill, Note, SectionTitle } from '../kit';
+import { EntryRow, hasReplied, isOwnerMoneyWrittenByMe, latestQuestion } from './shared';
 import { useState } from 'react';
 import { apiJson } from '../../lib/api';
 import { errorText } from '../context';
@@ -159,33 +159,53 @@ export function SupervisorHome() {
 
           <SectionTitle>{tr('ज़रूरी काम', 'To do')}</SectionTitle>
           <div className="space-y-3">
-            {pendingHandovers.map((h) => (
-              <Card key={h.id} className="overflow-hidden">
-                <div className="flex gap-3 p-4 pb-3">
-                  <span className="w-12 h-12 rounded-2xl bg-amber-soft text-amber-ink flex items-center justify-center shrink-0">
-                    <HandCoins className="w-7 h-7" strokeWidth={2.2} />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-[17px] font-bold leading-snug">
-                      {tr(`विक्रम सर ने ${inr(h.amountPaise)} भेजे`, `Vikram sir sent ${inr(h.amountPaise)}`)}
-                    </p>
-                    <p className="text-[14px] text-ink-3 leading-snug">
-                      {dayLabel(h.handoverDate, lang)} • {h.siteName}
-                      {h.note ? ` • ${h.note}` : ''}
-                    </p>
-                    <p className="text-[15px] font-bold text-ink-2 mt-1">{tr('क्या आपको पूरे पैसे मिल गए?', 'Did you get all of it?')}</p>
+            {pendingHandovers.map((h) => {
+              // The supervisor may already have written this money themselves (Money In → From Vikram sir)
+              const alreadyWritten = txs.find(
+                (t) =>
+                  isOwnerMoneyWrittenByMe(t) &&
+                  !t.cancelledAt &&
+                  t.amountPaise === h.amountPaise &&
+                  Math.abs(Date.parse(t.txnDate) - Date.parse(h.handoverDate)) <= 7 * 86_400_000
+              );
+              return (
+                <Card key={h.id} className="overflow-hidden">
+                  {alreadyWritten ? (
+                    <div className="px-4 pt-4">
+                      <Note tone="warn">
+                        {tr(
+                          `आपने ${inr(alreadyWritten.amountPaise)} (${dayLabel(alreadyWritten.txnDate, lang)}) पहले ही खुद लिख दिया था। अगर यह वही पैसा है, तो "नहीं" दबाएं और "पहले ही लिख दिया था" चुनें।`,
+                          `You already wrote ${inr(alreadyWritten.amountPaise)} (${dayLabel(alreadyWritten.txnDate, lang)}) yourself. If this is the same money, tap "No" and choose "I already wrote it".`
+                        )}
+                      </Note>
+                    </div>
+                  ) : null}
+                  <div className="flex gap-3 p-4 pb-3">
+                    <span className="w-12 h-12 rounded-2xl bg-amber-soft text-amber-ink flex items-center justify-center shrink-0">
+                      <HandCoins className="w-7 h-7" strokeWidth={2.2} />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[17px] font-bold leading-snug">
+                        {tr(`विक्रम सर ने ${inr(h.amountPaise)} भेजे`, `Vikram sir sent ${inr(h.amountPaise)}`)}
+                      </p>
+                      <p className="text-[14px] text-ink-3 leading-snug">
+                        {dayLabel(h.handoverDate, lang)} • {h.siteName}
+                        {h.note ? ` • ${h.note}` : ''}
+                      </p>
+                      <p className="text-[15px] font-bold text-ink-2 mt-1">{tr('क्या आपको पूरे पैसे मिल गए?', 'Did you get all of it?')}</p>
+                    </div>
                   </div>
-                </div>
-                <div className="grid grid-cols-[1.4fr_1fr] gap-2 px-4 pb-4">
-                  <Btn tone="in" size="md" icon={Check} busy={busyId === h.id} disabled={!session.online} onClick={() => void confirmHandover(h.id)}>
-                    {tr('हाँ, मिल गए', 'Yes, got it')}
-                  </Btn>
-                  <Btn tone="white" size="md" icon={X} disabled={!session.online} onClick={() => app.openSheet({ kind: 'handover', id: h.id, problem: true })}>
-                    {tr('नहीं', 'No')}
-                  </Btn>
-                </div>
-              </Card>
-            ))}
+                  <div className="grid grid-cols-[1.4fr_1fr] gap-2 px-4 pb-4">
+                    <Btn tone="in" size="md" icon={Check} busy={busyId === h.id} disabled={!session.online} onClick={() => void confirmHandover(h.id)}>
+                      {tr('हाँ, मिल गए', 'Yes, got it')}
+                    </Btn>
+                    <Btn tone="white" size="md" icon={X} disabled={!session.online} onClick={() => app.openSheet({ kind: 'handover', id: h.id, problem: true })}>
+                      {tr('नहीं', 'No')}
+                    </Btn>
+                  </div>
+                </Card>
+              );
+            })}
 
             {countDue ? (
               <TodoRow

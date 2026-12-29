@@ -3,7 +3,16 @@ import { AlertTriangle, Check, HandCoins, XCircle } from 'lucide-react';
 import type { Dict, Lang } from '@shared/i18n';
 import { amountToWords, formatINR, rupeesToPaise, todayIST } from '@shared/money';
 import type { PaymentMode } from '@shared/schemas';
-import { apiJson, type CashHandoverItem, type SiteItem } from '../lib/api';
+import { ApiError, apiJson, type CashHandoverItem, type SiteItem } from '../lib/api';
+
+/** Supervisor-written money from Vikram sir that looks like the handover being entered */
+interface DuplicateMatch {
+  id: string;
+  txnDate: string;
+  amountPaise: number;
+  mode: PaymentMode;
+  verificationStatus: 'verified' | 'unverified' | null;
+}
 
 interface HandoversPanelProps {
   lang: Lang;
@@ -41,6 +50,7 @@ export function HandoversPanel({
   const [cancelTarget, setCancelTarget] = useState<CashHandoverItem | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [receiveConfirmTarget, setReceiveConfirmTarget] = useState<CashHandoverItem | null>(null);
+  const [dupMatches, setDupMatches] = useState<DuplicateMatch[] | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{
     supervisorId: string;
     supervisorName: string;
@@ -88,7 +98,12 @@ export function HandoversPanel({
     });
   };
 
-  const handleConfirmCreate = async () => {
+  const closeConfirm = () => {
+    setPendingConfirm(null);
+    setDupMatches(null);
+  };
+
+  const handleConfirmCreate = async (allowPossibleDuplicate = false) => {
     if (!pendingConfirm || creating) return;
     setError('');
     setNotice('');
@@ -104,9 +119,10 @@ export function HandoversPanel({
           mode: pendingConfirm.mode,
           handoverDate: pendingConfirm.handoverDate,
           note: pendingConfirm.note,
+          ...(allowPossibleDuplicate ? { allowPossibleDuplicate: true } : {}),
         }),
       });
-      setPendingConfirm(null);
+      closeConfirm();
       setAmountInput('');
       setNote('');
       setNotice(
@@ -116,7 +132,39 @@ export function HandoversPanel({
       );
       onChanged();
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'POSSIBLE_DUPLICATE') {
+        // The supervisor already wrote this money themselves: ask before counting it twice
+        setDupMatches((err.details as { matches?: DuplicateMatch[] } | undefined)?.matches ?? []);
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Failed to create handover');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  /** "Same money": tick the supervisor's own entry instead of entering a second handover */
+  const handleTickExisting = async () => {
+    if (!dupMatches || creating) return;
+    setError('');
+    setCreating(true);
+    try {
+      for (const m of dupMatches) {
+        if (m.verificationStatus !== 'verified') {
+          await apiJson(`/api/admin/transactions/${m.id}/verify`, { method: 'POST' });
+        }
+      }
+      closeConfirm();
+      setAmountInput('');
+      setNote('');
+      setNotice(
+        lang === 'hi'
+          ? 'सुपरवाइज़र की लिखी एंट्री ✓ हो गई — नया हैंडओवर नहीं बना'
+          : "The supervisor's own entry is ticked — no second handover was made"
+      );
+      onChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not tick the entry');
     } finally {
       setCreating(false);
     }
@@ -690,19 +738,70 @@ export function HandoversPanel({
                   {error}
                 </div>
               ) : null}
+              {dupMatches ? (
+                <div role="alert" className="rounded-xl border-2 border-orange-300 bg-orange-50 p-3 space-y-1.5">
+                  <p className="text-sm font-extrabold text-orange-950">
+                    {lang === 'hi'
+                      ? `${pendingConfirm.supervisorName} ने यह पैसा पहले ही खुद लिख दिया है:`
+                      : `${pendingConfirm.supervisorName} already wrote this money themselves:`}
+                  </p>
+                  <ul className="text-sm font-bold text-orange-950 space-y-0.5">
+                    {dupMatches.map((m) => (
+                      <li key={m.id}>
+                        {formatINR(m.amountPaise)} • {m.txnDate} • {t[m.mode]}{' '}
+                        <span className="font-semibold text-orange-800">
+                          ({m.verificationStatus === 'verified'
+                            ? lang === 'hi'
+                              ? '✓ हो चुका'
+                              : 'already ticked'
+                            : lang === 'hi'
+                              ? '✓ बाकी'
+                              : 'not ticked yet'})
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-xs font-semibold text-orange-900">
+                    {lang === 'hi'
+                      ? 'अगर यह वही पैसा है, तो दोबारा न लिखें — बस उनकी एंट्री ✓ कर दें।'
+                      : 'If it is the same money, do not enter it again — just tick their entry.'}
+                  </p>
+                </div>
+              ) : null}
               <div className="pt-2 space-y-2">
+                {dupMatches ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={creating}
+                      onClick={() => void handleTickExisting()}
+                      className="w-full min-h-12 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-base font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      {lang === 'hi' ? 'यह वही पैसा है — उनकी एंट्री ✓ करें' : 'Same money — tick their entry'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={creating}
+                      onClick={() => void handleConfirmCreate(true)}
+                      className="w-full min-h-11 rounded-xl bg-white border-2 border-slate-300 hover:bg-slate-50 text-slate-900 text-sm font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {lang === 'hi' ? 'यह अलग पैसा है — फिर भी दर्ज करें' : 'Different money — record it anyway'}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={creating}
+                    onClick={() => void handleConfirmCreate()}
+                    className="w-full min-h-12 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-base font-extrabold cursor-pointer disabled:opacity-60"
+                  >
+                    {t.confirmHandoverSave}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={creating}
-                  onClick={() => void handleConfirmCreate()}
-                  className="w-full min-h-12 rounded-xl bg-[#047857] hover:bg-[#065F46] text-white text-base font-extrabold cursor-pointer disabled:opacity-60"
-                >
-                  {t.confirmHandoverSave}
-                </button>
-                <button
-                  type="button"
-                  disabled={creating}
-                  onClick={() => setPendingConfirm(null)}
+                  onClick={closeConfirm}
                   className="w-full min-h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-bold cursor-pointer"
                 >
                   {t.confirmCancel}

@@ -245,6 +245,29 @@ export function SimpleProvider({ session, children }: { session: SimpleSession; 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
+/** Server messages that have a plain-language version */
+const KNOWN_ERRORS: Array<[RegExp, string, string]> = [
+  [/already recorded this money/i, 'विक्रम सर ने यह पैसा पहले ही लिख दिया है। दोबारा न लिखें — होम पर "हाँ, मिल गए" दबाएं।', 'Vikram sir already recorded this money. Do not write it again — tap "Yes, got it" on Home.'],
+  [/locked this day/i, 'विक्रम सर ने यह दिन बंद कर दिया है। बदलना हो तो उन्हें बताएं।', 'Vikram sir has locked this day. Ask him to change it.'],
+  [/older than yesterday/i, 'सिर्फ़ आज और कल का ही बदल सकते हैं।', 'You can change only today and yesterday.'],
+  [/not assigned to (this|the requested) site/i, 'यह साइट आपके नाम पर नहीं है। विक्रम सर से बात करें।', 'This site is not assigned to you. Talk to Vikram sir.'],
+  [/machine is disabled/i, 'यह मशीन बंद कर दी गई है।', 'This machine has been turned off.'],
+  [/Closing reading cannot be less/i, 'शाम का मीटर सुबह के मीटर से कम है। मीटर दोबारा देखें।', 'The evening reading is lower than the morning reading. Check the meter again.'],
+  [/Opening and closing readings are required/i, 'मीटर की रीडिंग लिखें।', 'Enter the meter reading.'],
+  [/Daily Work access is not enabled/i, 'आपके लिए साइट का काम चालू नहीं है। विक्रम सर से बात करें।', 'Site work is not turned on for you. Talk to Vikram sir.'],
+  [/Cash ledger access is not enabled/i, 'आपके लिए पैसे का हिसाब चालू नहीं है। विक्रम सर से बात करें।', 'Money entries are not turned on for you. Talk to Vikram sir.'],
+  [/Authentication required|Signed-in user does not match/i, 'फिर से लॉगिन करें।', 'Please log in again.'],
+  [/pending offline entries/i, 'पहले फोन में रखी सारी एंट्री भेजें, फिर गिनती करें।', 'Send the entries saved on the phone first, then count.'],
+  [/pending cash handovers/i, 'पहले विक्रम सर से आया पैसा "मिला / नहीं मिला" करें, फिर गिनती करें।', 'First confirm the money from Vikram sir, then count.'],
+  [/pending salary cash/i, 'पहले सैलरी का पैसा मिलने की बात पक्की करें, फिर गिनती करें।', 'First confirm the salary cash, then count.'],
+  [/Cash counts are turned off/i, 'आपके लिए कैश गिनती चालू नहीं है।', 'Cash counts are not turned on for you.'],
+  [/open correction request already exists/i, 'इस एंट्री को ठीक करने की बात पहले ही भेजी जा चुकी है।', 'A fix for this entry was already requested.'],
+  [/Receipt photo already exists|Photo already uploaded/i, 'फोटो पहले से लगी है। बदलनी हो तो विक्रम सर को बताएं।', 'A photo is already there. Ask Vikram sir to change it.'],
+  [/Handover was already updated|already confirmed|Cancelled handover|Disputed handover/i, 'यह पैसा पहले ही पक्का हो चुका है या रद्द है।', 'This money was already handled or cancelled.'],
+  [/inactive or missing|site not found/i, 'यह साइट बंद है।', 'This site is closed.'],
+  [/Only images|JPEG|PNG|WebP|too large|2 MB/i, 'यह फोटो नहीं चल रही। दोबारा फोटो खींचें।', 'This photo did not work. Please take it again.'],
+];
+
 /** Plain-language message for an error from the server or the network. */
 export function errorText(err: unknown, lang: Lang): string {
   const hi = lang === 'hi';
@@ -255,33 +278,21 @@ export function errorText(err: unknown, lang: Lang): string {
       ? 'नेटवर्क नहीं मिला। नेटवर्क आने पर फिर से दबाएं।'
       : 'No network. Please press again when the network is back.';
   }
-  const known: Array<[RegExp, string, string]> = [
-    [/locked this day/i, 'विक्रम सर ने यह दिन बंद कर दिया है। बदलना हो तो उन्हें बताएं।', 'Vikram sir has locked this day. Ask him to change it.'],
-    [/older than yesterday/i, 'सिर्फ़ आज और कल का ही बदल सकते हैं।', 'You can change only today and yesterday.'],
-    [/not assigned to (this|the requested) site/i, 'यह साइट आपके नाम पर नहीं है। विक्रम सर से बात करें।', 'This site is not assigned to you. Talk to Vikram sir.'],
-    [/machine is disabled/i, 'यह मशीन बंद कर दी गई है।', 'This machine has been turned off.'],
-    [/Closing reading cannot be less/i, 'शाम का मीटर सुबह के मीटर से कम है। मीटर दोबारा देखें।', 'The evening reading is lower than the morning reading. Check the meter again.'],
-    [/Opening and closing readings are required/i, 'मीटर की रीडिंग लिखें।', 'Enter the meter reading.'],
-    [/Daily Work access is not enabled/i, 'आपके लिए साइट का काम चालू नहीं है। विक्रम सर से बात करें।', 'Site work is not turned on for you. Talk to Vikram sir.'],
-    [/Cash ledger access is not enabled/i, 'आपके लिए पैसे का हिसाब चालू नहीं है। विक्रम सर से बात करें।', 'Money entries are not turned on for you. Talk to Vikram sir.'],
-    [/Authentication required|Signed-in user does not match/i, 'फिर से लॉगिन करें।', 'Please log in again.'],
-    [/pending offline entries/i, 'पहले फोन में रखी सारी एंट्री भेजें, फिर गिनती करें।', 'Send the entries saved on the phone first, then count.'],
-    [/pending cash handovers/i, 'पहले विक्रम सर से आया पैसा "मिला / नहीं मिला" करें, फिर गिनती करें।', 'First confirm the money from Vikram sir, then count.'],
-    [/pending salary cash/i, 'पहले सैलरी का पैसा मिलने की बात पक्की करें, फिर गिनती करें।', 'First confirm the salary cash, then count.'],
-    [/Cash counts are turned off/i, 'आपके लिए कैश गिनती चालू नहीं है।', 'Cash counts are not turned on for you.'],
-    [/open correction request already exists/i, 'इस एंट्री को ठीक करने की बात पहले ही भेजी जा चुकी है।', 'A fix for this entry was already requested.'],
-    [/Receipt photo already exists|Photo already uploaded/i, 'फोटो पहले से लगी है। बदलनी हो तो विक्रम सर को बताएं।', 'A photo is already there. Ask Vikram sir to change it.'],
-    [/Handover was already updated|already confirmed|Cancelled handover|Disputed handover/i, 'यह पैसा पहले ही पक्का हो चुका है या रद्द है।', 'This money was already handled or cancelled.'],
-    [/inactive or missing|site not found/i, 'यह साइट बंद है।', 'This site is closed.'],
-    [/Only images|JPEG|PNG|WebP|too large|2 MB/i, 'यह फोटो नहीं चल रही। दोबारा फोटो खींचें।', 'This photo did not work. Please take it again.'],
-  ];
-  for (const [re, h, e] of known) {
+  for (const [re, h, e] of KNOWN_ERRORS) {
     if (re.test(message)) return hi ? h : e;
   }
   if (status >= 500) {
     return hi ? 'सर्वर में दिक्कत है। थोड़ी देर बाद फिर से कोशिश करें।' : 'Server problem. Please try again in a while.';
   }
   return hi ? `दिक्कत: ${message}` : `Problem: ${message}`;
+}
+
+/** Plain-language text for a known server message (for entries the server turned down), else the message itself */
+export function plainServerMessage(message: string, lang: Lang): string {
+  for (const [re, h, e] of KNOWN_ERRORS) {
+    if (re.test(message)) return lang === 'hi' ? h : e;
+  }
+  return message;
 }
 
 /** PUT a photo (raw image body). Throws ApiError with the server's status on failure. */
